@@ -1686,6 +1686,11 @@ describe('review', () => {
     expect(out).toContain(
       'DSH: subagent with prompt "Follow .claude/agents/reviewer.md'
     );
+    expect(out).toContain(
+      'Antigravity CLI: invoke_subagent with TypeName "self" (never custom agents)'
+    );
+    expect(out).toContain('.claude/agents/reviewer.md');
+    expect(out).toContain('.claude/agents/verifier.md');
     expect(out).toContain('Then: pnpm task review record');
     expect(state().quality).toMatchObject({
       phase: 'review',

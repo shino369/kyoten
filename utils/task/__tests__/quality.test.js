@@ -454,4 +454,28 @@ describe('decideQuality', () => {
     const { quality: _q, ...state } = code();
     expect(decide(state).action).toBe('block');
   });
+
+  test('should guide Antigravity to built-in self subagents in review reminders', () => {
+    const open = decideQuality({
+      state: code({ phase: 'review', reviewRounds: 1 }),
+      fingerprint: 'fp2',
+      harness: 'agy',
+    });
+    expect(open.action).toBe('block');
+    expect(open.reason).toContain('For native agy review');
+    expect(open.reason).toContain('TypeName "self"');
+    expect(open.reason).toContain('never custom agents');
+    expect(open.reason).toContain('.claude/agents/<role>.md');
+
+    const start = decideQuality({
+      state: code(),
+      fingerprint: 'fp2',
+      harness: 'agy',
+    });
+    expect(start.action).toBe('block');
+    expect(start.reason).toContain('For native agy review');
+    expect(start.reason).toContain('TypeName "self"');
+    expect(start.reason).toContain('never custom agents');
+    expect(start.reason).toContain('pnpm task review record');
+  });
 });
