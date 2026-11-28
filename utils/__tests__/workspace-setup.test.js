@@ -675,6 +675,31 @@ describe('stepHarness', () => {
     });
   });
 
+  test('should report removed stale files as done in setup mode', () => {
+    const deps = makeDeps({
+      harness: fakeHarness(0, ['Removed .agents/agents/reviewer.md']),
+    });
+    expect(stepHarness(opts(), deps)).toEqual({
+      id: 'harness',
+      status: 'done',
+      detail: 'removed .agents/agents/reviewer.md',
+    });
+  });
+
+  test('should report both written and removed files in setup mode', () => {
+    const deps = makeDeps({
+      harness: fakeHarness(0, [
+        'Wrote .agents/hooks.json',
+        'Removed .agents/agents/reviewer.md',
+      ]),
+    });
+    expect(stepHarness(opts(), deps)).toEqual({
+      id: 'harness',
+      status: 'done',
+      detail: 'wrote .agents/hooks.json; removed .agents/agents/reviewer.md',
+    });
+  });
+
   test('should hint at /hooks when the Codex hooks changed', () => {
     const deps = makeDeps({
       harness: fakeHarness(0, ['Wrote .codex/hooks.json']),

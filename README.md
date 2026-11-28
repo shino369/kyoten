@@ -106,7 +106,6 @@ permission-bypass flag. Full guide: [docs/kyoten.md](docs/kyoten.md).
 ```text
 .
 ├── .agents/
-│   ├── agents/              # Generated Antigravity role prompts (pnpm harness sync)
 │   ├── hooks.json           # Generated Antigravity hooks config
 │   └── skills/              # Skills: project-owned (tracked) + external (git-ignored)
 ├── .claude/
@@ -142,7 +141,7 @@ External skills are not committed to git. `pnpm skills:install` installs the rec
 | ---------------------------- | ----------------------------------------------------------- | ---------------------------------------------------------------------------------- |
 | **Claude Code**              | `CLAUDE.md` → `@AGENTS.md`                                  | `.claude/skills/` links, `.claude/settings.json`, hooks, subagents                 |
 | **Codex**                    | `AGENTS.md`                                                 | `.agents/skills/` (native), `.codex/hooks.json`, `.codex/rules/`, `.codex/agents/` |
-| **Antigravity CLI (`agy`)**  | `AGENTS.md` (≤ 24,000 bytes)                                | `.agents/skills/` (native), `.agents/hooks.json` (6 events), `.agents/agents/`     |
+| **Antigravity CLI (`agy`)**  | `AGENTS.md` (≤ 24,000 bytes)                                | `.agents/skills/` (native), `.agents/hooks.json` (6 events), built-in subagents    |
 | **DeepSeek Harness (`dsh`)** | `AGENTS.md` (start with `--patch .dsh/workspace.patch.yml`) | `.agents/skills/`, `.dsh/hooks.json`, Claude hooks bridge _(partly tested)_        |
 
 Run `pnpm harness sync` to regenerate harness configs from the canonical sources and `pnpm harness check` to verify they match. The git hooks in `.githooks/` enforce formatting, linting, and Conventional Commits for every harness, and `pnpm task status` prints the same resume brief that `SessionStart` injects.
@@ -324,7 +323,7 @@ Browser skills that attach to local Chrome need its CDP endpoint: either enable 
 
 ### Role Prompts (`.claude/agents/`)
 
-Canonical role prompts live in `.claude/agents/*.md` and sync to `.codex/agents/*.toml` and `.agents/agents/*.md` via `pnpm harness sync`:
+Canonical role prompts live in `.claude/agents/*.md`, sync to `.codex/agents/*.toml` via `pnpm harness sync`, and are referenced by Antigravity CLI and DSH built-in subagents:
 
 | Agent                   | Purpose                                                               |
 | ----------------------- | --------------------------------------------------------------------- |

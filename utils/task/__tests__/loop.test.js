@@ -318,6 +318,19 @@ describe('runInnerLoop', () => {
       expect(stop().action).toBe('block');
     });
 
+    test('should forward harness to quality reminders for Antigravity', () => {
+      cli(['new', 'demo', '--goal', 'G', '--verify', 'pnpm test']);
+      fs.writeFileSync(path.join(root, 'lib.js'), 'v1');
+
+      const result = runInnerLoop({
+        deps: deps({ runCommands: passing(), runGit }),
+        harness: 'agy',
+      });
+      expect(result.action).toBe('block');
+      expect(result.reason).toContain('For native agy review');
+      expect(result.reason).toContain('TypeName "self"');
+    });
+
     test('should complete the loop and write a NOTES entry', () => {
       cli(['new', 'demo', '--goal', 'G', '--verify', 'pnpm test']);
       fs.writeFileSync(path.join(root, 'lib.js'), 'v1');

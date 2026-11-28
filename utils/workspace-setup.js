@@ -590,20 +590,27 @@ export function stepHarness(options, deps) {
   const wrote = lines
     .filter((line) => line.startsWith('Wrote '))
     .map((line) => line.slice('Wrote '.length));
-  if (wrote.length === 0) {
+  const removed = lines
+    .filter((line) => line.startsWith('Removed '))
+    .map((line) => line.slice('Removed '.length));
+  if (wrote.length === 0 && removed.length === 0) {
     return {
       id: 'harness',
       status: 'ok',
       detail: 'generated harness files are up to date',
     };
   }
+  const changes = [
+    ...(wrote.length > 0 ? [`wrote ${wrote.join(', ')}`] : []),
+    ...(removed.length > 0 ? [`removed ${removed.join(', ')}`] : []),
+  ];
   const hint = wrote.includes('.codex/hooks.json')
     ? '; run /hooks in Codex to trust the changed hooks'
     : '';
   return {
     id: 'harness',
     status: 'done',
-    detail: `wrote ${wrote.join(', ')}${hint}`,
+    detail: `${changes.join('; ')}${hint}`,
   };
 }
 

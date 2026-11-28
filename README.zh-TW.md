@@ -95,7 +95,6 @@ pnpm check
 ```text
 .
 ├── .agents/
-│   ├── agents/              # Generated Antigravity role prompts (pnpm harness sync)
 │   ├── hooks.json           # Generated Antigravity hooks config
 │   └── skills/              # Skills: project-owned (tracked) + external (git-ignored)
 ├── .claude/
@@ -131,7 +130,7 @@ pnpm check
 | ----------------------------- | ------------------------------------------------------------ | ------------------------------------------------------------------------------------- |
 | **Claude Code**               | `CLAUDE.md` → `@AGENTS.md`                                   | `.claude/skills/` 連結、`.claude/settings.json`、Hooks、子代理                        |
 | **Codex**                     | `AGENTS.md`                                                  | `.agents/skills/`（原生支援）、`.codex/hooks.json`、`.codex/rules/`、`.codex/agents/` |
-| **Antigravity CLI（`agy`）**  | `AGENTS.md`（≤ 24,000 位元組）                               | `.agents/skills/`（原生支援）、`.agents/hooks.json`（6 種事件）、`.agents/agents/`    |
+| **Antigravity CLI（`agy`）**  | `AGENTS.md`（≤ 24,000 位元組）                               | `.agents/skills/`（原生支援）、`.agents/hooks.json`（6 種事件）、內建子代理           |
 | **DeepSeek Harness（`dsh`）** | `AGENTS.md`（啟動時加上 `--patch .dsh/workspace.patch.yml`） | `.agents/skills/`、`.dsh/hooks.json`、Claude Hooks 橋接（_僅部分測試_）               |
 
 執行 `pnpm harness sync` 可從標準來源重新產生各代理環境設定檔，執行 `pnpm harness check` 則可驗證設定是否一致。`.githooks/` 中的 Git Hooks 會為所有代理環境強制執行格式化、Lint 與 Conventional Commits 規範，而 `pnpm task status` 輸出的續接摘要也與 `SessionStart` 自動注入的內容完全相同。
@@ -313,7 +312,7 @@ pnpm skills:link                                        # (re)link .agents/skill
 
 ### 角色提示詞（`.claude/agents/`）
 
-標準角色提示詞存放於 `.claude/agents/*.md`，並透過 `pnpm harness sync` 同步至 `.codex/agents/*.toml` 與 `.agents/agents/*.md`：
+標準角色提示詞存放於 `.claude/agents/*.md`，透過 `pnpm harness sync` 同步至 `.codex/agents/*.toml`（Antigravity CLI 與 DSH 則由內建子代理直接參照）：
 
 | 代理                    | 用途                                                              |
 | ----------------------- | ----------------------------------------------------------------- |

@@ -628,6 +628,62 @@ describe('guardDecision', () => {
     ).toMatchObject({ decision: 'deny' });
   });
 
+  test('should allow built-in Antigravity subagents and deny custom TypeName values', () => {
+    for (const typeName of ['self', 'research', 'image-generator']) {
+      expect(
+        decide(
+          {
+            toolCall: {
+              name: 'invoke_subagent',
+              args: { TypeName: typeName, Role: 'Test', Prompt: 'hi' },
+            },
+          },
+          'agy'
+        )
+      ).toBeNull();
+    }
+    expect(
+      decide(
+        {
+          toolCall: {
+            name: 'invoke_subagent',
+            args: { TypeName: 'reviewer', Role: 'Reviewer', Prompt: 'hi' },
+          },
+        },
+        'agy'
+      )
+    ).toEqual({
+      decision: 'deny',
+      reason:
+        'Custom Antigravity subagent "reviewer" is blocked (custom agents incur 4x quota since agy 1.5.17). Use invoke_subagent with built-in TypeName "research" or "self" and point the prompt at .claude/agents/<role>.md.',
+    });
+    expect(
+      decide(
+        {
+          tool_name: 'invoke_subagent',
+          tool_input: { typeName: 'plugin-agent' },
+        },
+        'agy'
+      )?.decision
+    ).toBe('deny');
+    expect(
+      decide(
+        {
+          toolCall: { name: 'invoke_subagent', args: { TypeName: '   ' } },
+        },
+        'agy'
+      )
+    ).toBeNull();
+    expect(
+      decide(
+        {
+          toolCall: { name: 'invoke_subagent', args: { TypeName: 'reviewer' } },
+        },
+        'dsh'
+      )
+    ).toBeNull();
+  });
+
   test("should leave Codex shell commands to Codex's own rules", () => {
     expect(
       decide(
