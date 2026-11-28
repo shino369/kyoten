@@ -13,6 +13,8 @@
  *
  * Fails open: any error means no output and exit 0.
  */
+import fs from 'fs';
+import path from 'path';
 import {
   agyInjectOutput,
   normalizeHookInput,
@@ -70,6 +72,7 @@ export function processHookInput(
   const toolText = tools(rootDir);
   const callerText = caller(rootDir);
   const workspaceText = workspaceLine(rootDir, harness, normalized.cwd);
+  const rolesText = agyRolesLine(rootDir, harness);
 
   const source = normalized.source ?? 'startup';
   const parts = [];
@@ -84,6 +87,7 @@ export function processHookInput(
   if (toolText) parts.push(toolText);
   if (callerText) parts.push(callerText);
   if (workspaceText) parts.push(workspaceText);
+  if (rolesText) parts.push(rolesText);
   if (harness === 'agy') {
     /** @type {import('#utils/harness/input.js').AgyInjectOutput['injectSteps']} */
     const injectSteps = parts.length
@@ -187,6 +191,21 @@ export function workspaceLine(rootDir, harness, cwd) {
   if (harness !== 'dsh' || typeof cwd !== 'string' || !cwd) return null;
   if (samePath(cwd, rootDir)) return null;
   return `[Workspace] This DSH session's workspace is ${cwd}, not ${rootDir}: the hooks, tasks, and memory act on ${rootDir}, while AGENTS.md and skills come from ${cwd}. Tell the user before acting: to use this workspace's rules, choose ${rootDir} in the DSH Web UI (Choose workspace).`;
+}
+
+/**
+ * Antigravity CLI guidance for running workspace roles through built-in
+ * subagents (`research` / `self`) instead of custom agents (`.agents/agents/*`
+ * or `define_subagent`, which incur ~4x quota since agy 1.5.17).
+ *
+ * @param {string} rootDir
+ * @param {import('#utils/harness/input.js').Harness} harness
+ * @returns {string | null}
+ */
+export function agyRolesLine(rootDir, harness) {
+  if (harness !== 'agy') return null;
+  if (!fs.existsSync(path.join(rootDir, '.claude', 'agents'))) return null;
+  return '[Roles] Run workspace roles (planner, reviewer, verifier, security-reviewer, test-runner, trilingual-translator) via built-in invoke_subagent — TypeName "research" (security-reviewer, test-runner) or "self" (reviewer, verifier, planner, trilingual-translator) — with pointer prompt: "Act as the <role> role: read and follow .claude/agents/<role>.md (ignore its frontmatter and SessionStart persona/memory). Tool limits: <limits>. Input: <path>."';
 }
 
 /* c8 ignore start - stdin/stdout wiring; logic is tested through processHookInput */

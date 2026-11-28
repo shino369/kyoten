@@ -10,6 +10,7 @@ import { readOpen } from '#utils/memory/queue.js';
 import { memoryDir } from '#utils/memory/store.js';
 import { readSession, writeSession } from '#utils/task/store.js';
 import {
+  agyRolesLine,
   callerLine,
   processHookInput,
   registryLine,
@@ -505,5 +506,45 @@ describe('session_start workspaceLine', () => {
     expect(output?.hookSpecificOutput.additionalContext).toContain(
       `[Workspace] This DSH session's workspace is ${other}`
     );
+  });
+});
+
+describe('session_start agyRolesLine', () => {
+  test('should return the built-in subagent guidance for agy when .claude/agents exists', () => {
+    fs.mkdirSync(path.join(root, '.claude', 'agents'), { recursive: true });
+    const line = agyRolesLine(root, 'agy');
+    expect(line).toContain(
+      '[Roles] Run workspace roles (planner, reviewer, verifier, security-reviewer, test-runner, trilingual-translator) via built-in invoke_subagent'
+    );
+    expect(line).toContain(
+      'TypeName "research" (security-reviewer, test-runner)'
+    );
+    expect(line).toContain(
+      '"self" (reviewer, verifier, planner, trilingual-translator)'
+    );
+    expect(line).toContain('.claude/agents/<role>.md');
+  });
+
+  test('should return null when .claude/agents is absent or for non-agy harnesses', () => {
+    expect(agyRolesLine(root, 'agy')).toBeNull();
+    fs.mkdirSync(path.join(root, '.claude', 'agents'), { recursive: true });
+    expect(agyRolesLine(root, 'claude')).toBeNull();
+    expect(agyRolesLine(root, 'codex')).toBeNull();
+    expect(agyRolesLine(root, 'dsh')).toBeNull();
+  });
+
+  test('should inject the [Roles] line into Antigravity SessionStart output', () => {
+    fs.mkdirSync(path.join(root, '.claude', 'agents'), { recursive: true });
+    const output = processHookInput(
+      { conversationId: 'agy-roles-1' },
+      { rootDir: root, harness: 'agy', tools: () => null }
+    );
+    expect(output?.injectSteps).toEqual([
+      {
+        systemMessage: {
+          systemMessage: expect.stringContaining('[Roles] Run workspace roles'),
+        },
+      },
+    ]);
   });
 });
