@@ -134,7 +134,6 @@ actual window if it differs.
   `pnpm tools scan`). With no tasks and an unreadable registry it stays silent
 - In Antigravity (`--harness agy`), when `.claude/agents/` exists, appends a `[Roles]` line
   directing `invoke_subagent` to built-in `research`/`self` pointing at `.claude/agents/<role>.md`
-  instead of custom agents (`.agents/agents/*` or `define_subagent`)
 - Fails open: an unreadable task becomes a one-line notice, never a blocked session
 
 ### 5. Pre-Compact (`pre_compact.js`)

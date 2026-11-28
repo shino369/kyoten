@@ -463,8 +463,9 @@ describe('decideQuality', () => {
     });
     expect(open.action).toBe('block');
     expect(open.reason).toContain('For native agy review');
-    expect(open.reason).toContain('TypeName "self"');
-    expect(open.reason).toContain('never custom agents');
+    expect(open.reason).toContain(
+      'built-in invoke_subagent with TypeName "self"'
+    );
     expect(open.reason).toContain('.claude/agents/<role>.md');
 
     const start = decideQuality({
@@ -474,8 +475,9 @@ describe('decideQuality', () => {
     });
     expect(start.action).toBe('block');
     expect(start.reason).toContain('For native agy review');
-    expect(start.reason).toContain('TypeName "self"');
-    expect(start.reason).toContain('never custom agents');
+    expect(start.reason).toContain(
+      'built-in invoke_subagent with TypeName "self"'
+    );
     expect(start.reason).toContain('pnpm task review record');
   });
 });

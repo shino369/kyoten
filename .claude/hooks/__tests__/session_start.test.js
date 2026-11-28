@@ -513,7 +513,9 @@ describe('session_start agyRolesLine', () => {
   test('should return the built-in subagent guidance for agy when .claude/agents exists', () => {
     fs.mkdirSync(path.join(root, '.claude', 'agents'), { recursive: true });
     const line = agyRolesLine(root, 'agy');
-    expect(line).toContain('[Roles] In agy, never use custom agents');
+    expect(line).toContain(
+      '[Roles] Run workspace roles (planner, reviewer, verifier, security-reviewer, test-runner, trilingual-translator) via built-in invoke_subagent'
+    );
     expect(line).toContain(
       'TypeName "research" (security-reviewer, test-runner)'
     );
@@ -540,9 +542,7 @@ describe('session_start agyRolesLine', () => {
     expect(output?.injectSteps).toEqual([
       {
         systemMessage: {
-          systemMessage: expect.stringContaining(
-            '[Roles] In agy, never use custom agents'
-          ),
+          systemMessage: expect.stringContaining('[Roles] Run workspace roles'),
         },
       },
     ]);

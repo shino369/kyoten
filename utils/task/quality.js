@@ -313,7 +313,7 @@ export function decideQuality({
     if (pendingAgents.length > 0) return allow();
     const nativeReview =
       harness === 'agy'
-        ? 'For native agy review, run reviewer/verifier via invoke_subagent with TypeName "self" (never custom agents) pointing at .claude/agents/<role>.md (ignore frontmatter and SessionStart persona/memory; state tool limits) and follow the brief, then run pnpm task review record.'
+        ? 'For native agy review, run reviewer/verifier via built-in invoke_subagent with TypeName "self" pointing at .claude/agents/<role>.md (ignore frontmatter and SessionStart persona/memory; state tool limits) and follow the brief, then run pnpm task review record.'
         : 'For native review, follow the brief and then run pnpm task review record.';
     return nudge('the open review round', [
       `Review round ${rounds}/${max} for ${state.name} is open but not recorded.`,
@@ -344,7 +344,7 @@ export function decideQuality({
   if (rounds < max && fingerprint !== quality.reviewedDiff) {
     const nativeStart =
       harness === 'agy'
-        ? 'For native agy review, open the brief with pnpm task review, then run reviewer and verifier (triage) via invoke_subagent with TypeName "self" (never custom agents) pointing at .claude/agents/<role>.md (ignore frontmatter and SessionStart persona/memory; state tool limits) before pnpm task review record.'
+        ? 'For native agy review, open the brief with pnpm task review, then run reviewer and verifier (triage) via built-in invoke_subagent with TypeName "self" pointing at .claude/agents/<role>.md (ignore frontmatter and SessionStart persona/memory; state tool limits) before pnpm task review record.'
         : 'For native review, open the brief with pnpm task review, then run the reviewer and triage in clean contexts before pnpm task review record.';
     return nudge(`review round ${rounds + 1}`, [
       `Verify passes and every step of ${state.name} is done${waiting.length > 0 ? ` or waiting on someone else (${waiting.join(', ')})` : ''}. Before stopping, run review round ${rounds + 1}/${max} in clean contexts:`,

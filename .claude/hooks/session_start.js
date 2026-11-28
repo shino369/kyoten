@@ -205,7 +205,7 @@ export function workspaceLine(rootDir, harness, cwd) {
 export function agyRolesLine(rootDir, harness) {
   if (harness !== 'agy') return null;
   if (!fs.existsSync(path.join(rootDir, '.claude', 'agents'))) return null;
-  return '[Roles] In agy, never use custom agents (.agents/agents/* or define_subagent: 4x quota). Run roles (planner, reviewer, verifier, security-reviewer, test-runner, trilingual-translator) via invoke_subagent with TypeName "research" (security-reviewer, test-runner) or "self" (reviewer, verifier, planner, trilingual-translator) and pointer prompt: "Act as the <role> role: read and follow .claude/agents/<role>.md (ignore its frontmatter and SessionStart persona/memory). Tool limits: <limits>. Input: <path>."';
+  return '[Roles] Run workspace roles (planner, reviewer, verifier, security-reviewer, test-runner, trilingual-translator) via built-in invoke_subagent — TypeName "research" (security-reviewer, test-runner) or "self" (reviewer, verifier, planner, trilingual-translator) — with pointer prompt: "Act as the <role> role: read and follow .claude/agents/<role>.md (ignore its frontmatter and SessionStart persona/memory). Tool limits: <limits>. Input: <path>."';
 }
 
 /* c8 ignore start - stdin/stdout wiring; logic is tested through processHookInput */
