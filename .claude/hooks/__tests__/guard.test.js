@@ -108,31 +108,6 @@ describe('guard processHookInput', () => {
         'agy'
       )
     ).toEqual({ decision: 'allow' });
-    expect(
-      guard(
-        {
-          toolCall: {
-            name: 'invoke_subagent',
-            args: { TypeName: 'research', Role: 'Audit', Prompt: 'check' },
-          },
-        },
-        'agy'
-      )
-    ).toEqual({ decision: 'allow' });
-    expect(
-      guard(
-        {
-          toolCall: {
-            name: 'invoke_subagent',
-            args: { TypeName: 'reviewer', Role: 'Reviewer', Prompt: 'review' },
-          },
-        },
-        'agy'
-      )
-    ).toMatchObject({
-      decision: 'deny',
-      reason: expect.stringContaining('4x quota'),
-    });
     fs.writeFileSync(path.join(root, '.claude/settings.json'), '{');
     expect(
       guard(

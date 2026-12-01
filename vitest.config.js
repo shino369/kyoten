@@ -68,10 +68,15 @@ export default defineConfig({
       ...localOnly,
     ],
 
+    // Keep test output compact on pass (full details on failure) so CLI and
+    // agent runs do not flood context with hundreds of passing test lines.
+    reporters: ['agent'],
+    silent: 'passed-only',
+
     // Coverage configuration
     coverage: {
       provider: 'v8',
-      reporter: ['text', 'html', 'lcov'],
+      reporter: [['text', { skipFull: true }], 'html', 'lcov'],
       include: ['**/*.js', '**/*.mjs', '**/*.ts'],
       exclude: [
         '**/node_modules/**',

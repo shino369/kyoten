@@ -123,7 +123,7 @@ function makeRun({ exportStatus = 0, dryStatus = 0, importStatus = 0 } = {}) {
       const status = args.includes('--dry-run') ? dryStatus : importStatus;
       return { status, stderr: status ? 'no import' : '' };
     }
-    return realRun(bin, args, options);
+    return realRun(bin, args, { ...options, stdio: 'pipe' });
   };
 }
 

@@ -266,17 +266,12 @@ export function pendingReviewAgents(backgroundTasks) {
  * (`pendingAgents`), the stop is allowed silently and the reminder is kept:
  * the agent's completion notice starts another turn, and so another stop.
  *
- * @param {{ state: import('./state.js').TaskState, fingerprint: string | null, pendingAgents?: string[], harness?: import('../harness/input.js').Harness }} input
+ * @param {{ state: import('./state.js').TaskState, fingerprint: string | null, pendingAgents?: string[] }} input
  *   fingerprint of the review scope now (null when it cannot be computed);
  *   pendingAgents from `pendingReviewAgents`
  * @returns {QualityDecision}
  */
-export function decideQuality({
-  state,
-  fingerprint,
-  pendingAgents = [],
-  harness = 'claude',
-}) {
+export function decideQuality({ state, fingerprint, pendingAgents = [] }) {
   const quality = state.quality ?? freshQuality();
   const { phase, reviewRounds: rounds, maxRounds: max } = quality;
   const done = new Set(
@@ -311,13 +306,9 @@ export function decideQuality({
   if (state.steps.some((s) => s.status === 'blocked')) return allow();
   if (phase === 'review') {
     if (pendingAgents.length > 0) return allow();
-    const nativeReview =
-      harness === 'agy'
-        ? 'For native agy review, run reviewer/verifier via built-in invoke_subagent with TypeName "self" pointing at .claude/agents/<role>.md (ignore frontmatter and SessionStart persona/memory; state tool limits) and follow the brief, then run pnpm task review record.'
-        : 'For native review, follow the brief and then run pnpm task review record.';
     return nudge('the open review round', [
       `Review round ${rounds}/${max} for ${state.name} is open but not recorded.`,
-      `Finish it with pnpm task review run (resumes the open round, skips triage for zero findings, and records). ${nativeReview}`,
+      'Finish it with pnpm task review run (resumes the open round, skips triage for zero findings, and records). For native review, follow the brief and then run pnpm task review record.',
     ]);
   }
   if (openFixes.length > 0) {
@@ -342,14 +333,10 @@ export function decideQuality({
     .map((s) => s.id);
   if (fingerprint === null) return allow();
   if (rounds < max && fingerprint !== quality.reviewedDiff) {
-    const nativeStart =
-      harness === 'agy'
-        ? 'For native agy review, open the brief with pnpm task review, then run reviewer and verifier (triage) via built-in invoke_subagent with TypeName "self" pointing at .claude/agents/<role>.md (ignore frontmatter and SessionStart persona/memory; state tool limits) before pnpm task review record.'
-        : 'For native review, open the brief with pnpm task review, then run the reviewer and triage in clean contexts before pnpm task review record.';
     return nudge(`review round ${rounds + 1}`, [
       `Verify passes and every step of ${state.name} is done${waiting.length > 0 ? ` or waiting on someone else (${waiting.join(', ')})` : ''}. Before stopping, run review round ${rounds + 1}/${max} in clean contexts:`,
       'Run pnpm task review run for automated reviewer and triage sessions. Zero findings skips triage. Confirmed must-fix/high findings become fix: steps.',
-      nativeStart,
+      'For native review, open the brief with pnpm task review, then run the reviewer and triage in clean contexts before pnpm task review record.',
     ]);
   }
   if (phase === 'complete') return allow();
