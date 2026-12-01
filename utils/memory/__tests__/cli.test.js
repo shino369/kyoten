@@ -868,7 +868,7 @@ describe('consolidate and undo', () => {
     expect(runAgent).not.toHaveBeenCalled();
   });
 
-  test('should allow manual consolidate --agent agy from a plain terminal and block other harnesses', () => {
+  test('should allow manual consolidate --agent agy from a plain terminal and other harnesses', () => {
     const runAgent = agent({ profile: [], ops: [] });
 
     const manual = run(['consolidate', '--agent', 'agy', '--force'], {
@@ -883,17 +883,12 @@ describe('consolidate and undo', () => {
       })
     );
 
-    for (const foreignEnv of [
-      { CLAUDE_CODE_SESSION_ID: 'c1' },
-      { CODEX_THREAD_ID: 'x1' },
-      { DSH_SESSION_ID: 'd1' },
-      { KYOTEN_AGENT: 'dscc' },
-    ]) {
-      expect(() =>
-        run(['consolidate', '--agent', 'agy'], { runAgent, env: foreignEnv })
-      ).toThrow(/Google Antigravity Terms of Service/);
-    }
-    expect(runAgent).toHaveBeenCalledTimes(1);
+    const fromClaude = run(['consolidate', '--agent', 'agy', '--force'], {
+      runAgent,
+      env: { CLAUDE_CODE_SESSION_ID: 'c1' },
+    });
+    expect(fromClaude.code).toBe(0);
+    expect(runAgent).toHaveBeenCalledTimes(2);
   });
 
   test('should print JSON, and exit 1 when consolidation failed', () => {
@@ -963,7 +958,6 @@ describe('consolidate and undo', () => {
       due: null,
       agent: 'claude',
       autoEnabled: true,
-      tosBlockedBy: null,
       foreign: [],
     });
   });
@@ -1221,7 +1215,7 @@ describe('personalize --compact and --audit', () => {
     }
   );
 
-  test('should let --agent beat the config and the session, while blocking others -> agy', () => {
+  test('should let --agent beat the config and the session, including --agent agy from another harness', () => {
     const runAgent = fakeAgent();
     run(['personalize', '--persona', 'Stored persona.']);
     writeConfig(dir, { ...DEFAULT_CONFIG, extractAgent: 'dsh' });
@@ -1235,12 +1229,14 @@ describe('personalize --compact and --audit', () => {
       /** @type {any} */ (runAgent.mock.calls.at(-1))[0].command.agent
     ).toBe('claude');
 
-    expect(() =>
-      run(['personalize', '--audit', '--agent', 'agy'], {
-        runAgent,
-        env: { ...ENV, CODEX_THREAD_ID: 'cx-1' },
-      })
-    ).toThrow(/Terms of Service/);
+    run(['personalize', '--audit', '--agent', 'agy'], {
+      runAgent,
+      env: { ...ENV, CODEX_THREAD_ID: 'cx-1' },
+    });
+
+    expect(
+      /** @type {any} */ (runAgent.mock.calls.at(-1))[0].command.agent
+    ).toBe('agy');
   });
 
   test('should name another agent when the persona agent CLI is missing', () => {

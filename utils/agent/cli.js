@@ -1,18 +1,20 @@
 #!/usr/bin/env node
 /**
- * `pnpm agent ask --agent claude|codex|dsh "<prompt>"` — one headless turn of
- * another coding agent: a second opinion, a review, or a delegated question.
+ * `pnpm agent ask --agent claude|codex|dsh|agy|dscc "<prompt>"` — one headless
+ * turn of another coding agent: a second opinion, a review, or a delegated
+ * question.
  *
  * Read-only by default (claude plan mode, codex read-only sandbox, dsh
- * read-only preset); `--write` uses the same write-mode commands as
- * `pnpm loop`. The prompt goes on stdin and nothing runs through a shell. The
- * answer is printed and saved as a markdown record under the task's tmp/.
+ * read-only preset, agy read-only settings); `--write` uses the same
+ * write-mode commands as `pnpm loop`. The prompt goes on stdin and nothing
+ * runs through a shell. The answer is printed and saved as a markdown record
+ * under the task's tmp/.
  */
 import { spawnSync } from 'child_process';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { runAgent } from '../loop/adapters.js';
+import { ALL_AGENTS, runAgent } from '../loop/adapters.js';
 import { prepareAgentExecution, scrubSecrets } from '../loop/dscc.js';
 export {
   envSecrets,
@@ -31,26 +33,17 @@ import { relPosix } from '../paths.js';
 
 export const DEFAULT_TIMEOUT_MIN = 10;
 /**
- * Agents callable via `pnpm agent ask`. `agy` is excluded: Google Antigravity
- * Terms of Service prohibit invoking `agy` from other agentic CLIs
- * (`agy -> others` is allowed; `others -> agy` is blocked). `dscc` runs the
- * `claude` CLI against the DeepSeek profile, so an Antigravity session can ask
+ * Agents callable via `pnpm agent ask` (derived from `ALL_AGENTS`). `dscc`
+ * runs the `claude` CLI against the DeepSeek profile, so any harness can ask
  * it for a cross-model review without an Anthropic login.
  */
-export const ASK_AGENTS = /** @type {const} */ ([
-  'claude',
-  'codex',
-  'dsh',
-  'dscc',
-]);
+export const ASK_AGENTS = ALL_AGENTS;
 
 export const HELP = `Usage: pnpm agent ask --agent ${ASK_AGENTS.join('|')} [options] "<prompt>" | -
 
 Runs one headless turn of another coding agent in this repository and prints
 its answer: a second opinion, a review, or a delegated question. Which agents
 are installed here: pnpm tools list
-Note: agy is intentionally excluded (Google Antigravity ToS forbids calling agy
-from other agent harnesses; agy may call other agents, never the reverse).
 dscc runs the claude CLI against the DeepSeek profile (Fix if missing:
 kyoten dscc --set-key), so no Anthropic login is needed.
 
@@ -310,11 +303,6 @@ function ask(options, d) {
   if (!options.agent) {
     throw new Error(
       `--agent is required.\nFix: pnpm agent ask --agent ${ASK_AGENTS.join('|')} "<prompt>"`
-    );
-  }
-  if (options.agent === 'agy') {
-    throw new Error(
-      `Refusing pnpm agent ask --agent agy: Google Antigravity Terms of Service prohibit invoking agy (headless or agy acp) from other agent harnesses (agy -> others is allowed; others -> agy is blocked).\nFix: use --agent ${ASK_AGENTS.join('|')} (inside Antigravity, use native subagents instead)`
     );
   }
   if (!ASK_AGENTS.includes(/** @type {any} */ (options.agent))) {

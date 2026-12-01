@@ -125,7 +125,7 @@ describe('guard processHookInput', () => {
   });
 
   test('should default to the real workspace, env, and home', () => {
-    // The real settings deny rm and agy: a DSH call through the defaults is denied.
+    // The real settings deny rm while allowing unmodified agy invocations across harnesses.
     expect(
       processHookInput(
         { tool_name: 'bash', tool_input: { command: 'rm -rf x' } },
@@ -136,17 +136,14 @@ describe('guard processHookInput', () => {
       processHookInput(
         { tool_name: 'bash', tool_input: { command: 'agy -p "hi"' } },
         { harness: 'dsh' }
-      )?.hookSpecificOutput
-    ).toMatchObject({
-      permissionDecision: 'deny',
-      permissionDecisionReason: expect.stringContaining('Terms of Service'),
-    });
+      )
+    ).toBeNull();
     expect(
       processHookInput(
         { tool_name: 'bash', tool_input: { command: 'agy acp' } },
         { harness: 'dsh' }
-      )?.hookSpecificOutput.permissionDecision
-    ).toBe('deny');
+      )
+    ).toBeNull();
     expect(
       processHookInput(
         { tool_name: 'run_command', tool_input: { command: 'agy --version' } },

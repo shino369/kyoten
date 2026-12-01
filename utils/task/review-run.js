@@ -3,9 +3,8 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import {
-  AGENTS,
+  ALL_AGENTS,
   CALLER_HARNESS_ENV,
-  assertAgyAllowed,
   buildCommand,
   codexReviewMcpEmpty,
 } from '../loop/adapters.js';
@@ -267,7 +266,7 @@ export function triagePrompt({ name, round, brief, rows }) {
   ].join('\n');
 }
 
-export const REVIEW_AGENTS = [...AGENTS, 'dscc'];
+export const REVIEW_AGENTS = /** @type {string[]} */ ([...ALL_AGENTS]);
 
 /**
  * @typedef {{ reviewer?: string, reviewerModel?: string, reviewerEffort?: string,
@@ -336,10 +335,6 @@ export function resolveReviewExecution(
       );
     }
   }
-  const guardEnv =
-    defaultAgent && defaultAgent !== 'agy'
-      ? { ...env, [CALLER_HARNESS_ENV]: defaultAgent }
-      : env;
   const inheritedSecrets = envSecrets(env);
   /**
    * @param {'reviewer' | 'triage'} role
@@ -359,7 +354,6 @@ export function resolveReviewExecution(
       model,
       effort,
     });
-    assertAgyAllowed(command.agent, guardEnv, `--${role} agy`, command.bin);
     const settings = { agent, model, effort };
     const requested =
       role === 'triage'

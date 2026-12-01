@@ -8,6 +8,7 @@
  */
 import fs from 'fs';
 import path from 'path';
+import { AGENTS, ALL_AGENTS } from '../loop/adapters.js';
 import { runIfMain } from '../module-runner.js';
 import { currentTask } from '../task/store.js';
 import { ROOT_DIR } from '../workspace-config.js';
@@ -29,7 +30,7 @@ export const SLOW_CHECK_TIMEOUT_MS = 120 * 1000;
 
 export const HELP = `Usage: pnpm tools <command> [options]
 
-What this machine can call: other agents (claude, codex, dsh), CLIs, runtimes,
+What this machine can call: other agents (${AGENTS.join(', ')}), CLIs, runtimes,
 and source checkouts of reusable tools. tools/catalog.json (committed) lists
 tools worth having; tools/local.json (git-ignored) records what is here.
 
@@ -53,7 +54,7 @@ Options
   --json      Machine-readable output
   --help, -h  Show this help (also pnpm tools help)
 
-Call another agent: pnpm agent ask --agent claude|codex|dsh|dscc "…". Never put
+Call another agent: pnpm agent ask --agent ${ALL_AGENTS.join('|')} "…". Never put
 secrets in the registry; --env records env var names only.`;
 
 const VALUE_FLAGS = {

@@ -694,7 +694,7 @@ describe('consolidate', () => {
       expect(run).toMatchObject({ agent: 'dsh', model: null });
     });
 
-    test('should not follow a prior agy run from a foreign harness, and should defer explicit extractAgent=agy', () => {
+    test('should not follow a prior agy run from a foreign harness, and should respect autoConsolidate.agy for explicit extractAgent=agy', () => {
       seed();
       appendJournal(dir, {
         at: 'x',
@@ -721,7 +721,8 @@ describe('consolidate', () => {
         model: 'haiku',
       });
 
-      // Explicit extractAgent=agy from a foreign harness defers without calling runAgent.
+      // Explicit extractAgent=agy defers when autoConsolidate.agy is off (default),
+      // and runs from another harness once opted in.
       writeConfig(dir, { ...DEFAULT_CONFIG, extractAgent: 'agy' });
       runAgent.mockClear();
       const deferred = consolidate(
@@ -729,10 +730,21 @@ describe('consolidate', () => {
       );
       expect(deferred).toMatchObject({
         status: 'deferred',
-        side: 'agy',
-        caller: 'codex',
+        policy: 'disabled',
+        policyAgent: 'agy',
       });
       expect(runAgent).not.toHaveBeenCalled();
+
+      writeConfig(dir, {
+        ...DEFAULT_CONFIG,
+        extractAgent: 'agy',
+        autoConsolidate: { ...DEFAULT_CONFIG.autoConsolidate, agy: true },
+      });
+      const optedIn = consolidate(
+        deps({ runAgent, env: { KYOTEN_CALLER_HARNESS: 'codex' } })
+      );
+      expect(optedIn).toMatchObject({ status: 'consolidated', agent: 'agy' });
+      expect(lastCall(runAgent).command.agent).toBe('agy');
 
       // agy -> claude is allowed.
       writeConfig(dir, { ...DEFAULT_CONFIG, extractAgent: 'claude' });
@@ -1201,25 +1213,27 @@ describe('consolidation policy and sides', () => {
       side: 'agy',
     });
 
-    expect(() =>
+    expect(
       consolidate(
         deps({
           runAgent,
           agent: 'agy',
           env: { CLAUDE_CODE_SESSION_ID: 'c1' },
+          allowCrossSide: true,
         })
       )
-    ).toThrow(/Google Antigravity Terms of Service/);
+    ).toMatchObject({ status: 'consolidated', agent: 'agy', side: 'agy' });
 
-    expect(() =>
+    expect(
       consolidate(
         deps({
           runAgent,
           agent: 'agy',
           env: { KYOTEN_AGENT: 'dscc' },
+          allowCrossSide: true,
         })
       )
-    ).toThrow(/Google Antigravity Terms of Service/);
+    ).toMatchObject({ status: 'consolidated', agent: 'agy', side: 'agy' });
 
     expect(() =>
       consolidate(deps({ runAgent, agent: 'gemini', env: {} }))
@@ -1315,7 +1329,7 @@ describe('consolidation policy and sides', () => {
     expect(run).toMatchObject({ model: 'haiku', side: 'dscc' });
   });
 
-  test('should still run a dsh consolidation on a dscc worker, but defer agy', () => {
+  test('should still run a dsh or opted-in agy consolidation on a dscc worker', () => {
     seed();
     writeConfig(dir, { ...DEFAULT_CONFIG, extractAgent: 'dsh' });
 
@@ -1326,8 +1340,19 @@ describe('consolidation policy and sides', () => {
     writeConfig(dir, { ...DEFAULT_CONFIG, extractAgent: 'agy' });
     expect(consolidate(deps({ env: { KYOTEN_AGENT: 'dscc' } }))).toMatchObject({
       status: 'deferred',
+      policy: 'disabled',
+      policyAgent: 'agy',
+    });
+
+    writeConfig(dir, {
+      ...DEFAULT_CONFIG,
+      extractAgent: 'agy',
+      autoConsolidate: { ...DEFAULT_CONFIG.autoConsolidate, agy: true },
+    });
+    expect(consolidate(deps({ env: { KYOTEN_AGENT: 'dscc' } }))).toMatchObject({
+      status: 'consolidated',
+      agent: 'agy',
       side: 'agy',
-      caller: 'dscc',
     });
   });
 

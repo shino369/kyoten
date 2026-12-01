@@ -1093,7 +1093,7 @@ describe('extraction hooks', () => {
     expect(context(output)).toContain('Mention this to the user in one line.');
   });
 
-  test('should notice on SessionStart when consolidation is due but configured for agy from another harness', () => {
+  test('should notice auto-consolidation off for agy from another harness, and kick once opted in', () => {
     for (let i = 0; i < 20; i++) {
       addNote(
         dir,
@@ -1108,49 +1108,21 @@ describe('extraction hooks', () => {
     }
     writeConfig(dir, { ...DEFAULT_CONFIG, extractAgent: 'agy' });
 
-    const output = /** @type {any} */ (lifecycle('SessionStart'));
+    const offOutput = /** @type {any} */ (lifecycle('SessionStart'));
 
     expect(kick).not.toHaveBeenCalled();
-    expect(context(output)).toContain(
-      '[Memory] Consolidation is due (weekly), but it is configured for agy and cannot run from claude'
-    );
-  });
-
-  test('should suggest a valid --extract-agent Fix when OPENCODE=1 blocks agy consolidation', () => {
-    for (let i = 0; i < 20; i++) {
-      addNote(
-        dir,
-        {
-          scope: 'machine',
-          type: 'fact',
-          text: `Filler fact ${i} about builds.`,
-          tags: [`f${i}`],
-        },
-        { now: NOW }
-      );
-    }
-
-    const output = /** @type {any} */ (
-      handleHook(
-        {
-          hookEventName: 'SessionStart',
-          conversationId: 'agy-opencode-1',
-          cwd: root,
-        },
-        {
-          harness: 'agy',
-          rootDir: root,
-          now: NOW,
-          env: { OPENCODE: '1' },
-          kick,
-        }
-      )
+    expect(context(offOutput)).toContain(
+      '[Memory] Consolidation is due (weekly), but auto-consolidation is off for agy.'
     );
 
-    expect(kick).not.toHaveBeenCalled();
-    expect(context(output)).toContain(
-      'Fix: pnpm memory set --extract-agent claude'
-    );
+    writeConfig(dir, {
+      ...DEFAULT_CONFIG,
+      extractAgent: 'agy',
+      autoConsolidate: { ...DEFAULT_CONFIG.autoConsolidate, agy: true },
+    });
+    lifecycle('SessionStart');
+
+    expect(kick).toHaveBeenCalledTimes(1);
   });
 
   test('should not falsely block claude SessionStart when ANTIGRAVITY_CONVERSATION_ID is inherited', () => {
