@@ -25,7 +25,7 @@ import {
   renderHooksConfig,
 } from './hooks.js';
 import { readPermissions, renderCodexRules } from './permissions.js';
-import { roleFiles, staleAgyRoleFiles } from './roles.js';
+import { roleFiles } from './roles.js';
 import { DSH_BRIDGE_INSTALL, DSH_PATCH } from '../loop/adapters.js';
 
 const MANIFEST = 'utils/harness/hooks.js';
@@ -251,13 +251,8 @@ function replaceRole(file, next, expected) {
   });
 }
 
-/**
- * @param {Deps} deps
- * @param {GeneratedFile[]} files
- * @param {{ logUpToDate?: boolean }} [options]
- * @returns {number} number of written files
- */
-function writeGenerated({ rootDir, log }, files, { logUpToDate = true } = {}) {
+/** @param {Deps} deps @param {GeneratedFile[]} files */
+function writeGenerated({ rootDir, log }, files) {
   /** @type {{ file: string, generated: GeneratedFile, previous: string | null }[]} */
   const written = [];
   try {
@@ -304,49 +299,16 @@ function writeGenerated({ rootDir, log }, files, { logUpToDate = true } = {}) {
       log(generated.changedHint.text);
     }
   }
-  if (logUpToDate && written.length === 0) {
-    log('✓ generated files are up to date');
-  }
-  return written.length;
-}
-
-/**
- * Remove stale managed/generated `.agents/agents/*.md` files and drop the
- * directory when empty.
- *
- * @param {Deps} deps
- * @returns {number} number of removed files
- */
-function removeStaleAgyRoles({ rootDir, log }) {
-  const stale = staleAgyRoleFiles(rootDir);
-  for (const file of stale) {
-    fs.unlinkSync(path.join(rootDir, file));
-    log(`Removed ${file}`);
-  }
-  if (stale.length > 0) {
-    try {
-      fs.rmdirSync(path.join(rootDir, '.agents', 'agents'));
-    } catch (error) {
-      const code = /** @type {NodeJS.ErrnoException} */ (error).code;
-      if (code !== 'ENOENT' && code !== 'ENOTEMPTY') throw error;
-    }
-  }
-  return stale.length;
+  if (written.length === 0) log('✓ generated files are up to date');
 }
 
 const COMMANDS = {
   /** @param {Deps} deps */
   sync(deps) {
     const { rootDir } = deps;
-    withHarnessLock(rootDir, () => {
-      const written = writeGenerated(deps, generatedFiles({ rootDir }), {
-        logUpToDate: false,
-      });
-      const removed = removeStaleAgyRoles(deps);
-      if (written === 0 && removed === 0) {
-        deps.log('✓ generated files are up to date');
-      }
-    });
+    withHarnessLock(rootDir, () =>
+      writeGenerated(deps, generatedFiles({ rootDir }))
+    );
     // sync never edits Claude's settings; it reports a difference instead.
     return checkClaudeQuietly(deps) ? 0 : 1;
   },
@@ -390,13 +352,6 @@ const COMMANDS = {
       ok = false;
       deps.log(
         `✗ ${generated.file} is ${state === 'missing' ? 'missing' : 'out of date'}`
-      );
-      deps.log('Fix: pnpm harness sync');
-    }
-    for (const file of staleAgyRoleFiles(deps.rootDir)) {
-      ok = false;
-      deps.log(
-        `✗ ${file} should be removed (Antigravity custom agents incur 4x quota)`
       );
       deps.log('Fix: pnpm harness sync');
     }

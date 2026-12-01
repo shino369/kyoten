@@ -39,7 +39,7 @@
       "purpose": "Antigravity CLI: Google Antigravity coding agent",
       "check": ["agy", "--version"],
       "docs": "https://antigravity.google/docs/cli/reference",
-      "notes": "Reads AGENTS.md (24,000-byte cap), .agents/skills/, and .agents/hooks.json. Runs workspace roles via built-in invoke_subagent (research/self) pointing at .claude/agents/<role>.md (custom .agents/agents/* agents incur ~4x quota since agy 1.5.17). Never invoke agy headlessly or via agy acp from another agentic CLI (Google Antigravity ToS; agy -> others is allowed, others -> agy is blocked)."
+      "notes": "Reads AGENTS.md (24,000-byte cap), .agents/skills/, .agents/agents/, and .agents/hooks.json. Never invoke agy headlessly or via agy acp from another agentic CLI (Google Antigravity ToS; agy -> others is allowed, others -> agy is blocked)."
     },
     {
       "name": "opencode",

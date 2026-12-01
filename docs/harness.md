@@ -48,17 +48,16 @@ is made slower or worse for the others. Codex, DSH, and Antigravity CLI (`agy`) 
 scripts, started with `--harness codex|dsh|agy` and reading their payload through
 `utils/harness/input.js`. The generated files are `.codex/hooks.json`,
 `.codex/rules/workspace.rules`, `.codex/agents/*.toml`, `.dsh/hooks.json`,
-`.dsh/workspace.patch.yml`, and `.agents/hooks.json`.
+`.dsh/workspace.patch.yml`, `.agents/hooks.json`, and `.agents/agents/*.md`.
 
 **Verification status:**
 
 - **Codex (tested live, 0.155):** task brief, Stop verify, patch formatting, audit entries, `rm`
   refused by rules, and `.env` patch refused by guard passed 7 of 7.
-- **Antigravity CLI (tested live, `agy` 1.5.19 on Windows):** all 6 hook events (`SessionStart`,
-  `PreInvocation`, `PostInvocation`, `PreToolUse`, `PostToolUse`, `Stop`), guard deny/allow
-  (including blocking custom `invoke_subagent` types), built-in subagent delegation
-  (`research`/`self` pointing at `.claude/agents/<role>.md`), `stream-json` headless
-  read/write/isolated calls, and transcript parsing verified live.
+- **Antigravity CLI (tested live, `agy` 1.5.14 on Windows):** all 6 hook events (`SessionStart`,
+  `PreInvocation`, `PostInvocation`, `PreToolUse`, `PostToolUse`, `Stop`), guard deny/allow,
+  subagent discovery (`.agents/agents/*.md`), `stream-json` headless read/write/isolated calls, and
+  transcript parsing verified live.
 - **DSH (partly tested, `dsh web` 0.2.2-rc.3 on Windows):** read `AGENTS.md` and `AGENTS.local.md`,
   saw skills, ran `pnpm task`, and ran SessionStart, UserPromptSubmit, PreToolUse/PostToolUse
   (guard, audit, memory triggers), and Stop (exit 0). `auto_format` has not run in DSH yet.
@@ -77,7 +76,7 @@ scripts, started with `--harness codex|dsh|agy` and reading their payload throug
 | `pnpm task` knows the session  | ✅ `CLAUDE_CODE_SESSION_ID`     | ✅ `CODEX_THREAD_ID`                                                            | ✅ `DSH_SESSION_ID` (equal to the hook's `session_id`: unverified)              | ✅ `ANTIGRAVITY_CONVERSATION_ID`                                                                          |
 | Inner loop, review reminders   | ✅ Stop, `--reset` on a prompt  | ✅ same                                                                         | ✅ same; ignores DSH's "Background subagent … finished" notice                  | ✅ Stop (`decision: "continue"`), `--reset` on `PreInvocation` (`invocationNum === 0`)                    |
 | Wait for a reviewer            | ✅ `background_tasks`           | 🟡 by instruction: `wait_agent` before the turn ends                            | 🟡 a subagent always runs in the background; wait for its notice by instruction | ✅ `Stop` checks `fullyIdle === false` while background subagents run                                     |
-| Reviewer and verifier roles    | ✅ `.claude/agents/*.md`        | ✅ generated `.codex/agents/*.toml`                                             | 🟡 the prompt says to follow `.claude/agents/<role>.md`                         | 🟡 built-in `invoke_subagent` (`research`/`self`) pointing at `.claude/agents/<role>.md`                  |
+| Reviewer and verifier roles    | ✅ `.claude/agents/*.md`        | ✅ generated `.codex/agents/*.toml`                                             | 🟡 the prompt says to follow `.claude/agents/<role>.md`                         | ✅ generated `.agents/agents/*.md` (`invoke_subagent`)                                                    |
 | Compaction checkpoint in NOTES | ✅ PreCompact                   | ✅ PreCompact                                                                   | ❌ no event; AGENTS.md says to note before you stop                             | ❌ no PreCompact event; AGENTS.md says to note before you stop                                            |
 | Context-usage warnings         | ✅ transcript usage             | ✅ rollout `token_count`, with the real window size                             | ❌ hooks get no transcript                                                      | ✅ `PLANNER_RESPONSE` tokens in `transcript_full.jsonl` (`PreInvocation` turn 0)                          |
 | Format after edits             | ✅ PostToolUse `Edit\|Write`    | 🟡 queued at PreToolUse of `apply_patch`, formatted at the next tool or at Stop | ✅ PostToolUse on its edit tools                                                | ✅ PostToolUse on its edit tools                                                                          |
@@ -99,9 +98,7 @@ Notes:
   not wired there. Codex gets shell rules from `.codex/rules/workspace.rules` and path checks on
   patches from `.claude/hooks/guard.js`. DSH and Antigravity have no project-level command rules
   file, so `guard.js` also covers their shell commands and protected reads/edits. For Antigravity,
-  `guard.js` also blocks custom `invoke_subagent` `TypeName` values outside the built-in allowlist
-  (`self`, `research`, `image-generator`, because custom agents draw ~4× quota since `agy` 1.5.17)
-  and must always emit an explicit `{"decision":"allow"}` when allowing a call (an empty
+  `guard.js` must always emit an explicit `{"decision":"allow"}` when allowing a call (an empty
   `{}` causes Antigravity to deny it). Like Claude's rules, this is a guardrail, not a sandbox.
 - **Antigravity hook timing & payloads.** Antigravity sends camelCase fields (`conversationId`,
   `transcriptPath`, `hookEventName`, `lastUserInput`, `toolCall: { name, args }`) and runs hooks
@@ -118,11 +115,9 @@ Notes:
   `tasks/.sessions/.context/` and uses the session retention period. At 40%, Antigravity's warning
   advises finishing the current unit or saving progress before compacting or clearing. Waiting on
   a heavy subagent can evict a warm prefix cache. Memory recall still uses `PreInvocation`.
-  Antigravity fires `SessionStart` on built-in subagents without passing a subagent marker in hook
-  payloads, so clean-context enforcement for native `reviewer`/`verifier` subagents relies on the
-  pointer prompt telling them to ignore injected SessionStart persona/memory and follow only the
-  brief (headless `pnpm task review run` / `pnpm loop --review` runs them with `MEMORY_EXTRACT=1`
-  in isolated read-only mode).
+  Antigravity does not pass a subagent's role name in hook payloads, so clean-context enforcement
+  for `reviewer`/`verifier` subagents relies on the role prompts (headless `pnpm loop --review`
+  runs them in isolated read-only mode).
 - **Subagent ids.** In Codex, `CODEX_THREAD_ID` of a subagent is its own thread, while hooks see
   the root's id, so a subagent's `pnpm task` command acts on the default task unless it passes
   `--task`.
@@ -142,12 +137,12 @@ clone it creates a workspace from the snapshot of one commit shipped in the npm 
 
 ### Setup per harness
 
-| Harness         | Once                                                                                                                                                                           | After a change                                                                                      |
-| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------- |
-| Claude Code     | `pnpm workspace:setup`                                                                                                                                                         | nothing                                                                                             |
-| Codex           | open `codex` in this folder and trust the project (without it Codex ignores `.codex/`), then run `/hooks` to trust the hooks                                                   | run `/hooks` again when `pnpm harness sync` changed a hook; rules apply from the next session       |
-| DSH             | install the bridge in each profile you start (below), then always start at the workspace root with `dsh <profile> --patch .dsh/workspace.patch.yml`: DSH has no project config | nothing; `pnpm loop`, `pnpm swarm`, and `pnpm agent ask` pass `--patch` themselves                  |
-| Antigravity CLI | open `agy` in this folder and trust the workspace (recorded in `~/.gemini/antigravity-cli/settings.json`); `.agents/hooks.json` and `.agents/skills/` load automatically       | nothing (run `pnpm harness sync` after changing hooks; it also removes stale `.agents/agents/*.md`) |
+| Harness         | Once                                                                                                                                                                                     | After a change                                                                                |
+| --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| Claude Code     | `pnpm workspace:setup`                                                                                                                                                                   | nothing                                                                                       |
+| Codex           | open `codex` in this folder and trust the project (without it Codex ignores `.codex/`), then run `/hooks` to trust the hooks                                                             | run `/hooks` again when `pnpm harness sync` changed a hook; rules apply from the next session |
+| DSH             | install the bridge in each profile you start (below), then always start at the workspace root with `dsh <profile> --patch .dsh/workspace.patch.yml`: DSH has no project config           | nothing; `pnpm loop`, `pnpm swarm`, and `pnpm agent ask` pass `--patch` themselves            |
+| Antigravity CLI | open `agy` in this folder and trust the workspace (recorded in `~/.gemini/antigravity-cli/settings.json`); `.agents/hooks.json`, `.agents/agents/`, `.agents/skills/` load automatically | nothing (run `pnpm harness sync` after changing hooks or roles)                               |
 
 `pnpm workspace:setup` runs `pnpm harness sync`. When Codex is installed it prints a
 `harness-codex` line (a warning if the checkout is not trusted). When DSH is installed it prints a
@@ -194,27 +189,30 @@ commands it loads.
    regenerates `.codex/rules/workspace.rules`; `guard.js` reads the same file for DSH, Antigravity,
    and Codex patches.
 3. **Role.** Edit `.claude/agents/<role>.md`, then `pnpm harness sync`. It regenerates
-   `.codex/agents/<role>.toml`, applies the selected level to the five roles below, and removes any
-   stale managed or generated `.agents/agents/*.md` files. For other roles, Haiku, Sonnet, and Opus
-   map to Codex reasoning efforts low, medium, and high. Antigravity CLI does not use generated
-   `.agents/agents/*.md` custom agents (they incur ~4× quota since `agy` 1.5.17); instead
-   `session_start.js` injects a `[Roles]` line directing `agy` to built-in `invoke_subagent`
-   (`research` for `security-reviewer`/`test-runner`, `self` for `reviewer`, `verifier`, `planner`,
-   `trilingual-translator`) pointing at `.claude/agents/<role>.md`.
+   `.codex/agents/<role>.toml` and `.agents/agents/<role>.md` and applies the selected level to the
+   five roles below. For other roles, Haiku, Sonnet, and Opus map to Codex reasoning efforts low,
+   medium, and high, and to Antigravity tiers flash, flash, and pro.
+   The Antigravity file targets `agy` CLI and maps the role's Claude tools to the verified CLI names
+   (`Read` → `read_file`, `Edit` → `edit_file`, `Write` → `write_file`, `Bash` → `run_command`;
+   `Grep` and `Glob` are covered by `run_command`), because an omitted `tools:` defaults to `[]`
+   there and an unmapped name can hang the subagent (note: Antigravity App/IDE uses different tool
+   names such as `view_file`/`replace_file_content`, so these generated files are for `agy` CLI).
+   `mainAgent: false` keeps roles out of `/agents`'s primary-agent switcher while exposing them to
+   `invoke_subagent`. Check a changed mapping in an interactive `agy` session before merging.
 
-`pnpm harness check` fails on a stale role, generated file, or leftover managed/generated
-`.agents/agents/*.md`, and when the `hooks` in `.claude/settings.json` differ from the manifest.
-It never rewrites `.claude/settings.json`. `pnpm workspace:check` runs it, so drift is caught.
+`pnpm harness check` fails on a stale role or generated file, and when the `hooks` in
+`.claude/settings.json` differ from the manifest. It never rewrites `.claude/settings.json`.
+`pnpm workspace:check` runs it, so drift is caught.
 
 ### Native subagent level
 
 The level applies to `planner`, `reviewer`, `verifier`, `security-reviewer`, and
-`trilingual-translator` when launched as native subagents (Claude Code and Codex).
+`trilingual-translator` when launched as native subagents.
 
-| Level     | Claude Code              | Codex                       | Antigravity CLI (built-in `invoke_subagent`) |
-| --------- | ------------------------ | --------------------------- | -------------------------------------------- |
-| `default` | Sonnet                   | Parent model, medium effort | Parent model (`inherit`)                     |
-| `high`    | Parent model (`inherit`) | Parent model and effort     | Parent model (`inherit`)                     |
+| Level     | Claude Code              | Codex                       | Antigravity CLI |
+| --------- | ------------------------ | --------------------------- | --------------- |
+| `default` | Sonnet                   | Parent model, medium effort | Parent model    |
+| `high`    | Parent model (`inherit`) | Parent model and effort     | Parent model    |
 
 Use `pnpm harness level` to read the selected level, `pnpm harness level high` to opt into
 inheritance, and `pnpm harness level default` to restore the shipped defaults. Start a new harness
@@ -224,15 +222,14 @@ file. `high` modifies the tracked Claude and Codex role definitions locally. Swi
 reapplies the saved level after pulling changes or editing a role prompt. Use a single-line
 `model` field in the managed Claude roles.
 
-Antigravity CLI runs these roles via built-in `invoke_subagent` (`TypeName: "self"` or `"research"`)
-rather than custom `.agents/agents/*.md` files, so `Model` defaults to `inherit` at both levels
-(matching the parent session's `/model` or `agy --model …` selection).
+Antigravity's Markdown `model` field accepts tiers. The five roles use `inherit` at both levels
+so you can select Gemini 4 Hydrogen with `/model` in the parent session, or launch it with
+`agy --model gemini-4-hydrogen-medium`. Antigravity supplies Hydrogen by default on some plans.
 [Subagent model tiers](https://antigravity.google/docs/subagents#frontmatter-configuration-yaml) ·
 [Model availability](https://antigravity.google/docs/models)
 
-The `test-runner` uses Haiku in Claude Code, low effort in Codex, and `Model: "flash"` on built-in
-`research` in Antigravity CLI. Headless `pnpm task review run` and `pnpm loop --review` use their
-own reviewer and triage model settings.
+The `test-runner` uses Haiku, low effort, and the Flash tier. Headless `pnpm task review run`
+and `pnpm loop --review` use their own reviewer and triage model settings.
 
 ### What stays Claude-only
 

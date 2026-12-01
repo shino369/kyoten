@@ -1838,7 +1838,7 @@ export function formatReviewBrief({
     '   not or you are not sure. Write the verdict and a one-line reason.',
     '3. Record: pnpm task review record',
     '',
-    'Cross-model option (keeps the primary model\'s quota free): `pnpm agent ask --agent dscc - < <this brief>` runs read-only on DeepSeek (or `--agent dsh`) — paste its Markdown rows into the findings table before `pnpm task review record`; a lighter model (a built-in Antigravity `self` subagent with `Model: "flash"` following `.claude/agents/verifier.md`, or a flash-configured reviewer) is fine for the triage.'
+    "Cross-model option (keeps the primary model's quota free): `pnpm agent ask --agent dscc - < <this brief>` runs read-only on DeepSeek (or `--agent dsh`) — paste its Markdown rows into the findings table before `pnpm task review record`; a lighter model (an Antigravity flash subagent, or a flash-configured reviewer) is fine for the triage."
   );
   return `${lines.join('\n')}\n`;
 }
