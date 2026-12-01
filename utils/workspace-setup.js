@@ -56,7 +56,8 @@ Options:
 export const HOOK_FILES = ['pre-commit', 'commit-msg'];
 
 /** Personal memory (pnpm memory): local to this checkout, never committed. */
-export const MEMORY_PATHS = ['memory/'];
+/** Personal memory paths git must never track (the first two are legacy). */
+export const MEMORY_PATHS = ['AGENTS.local.md', 'CLAUDE.local.md', 'memory/'];
 
 /**
  * @typedef {'ok' | 'done' | 'warn' | 'fail' | 'skip'} StepStatus
@@ -400,7 +401,7 @@ export function stepMemory(options, deps) {
   // A linked worktree (pnpm loop, swarm) uses the main checkout's memory.
   const home = mainCheckout(deps.rootDir);
   if (options.check) {
-    const missing = MEMORY_PATHS.filter(
+    const missing = ['memory/'].filter(
       (p) => !deps.existsSync(path.join(home, p))
     );
     if (missing.length === 0 && hasLegacyCore(home)) {

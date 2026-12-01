@@ -489,13 +489,17 @@ describe('stepMemory', () => {
     );
 
   test('should list the paths it guards', () => {
-    expect(MEMORY_PATHS).toEqual(['memory/']);
+    expect(MEMORY_PATHS).toEqual([
+      'AGENTS.local.md',
+      'CLAUDE.local.md',
+      'memory/',
+    ]);
   });
 
   test('should fail when a memory file is tracked by git', () => {
     const deps = makeDeps({
       spawn: gitSpawn({
-        tracked: 'memory/log.jsonl\nmemory/cache/notes.json\n',
+        tracked: 'AGENTS.local.md\nmemory/log.jsonl\nmemory/cache/notes.json\n',
       }),
     });
 
@@ -503,8 +507,8 @@ describe('stepMemory', () => {
       id: 'memory',
       status: 'fail',
       detail:
-        'personal memory is tracked by git: memory/log.jsonl, memory/cache/notes.json',
-      fix: 'git rm -r --cached -- memory (keeps the files), then commit',
+        'personal memory is tracked by git: AGENTS.local.md, memory/log.jsonl, memory/cache/notes.json',
+      fix: 'git rm -r --cached -- AGENTS.local.md memory (keeps the files), then commit',
     });
     expect(deps.initMemory).not.toHaveBeenCalled();
   });

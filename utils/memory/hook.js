@@ -67,7 +67,7 @@ import {
   matchTriggers,
   recall,
 } from './recall.js';
-import { hasLegacyCore, renderStored } from './render.js';
+import { legacyFiles, renderStored } from './render.js';
 import {
   AGENT_ENV,
   agentPersonalization,
@@ -105,13 +105,31 @@ export const PERSONALIZATION_OFF =
  * migrates the main checkout; a linked worktree only holds stale copies.
  *
  * @param {boolean} worktree
+ * @param {string[]} files the legacy files present (legacyFiles)
  */
-export const legacyNotice = (worktree) =>
-  `[Memory] AGENTS.local.md or CLAUDE.local.md is left from an older kyoten and loads memory and a persona a second time; the block from this hook is the current one. Fix: ${
+export const legacyNotice = (worktree, files) =>
+  `[Memory] ${files.join(' and ')} ${files.length === 1 ? 'is' : 'are'} left from an older kyoten and load${files.length === 1 ? 's' : ''} memory and a persona a second time; the block from this hook is the current one. Fix: ${
     worktree
-      ? 'pnpm task rm AGENTS.local.md CLAUDE.local.md in this worktree (the main checkout keeps the memory)'
+      ? `pnpm task rm ${files.join(' ')} in this worktree (the main checkout keeps the memory)`
       : 'pnpm memory init (moves your instructions to memory/instructions.md)'
   }`;
+
+/**
+ * The legacy notice for `rootDir`, or '' (also when a file cannot be read:
+ * the notice must never cost the session its memory).
+ *
+ * @param {string} rootDir
+ * @param {string} home
+ */
+function legacyLine(rootDir, home) {
+  let files;
+  try {
+    files = legacyFiles(rootDir);
+  } catch {
+    return '';
+  }
+  return files.length > 0 ? legacyNotice(rootDir !== home, files) : '';
+}
 /** The harness each KYOTEN_AGENT value runs in. */
 const AGENT_HARNESS = /** @type {Record<string, Harness>} */ ({
   claude: 'claude',
@@ -552,7 +570,7 @@ export function handleHook(
     const off = savingOff(config, session);
     const parts = [
       startupMemory(home, config, sessionAgent(env[AGENT_ENV], harness)),
-      hasLegacyCore(rootDir) ? legacyNotice(rootDir !== home) : '',
+      legacyLine(rootDir, home),
       ...(off
         ? [
             `[Memory] Saving to memory is off ${off === 'global' ? 'everywhere' : 'for this session'}: do not save notes (pnpm memory add) unless the user asks; recall still works.`,

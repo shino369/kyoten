@@ -350,17 +350,6 @@ export function legacyInstructionsFile(text) {
 }
 
 /**
- * Whether exported instructions come from an older kyoten: the user's part
- * of AGENTS.local.md, which starts with its title.
- *
- * @param {string} text
- */
-export function isLegacyInstructions(text) {
-  const first = text.split('\n').find((line) => line.trim());
-  return first?.trim() === '# AGENTS.local.md';
-}
-
-/**
  * Move a legacy checkout to the hook-only layout: the user's instructions
  * from AGENTS.local.md to memory/instructions.md (unless that file already
  * holds instructions), then AGENTS.local.md, and CLAUDE.local.md when it
@@ -382,7 +371,17 @@ export function migrateLegacy(rootDir, { now = new Date() } = {}) {
   const claude = readIfExists(claudeFile);
   /** @type {string[]} */
   const trash = [];
-  if (agents !== null) {
+  const start = agents?.indexOf(CORE_START) ?? -1;
+  const broken =
+    agents !== null &&
+    (start === -1
+      ? agents.includes(CORE_END)
+      : agents.indexOf(CORE_END, start) === -1);
+  if (broken) {
+    warnings.push(
+      `${AGENTS_LOCAL_FILE} has an unpaired "${CORE_START}" or "${CORE_END}" marker, so it was left in place. Fix: move your own instructions from it to memory/${INSTRUCTIONS_FILE}, then pnpm task rm ${AGENTS_LOCAL_FILE}`
+    );
+  } else if (agents !== null) {
     const legacy = legacyInstructions(agents);
     const file = path.join(memoryDir(rootDir), INSTRUCTIONS_FILE);
     const current = instructionsText(readIfExists(file));
@@ -480,13 +479,14 @@ export function initLocal(rootDir, { now } = {}) {
 }
 
 /**
- * Whether `rootDir` still holds a legacy core block that Claude Code or DSH
- * loads natively next to the hook's (fixed by pnpm memory init).
+ * The legacy local files in `rootDir` that load a core block natively next
+ * to the hook's (Claude Code and DSH; fixed by pnpm memory init).
  *
  * @param {string} rootDir
+ * @returns {string[]}
  */
-export function hasLegacyCore(rootDir) {
-  return LOCAL_FILES.some((file) => {
+export function legacyFiles(rootDir) {
+  return LOCAL_FILES.filter((file) => {
     const text = readIfExists(path.join(rootDir, file));
     return (
       text !== null &&
@@ -494,4 +494,13 @@ export function hasLegacyCore(rootDir) {
         text.split('\n').some((line) => line.trim() === CLAUDE_IMPORT))
     );
   });
+}
+
+/**
+ * Whether `rootDir` still holds a legacy core block (see legacyFiles).
+ *
+ * @param {string} rootDir
+ */
+export function hasLegacyCore(rootDir) {
+  return legacyFiles(rootDir).length > 0;
 }

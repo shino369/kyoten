@@ -34,11 +34,8 @@ import {
 } from './personalize.js';
 import {
   AGENTS_LOCAL_FILE,
-  CORE_END,
-  CORE_START,
   INSTRUCTIONS_FILE,
   instructionsText,
-  isLegacyInstructions,
   legacyInstructions,
   legacyInstructionsFile,
 } from './render.js';
@@ -69,7 +66,10 @@ export const RESOURCES_DIR = 'resources';
 export const MAX_UNPACKED_BYTES = 1024 ** 3;
 const LOG_PATH = `memory/${LOG_FILE}`;
 const SETTINGS_PATH = 'personalization/personalization.json';
-const INSTRUCTIONS_PATH = 'personalization/instructions.md';
+/** memory/instructions.md, as exported. */
+const INSTRUCTIONS_PATH = 'personalization/memory-instructions.md';
+/** An older kyoten's export: the user's part of AGENTS.local.md. */
+const LEGACY_INSTRUCTIONS_PATH = 'personalization/instructions.md';
 /** @param {import('./personalize.js').PersonaKey} key */
 const personaPath = (key) => `personalization/${agentPersonaFile(key)}`;
 const SHA256_RE = /^[0-9a-f]{64}$/;
@@ -136,15 +136,15 @@ export function parseParts(value) {
 
 /**
  * The instructions file to write for an archive's instructions: as exported
- * (memory/instructions.md), or, from an archive of an older kyoten, the
- * user's part of its AGENTS.local.md under the template comment.
+ * (memory/instructions.md), or, from an archive of an older kyoten
+ * (`legacy`), the user's part of its AGENTS.local.md under the template
+ * comment.
  *
  * @param {string} text
+ * @param {boolean} legacy
  */
-export function importedInstructions(text) {
-  return isLegacyInstructions(text)
-    ? legacyInstructionsFile(text)
-    : `${text.trimEnd()}\n`;
+export function importedInstructions(text, legacy) {
+  return legacy ? legacyInstructionsFile(text) : `${text.trimEnd()}\n`;
 }
 
 /**
@@ -639,15 +639,10 @@ function planPersonas(rootDir, archive, replace, warnings) {
  */
 function planInstructions(rootDir, archive, replace, warnings) {
   const none = { instructions: null, instructionsText: null };
-  const data = archive.files.get(INSTRUCTIONS_PATH);
+  const current = archive.files.get(INSTRUCTIONS_PATH);
+  const data = current ?? archive.files.get(LEGACY_INSTRUCTIONS_PATH);
   if (!data) return none;
   const text = data.toString('utf-8');
-  if (text.includes(CORE_START) || text.includes(CORE_END)) {
-    warnings.push(
-      'The imported instructions contain the memory block markers; skipped.'
-    );
-    return none;
-  }
   const rules = findSecrets(text);
   if (rules.length > 0) {
     warnings.push(
@@ -655,7 +650,7 @@ function planInstructions(rootDir, archive, replace, warnings) {
     );
     return none;
   }
-  const file = importedInstructions(text);
+  const file = importedInstructions(text, !current);
   // A checkout not migrated yet keeps its instructions in AGENTS.local.md.
   const local =
     instructionsText(

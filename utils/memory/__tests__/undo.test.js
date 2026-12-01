@@ -306,6 +306,22 @@ describe('undoLast', () => {
     expect(fs.existsSync(path.join(root, 'AGENTS.local.md'))).toBe(false);
   });
 
+  test('should restore the instructions of a checkout not migrated before the import', () => {
+    fs.rmSync(path.join(dir, INSTRUCTIONS_FILE), { force: true });
+    fs.writeFileSync(
+      path.join(root, 'AGENTS.local.md'),
+      '# AGENTS.local.md\n\n## Instructions\n\nMy own rule.\n\n<!-- memory:start -->\n<!-- memory:end -->\n'
+    );
+    takeSnapshot(root, { reason: 'import', now: JOB });
+    fs.writeFileSync(path.join(dir, INSTRUCTIONS_FILE), 'Imported rule.\n');
+
+    undoLast(root, { now: LATER });
+
+    const text = fs.readFileSync(path.join(dir, INSTRUCTIONS_FILE), 'utf-8');
+    expect(text).toContain('My own rule.');
+    expect(text).not.toContain('Imported rule.');
+  });
+
   test('should keep the instructions file of an import that had none', () => {
     fs.rmSync(path.join(dir, INSTRUCTIONS_FILE));
     takeSnapshot(root, { reason: 'import', now: JOB });

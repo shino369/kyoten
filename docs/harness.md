@@ -390,8 +390,9 @@ the review loop use the same adapters (`utils/loop/adapters.js`): fixed argument
 stdin, no shell.
 Every headless child gets `MEMORY_EXTRACT=1`, so the workspace's memory hooks stay silent in it: no
 injected core block, persona, or recalled notes, and its session is never queued for extraction into
-memory. Nothing loads memory natively, so reviews and fixes start with a clean context, also from
-the workspace root (`pnpm agent ask`).
+memory. Once `pnpm memory init` has retired a legacy `AGENTS.local.md` and `CLAUDE.local.md`,
+nothing loads memory natively, so reviews and fixes start with a clean context, also from the
+workspace root (`pnpm agent ask`).
 
 | Agent  | Write mode (fixers)                                                          | Read mode (reviewers, `agent ask`)                                        |
 | ------ | ---------------------------------------------------------------------------- | ------------------------------------------------------------------------- |

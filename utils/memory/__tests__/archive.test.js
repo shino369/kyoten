@@ -301,14 +301,23 @@ describe('parseParts', () => {
 
 describe('importedInstructions', () => {
   test('should keep the text of a current archive as it is', () => {
-    expect(importedInstructions('mine\n\n\n')).toBe('mine\n');
-    expect(importedInstructions('<!-- c -->\nmine')).toBe('<!-- c -->\nmine\n');
+    expect(importedInstructions('mine\n\n\n', false)).toBe('mine\n');
+    expect(importedInstructions('<!-- c -->\nmine', false)).toBe(
+      '<!-- c -->\nmine\n'
+    );
+  });
+
+  test('should keep a current file that looks like a legacy one', () => {
+    const current =
+      '# AGENTS.local.md\n\nAlways use pnpm.\n\n## Instructions\n\nBe brief.\n';
+
+    expect(importedInstructions(current, false)).toBe(current);
   });
 
   test('should convert a legacy AGENTS.local.md to the instructions file', () => {
     const legacy = `# AGENTS.local.md\n\n<!-- hint -->\n\n## Instructions\n\nmine\n\n${CORE_START}\nx\n${CORE_END}\n`;
 
-    const text = importedInstructions(legacy);
+    const text = importedInstructions(legacy, true);
 
     expect(text).toBe(`${INSTRUCTIONS_TEMPLATE}\nmine\n`);
   });
@@ -316,15 +325,10 @@ describe('importedInstructions', () => {
   test('should give only the template for legacy text without instructions', () => {
     expect(
       importedInstructions(
-        '# AGENTS.local.md\n\n## Instructions\n\n<!-- none -->\n'
+        '# AGENTS.local.md\n\n## Instructions\n\n<!-- none -->\n',
+        true
       )
     ).toBe(INSTRUCTIONS_TEMPLATE);
-  });
-
-  test('should keep a current file that has its own Instructions heading', () => {
-    const current = 'Always use pnpm.\n\n## Instructions\n\nBe brief.\n';
-
-    expect(importedInstructions(current)).toBe(current);
   });
 });
 
@@ -340,7 +344,7 @@ describe('collectExport', () => {
     expect(files.map((file) => file.path)).toEqual([
       'memory/log.jsonl',
       'personalization/personalization.json',
-      'personalization/instructions.md',
+      'personalization/memory-instructions.md',
       'tasks/alpha-261120/plan.md',
       'tasks/alpha-261120/state.json',
       'tasks/beta-261120/NOTES.md',
@@ -361,7 +365,7 @@ describe('collectExport', () => {
     });
 
     const out = files.find(
-      (file) => file.path === 'personalization/instructions.md'
+      (file) => file.path === 'personalization/memory-instructions.md'
     );
     expect(out?.data.toString()).toBe(
       fs.readFileSync(path.join(memoryDir(source), INSTRUCTIONS_FILE), 'utf-8')
@@ -382,7 +386,7 @@ describe('collectExport', () => {
     });
 
     const out = files.find(
-      (file) => file.path === 'personalization/instructions.md'
+      (file) => file.path === 'personalization/memory-instructions.md'
     );
     expect(out?.data.toString()).toBe(
       `${INSTRUCTIONS_TEMPLATE}\nLegacy rule.\n`
@@ -399,7 +403,7 @@ describe('collectExport', () => {
     });
 
     expect(files.map((file) => file.path)).not.toContain(
-      'personalization/instructions.md'
+      'personalization/memory-instructions.md'
     );
   });
 
@@ -1084,25 +1088,35 @@ describe('planImport and applyImport', () => {
     expect(replace.instructions).toBe('set');
   });
 
-  test('should refuse imported instructions with markers or secrets', () => {
-    const marked = readArchive(
+  test('should import current instructions that mention the old markers', () => {
+    const archive = readArchive(
       craft([
-        { path: 'personalization/instructions.md', data: `x ${CORE_END}` },
+        {
+          path: 'personalization/memory-instructions.md',
+          data: `<!-- ${CORE_START} -->\nKeep this rule.\n`,
+        },
       ])
     );
+
+    const p = planImport(target, archive, { include: null, replace: false });
+    applyImport(target, archive, p, { now: NOW, detail: 'x' });
+
+    expect(p.instructions).toBe('set');
+    expect(
+      fs.readFileSync(path.join(memoryDir(target), INSTRUCTIONS_FILE), 'utf-8')
+    ).toBe(`<!-- ${CORE_START} -->\nKeep this rule.\n`);
+  });
+
+  test('should refuse imported instructions with secrets', () => {
     const secret = readArchive(
       craft([
         { path: 'personalization/instructions.md', data: `token ${TOKEN}` },
       ])
     );
 
-    const a = planImport(target, marked, { include: null, replace: false });
     const b = planImport(target, secret, { include: null, replace: false });
 
-    expect(a.instructions).toBeNull();
-    expect(a.warnings).toEqual([
-      expect.stringMatching(/instructions .*memory block markers/),
-    ]);
+    expect(b.instructions).toBeNull();
     expect(b.warnings).toEqual([
       expect.stringMatching(/instructions .*secret/),
     ]);

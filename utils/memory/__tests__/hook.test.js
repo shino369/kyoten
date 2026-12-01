@@ -747,7 +747,9 @@ describe('SessionStart', () => {
     test('should add the notice for a legacy AGENTS.local.md with markers', () => {
       fs.writeFileSync(path.join(root, AGENTS_LOCAL_FILE), legacyCore);
 
-      expect(context(start('startup'))).toContain(legacyNotice(false));
+      expect(context(start('startup'))).toContain(
+        legacyNotice(false, [AGENTS_LOCAL_FILE])
+      );
     });
 
     test('should add the notice when CLAUDE.local.md imports AGENTS.local.md', () => {
@@ -756,34 +758,55 @@ describe('SessionStart', () => {
         '# Local\n@AGENTS.local.md\n'
       );
 
-      expect(context(start('startup'))).toContain(legacyNotice(false));
+      expect(context(start('startup'))).toContain(
+        legacyNotice(false, [CLAUDE_LOCAL_FILE])
+      );
     });
 
-    test('should point a linked worktree at its own stale copies', () => {
+    test('should point a linked worktree at only the stale copies it holds', () => {
       initLocal(root);
       const worktree = linkedWorktree();
       fs.writeFileSync(path.join(worktree, AGENTS_LOCAL_FILE), legacyCore);
 
       const output = startLinked(worktree, 'claude');
 
-      expect(output).toContain(legacyNotice(true));
-      expect(legacyNotice(true)).toMatch(
-        /Fix: pnpm task rm AGENTS\.local\.md CLAUDE\.local\.md in this worktree/
+      expect(output).toContain(
+        'Fix: pnpm task rm AGENTS.local.md in this worktree'
+      );
+      expect(output).not.toContain(CLAUDE_LOCAL_FILE);
+    });
+
+    test('should name both files when both are left', () => {
+      expect(
+        legacyNotice(true, [AGENTS_LOCAL_FILE, CLAUDE_LOCAL_FILE])
+      ).toMatch(
+        /AGENTS\.local\.md and CLAUDE\.local\.md are left[\s\S]*Fix: pnpm task rm AGENTS\.local\.md CLAUDE\.local\.md in this worktree/
       );
     });
 
     test('should point the main checkout at pnpm memory init', () => {
-      expect(legacyNotice(false)).toMatch(/Fix: pnpm memory init/);
+      expect(legacyNotice(false, [AGENTS_LOCAL_FILE])).toMatch(
+        /AGENTS\.local\.md is left[\s\S]*Fix: pnpm memory init/
+      );
     });
 
     test('should not add the notice without legacy files', () => {
-      expect(context(start('startup'))).not.toContain(legacyNotice(false));
+      expect(context(start('startup'))).not.toMatch(/older kyoten/);
     });
 
     test('should not add the notice for an AGENTS.local.md without markers', () => {
       fs.writeFileSync(path.join(root, AGENTS_LOCAL_FILE), '# Mine\n');
 
-      expect(context(start('startup'))).not.toContain(legacyNotice(false));
+      expect(context(start('startup'))).not.toMatch(/older kyoten/);
+    });
+
+    test('should still inject the block when a legacy file cannot be read', () => {
+      fs.mkdirSync(path.join(root, AGENTS_LOCAL_FILE));
+
+      const output = context(start('startup', 'codex'));
+
+      expect(output).toContain('## Memory');
+      expect(output).not.toMatch(/older kyoten/);
     });
   });
 

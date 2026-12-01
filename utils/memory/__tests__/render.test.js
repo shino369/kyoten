@@ -17,9 +17,9 @@ import {
   INSTRUCTIONS_TEMPLATE,
   PROFILE_FILE,
   hasLegacyCore,
+  legacyFiles,
   initLocal,
   instructionsText,
-  isLegacyInstructions,
   legacyInstructions,
   legacyInstructionsFile,
   migrateLegacy,
@@ -344,19 +344,6 @@ describe('legacyInstructions', () => {
   });
 });
 
-describe('isLegacyInstructions', () => {
-  test('should know the exported part of an older AGENTS.local.md by its title', () => {
-    expect(isLegacyInstructions('\n# AGENTS.local.md\n\nBe brief.\n')).toBe(
-      true
-    );
-  });
-
-  test('should not take a current file with an Instructions heading for one', () => {
-    expect(isLegacyInstructions('Use pnpm.\n\n## Instructions\n')).toBe(false);
-    expect(isLegacyInstructions('')).toBe(false);
-  });
-});
-
 describe('legacyInstructionsFile', () => {
   test('should put the legacy instructions under the template comment', () => {
     expect(legacyInstructionsFile('# AGENTS.local.md\n\nBe brief.\n')).toBe(
@@ -543,6 +530,22 @@ describe('local files', () => {
       expect(read(CLAUDE_LOCAL_FILE)).toBe('My notes.\n');
     });
 
+    test.each([
+      ['a start marker without an end', `${CORE_START}\nBe brief.\n`],
+      ['an end marker alone', `Be brief.\n${CORE_END}\n`],
+    ])('should leave an AGENTS.local.md with %s in place', (_label, text) => {
+      fs.writeFileSync(path.join(root, AGENTS_LOCAL_FILE), text);
+
+      const result = migrateLegacy(root, { now });
+
+      expect(result.updated).toEqual([]);
+      expect(result.warnings).toEqual([
+        expect.stringMatching(/unpaired .* marker, so it was left in place/),
+      ]);
+      expect(read(AGENTS_LOCAL_FILE)).toBe(text);
+      expect(exists(`memory/${INSTRUCTIONS_FILE}`)).toBe(false);
+    });
+
     test('should warn and keep the files when the trash is unusable', () => {
       fs.writeFileSync(path.join(root, 'tasks'), 'not a folder');
       fs.writeFileSync(path.join(root, AGENTS_LOCAL_FILE), legacy(''));
@@ -585,6 +588,15 @@ describe('local files', () => {
 
     test('should find nothing in an empty checkout', () => {
       expect(hasLegacyCore(root)).toBe(false);
+    });
+
+    test('should list only the legacy files present', () => {
+      fs.writeFileSync(
+        path.join(root, CLAUDE_LOCAL_FILE),
+        '@AGENTS.local.md\n'
+      );
+
+      expect(legacyFiles(root)).toEqual([CLAUDE_LOCAL_FILE]);
     });
   });
 
