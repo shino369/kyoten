@@ -313,6 +313,14 @@ describe('sync crypto', () => {
         passphrase: 'valid-passphrase',
       })
     ).toThrow(/Unsupported backup KDF/);
+    expect(() =>
+      encryptRootKeyBackup({
+        rootPrivateKey: root.privateKey,
+        rootPublicKey: root.publicKey,
+        passphrase: 'valid-passphrase',
+        kdfParams: { N: 123, r: 8, p: 1 },
+      })
+    ).toThrow(/Unsupported backup KDF/);
   });
 
   test('createRootRotation and verifyRegistryChain verify dual-signed rotation chains and reject forgeries', () => {

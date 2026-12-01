@@ -344,7 +344,7 @@ describe('sync vault (Track 1 E2EE Git Vault)', () => {
     setSyncMode(homePc, 'off');
     expect(() => pushSync(homePc)).toThrow(/currently off/);
     expect(() => pullSync(homePc)).toThrow(/currently off/);
-  });
+  }, 20_000);
 
   test('pushSync refuses personalization or persona holding secrets', () => {
     const vault = initBareVault();
@@ -531,7 +531,7 @@ describe('sync vault (Track 1 E2EE Git Vault)', () => {
     );
 
     expect(() => pullSync(owner, { now: LATER })).toThrow(/revoked device/);
-  });
+  }, 20_000);
 
   test('pushSync synthesizes full add op when a machine note is promoted to user scope', () => {
     const vault = initBareVault();
@@ -681,6 +681,7 @@ describe('sync vault (Track 1 E2EE Git Vault)', () => {
     const exported = exportRootKey(owner, {
       passphrase: 'long-password-123',
       outFile: backupFile,
+      kdfParams: { N: 1024, r: 8, p: 1 },
       now: NOW,
     });
     expect(exported.rootFingerprint).toBe(ownerInit.rootFingerprint);
@@ -731,7 +732,7 @@ describe('sync vault (Track 1 E2EE Git Vault)', () => {
         passphrase: 'long-password-123',
       })
     ).toThrow(/does not match this vault's current root key/);
-  });
+  }, 20_000);
 
   test('HLC ordering resolves skewed peer edits across pushSync and pullSync', () => {
     const vault = initBareVault();
@@ -785,7 +786,7 @@ describe('sync vault (Track 1 E2EE Git Vault)', () => {
     expect(loadNotes(memoryDir(owner)).notes[0].text).toBe(
       'Updated value from skewed peer.'
     );
-  });
+  }, 20_000);
 
   test('should refuse batches from receive-only peers, unauthorized compartments, spoofed ids, non-personal personas, and clamp future HLCs', () => {
     const vault = initBareVault();

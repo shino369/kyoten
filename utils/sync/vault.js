@@ -929,11 +929,11 @@ export function syncStatus(rootDir) {
  * Export an encrypted offline backup of the vault root Ed25519 private key.
  *
  * @param {string} rootDir
- * @param {{ passphrase: string, outFile?: string, now?: Date }} options
+ * @param {{ passphrase: string, outFile?: string, kdfParams?: { N: number, r: number, p: number }, now?: Date }} options
  */
 export function exportRootKey(
   rootDir,
-  { passphrase, outFile, now = new Date() }
+  { passphrase, outFile, kdfParams, now = new Date() }
 ) {
   const config = readSyncConfig(rootDir);
   const identity = readIdentity(rootDir);
@@ -947,6 +947,7 @@ export function exportRootKey(
     rootPrivateKey: identity.rootPrivateKey,
     rootPublicKey: config.rootPublicKey,
     passphrase,
+    kdfParams,
     now,
   });
   if (outFile) {

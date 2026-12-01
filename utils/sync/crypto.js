@@ -651,6 +651,7 @@ export function generateRootKeyPair() {
  *   rootPrivateKey: string,
  *   rootPublicKey: string,
  *   passphrase: string,
+ *   kdfParams?: { N: number, r: number, p: number },
  *   now?: Date,
  * }} input
  * @returns {EncryptedRootBackup}
@@ -659,6 +660,7 @@ export function encryptRootKeyBackup({
   rootPrivateKey,
   rootPublicKey,
   passphrase,
+  kdfParams,
   now = new Date(),
 }) {
   if (typeof passphrase !== 'string' || passphrase.length < 8) {
@@ -680,20 +682,37 @@ export function encryptRootKeyBackup({
     );
   }
 
+  const resolvedKdf = kdfParams ?? { N: SCRYPT_N, r: SCRYPT_R, p: SCRYPT_P };
+  const { N, r, p } = resolvedKdf;
+  if (
+    !Number.isInteger(N) ||
+    N < 1024 ||
+    N > 131072 ||
+    (N & (N - 1)) !== 0 ||
+    !Number.isInteger(r) ||
+    r < 1 ||
+    r > 16 ||
+    !Number.isInteger(p) ||
+    p < 1 ||
+    p > 4
+  ) {
+    throw new SyncCryptoError('invalid', 'Unsupported backup KDF parameters.');
+  }
+
   const salt = crypto.randomBytes(SALT_BYTES);
   const nonce = crypto.randomBytes(NONCE_BYTES);
   const rootFingerprint = keyFingerprint(rootPublicKey);
-  const kdfParams = { N: SCRYPT_N, r: SCRYPT_R, p: SCRYPT_P };
+  const normalizedKdf = { N, r, p };
   const key = crypto.scryptSync(passphrase, salt, CEK_BYTES, {
-    ...kdfParams,
-    maxmem: SCRYPT_MAXMEM,
+    ...normalizedKdf,
+    maxmem: Math.max(SCRYPT_MAXMEM, 256 * N * r),
   });
 
   const aad = {
     version: VAULT_CRYPTO_VERSION,
     type: ROOT_BACKUP_TYPE,
     kdf: /** @type {const} */ ('scrypt'),
-    kdfParams,
+    kdfParams: normalizedKdf,
     salt: salt.toString('base64url'),
     rootPublicKey,
     rootFingerprint,
