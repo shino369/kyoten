@@ -55,7 +55,6 @@ Options:
 /** Git hook shims that must be executable. */
 export const HOOK_FILES = ['pre-commit', 'commit-msg'];
 
-/** Personal memory (pnpm memory): local to this checkout, never committed. */
 /** Personal memory paths git must never track (the first two are legacy). */
 export const MEMORY_PATHS = ['AGENTS.local.md', 'CLAUDE.local.md', 'memory/'];
 

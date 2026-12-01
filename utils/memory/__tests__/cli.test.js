@@ -1837,6 +1837,8 @@ describe('core', () => {
     run(['personalize', '--off']);
 
     expect(run(['core', '--for', 'ds']).out).not.toContain('Plain voice.');
+    expect(runJson(['core', '--for', 'ds']).persona).toBe('off');
+    expect(runJson(['core']).persona).toBe('off');
   });
 
   test('should report as JSON', () => {
@@ -1891,9 +1893,12 @@ describe('core', () => {
     );
   });
 
-  test('should refuse --for on another command', () => {
+  test('should refuse --for on another command and --compact on core', () => {
     expect(() => run(['list', '--for', 'ds'])).toThrow(
-      /--compact, --audit, and --for are only supported on personalize/
+      /--for is only supported on personalize and core/
+    );
+    expect(() => run(['core', '--compact'])).toThrow(
+      /--compact and --audit are only supported on personalize/
     );
   });
 });
@@ -3628,7 +3633,7 @@ describe('personalize --for (per-agent personas)', () => {
 
   test('should refuse --for and --agent on unsupported commands', () => {
     expect(() => run(['list', '--for', 'ds'])).toThrow(
-      /--compact, --audit, and --for are only supported on personalize/
+      /--for is only supported on personalize and core/
     );
     expect(() => run(['list', '--agent', 'codex'])).toThrow(
       /--agent is only supported on personalize and consolidate/

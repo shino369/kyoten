@@ -313,6 +313,18 @@ describe('instructionsText', () => {
     );
   });
 
+  test('should drop nested HTML comments and collapse CRLF blank runs', () => {
+    expect(
+      instructionsText(
+        '<!<!-- inner -->-- outer -->\r\nOne.\r\n\r\n\r\nTwo.\r\n'
+      )
+    ).toBe('One.\n\nTwo.');
+  });
+
+  test('should keep an unclosed comment as plain text', () => {
+    expect(instructionsText('Keep <!-- unclosed')).toBe('Keep <!-- unclosed');
+  });
+
   test('should treat a missing file as no instructions', () => {
     expect(instructionsText(null)).toBe('');
   });

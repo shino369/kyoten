@@ -1442,7 +1442,11 @@ export const COMMANDS = {
         block: core.block,
         memoryChars: core.memoryChars,
         budget: core.budget,
-        persona: own ? options.for : 'default',
+        persona: !config.personalizationEnabled
+          ? 'off'
+          : own
+            ? options.for
+            : 'default',
         warnings: core.warnings,
       },
       withWarnings(core.block, core.warnings)
@@ -2037,15 +2041,15 @@ export function main({ argv = process.argv.slice(2), deps = {} } = {}) {
   if (command !== 'set' && options.autoConsolidate.length > 0) {
     throw new Error('--auto-consolidate is only supported on set.');
   }
+  if (command !== 'personalize' && (options.compact || options.audit)) {
+    throw new Error('--compact and --audit are only supported on personalize.');
+  }
   if (
     command !== 'personalize' &&
-    (options.compact ||
-      options.audit ||
-      (command !== 'core' && options.for !== undefined))
+    command !== 'core' &&
+    options.for !== undefined
   ) {
-    throw new Error(
-      '--compact, --audit, and --for are only supported on personalize.'
-    );
+    throw new Error('--for is only supported on personalize and core.');
   }
   if (
     command !== 'personalize' &&

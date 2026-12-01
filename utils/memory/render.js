@@ -56,7 +56,6 @@ export const CORE_END = '<!-- memory:end -->';
 export const CORE_BUDGET = 3000;
 export const CORE_WARN_LINES = 60;
 const CLAUDE_IMPORT = '@AGENTS.local.md';
-const COMMENT_RE = /<!--[\s\S]*?-->/g;
 const PROFILE_LINES = 15;
 const RECENT_TASKS = 5;
 const PINNED_CHARS = 300;
@@ -170,10 +169,15 @@ function fit(section, room) {
  * @param {string | null} text
  */
 export function instructionsText(text) {
-  return (text ?? '')
-    .replace(COMMENT_RE, '')
-    .replace(/\n[ \t]*(?:\n[ \t]*)+\n/g, '\n\n')
-    .trim();
+  let out = (text ?? '').replace(/\r\n?/g, '\n');
+  for (;;) {
+    const start = out.indexOf('<!--');
+    if (start === -1) break;
+    const end = out.indexOf('-->', start + 4);
+    if (end === -1) break;
+    out = out.slice(0, start) + out.slice(end + 3);
+  }
+  return out.replace(/\n[ \t]*(?:\n[ \t]*)+\n/g, '\n\n').trim();
 }
 
 /**
