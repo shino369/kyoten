@@ -3,7 +3,7 @@
  * (format, date, source machine, parts, counts, a SHA-256 per file).
  *
  * Parts: `memory` (the note log), `personalization` (the settings, the
- * per-agent personas, and the user's part of AGENTS.local.md), `tasks` (task folders, without hidden
+ * per-agent personas, and memory/instructions.md), `tasks` (task folders, without hidden
  * ones such as .trash and .sessions), `resources` (the gitignored
  * resources/ folder). Only regular files are exported; links are skipped.
  *
@@ -34,9 +34,10 @@ import {
 } from './personalize.js';
 import {
   AGENTS_LOCAL_FILE,
-  CORE_END,
-  CORE_START,
-  TEMPLATE_FILE,
+  INSTRUCTIONS_FILE,
+  instructionsText,
+  legacyInstructions,
+  legacyInstructionsFile,
 } from './render.js';
 import { takeSnapshot } from './snapshot.js';
 import {
@@ -65,7 +66,10 @@ export const RESOURCES_DIR = 'resources';
 export const MAX_UNPACKED_BYTES = 1024 ** 3;
 const LOG_PATH = `memory/${LOG_FILE}`;
 const SETTINGS_PATH = 'personalization/personalization.json';
-const INSTRUCTIONS_PATH = 'personalization/instructions.md';
+/** memory/instructions.md, as exported. */
+const INSTRUCTIONS_PATH = 'personalization/memory-instructions.md';
+/** An older kyoten's export: the user's part of AGENTS.local.md. */
+const LEGACY_INSTRUCTIONS_PATH = 'personalization/instructions.md';
 /** @param {import('./personalize.js').PersonaKey} key */
 const personaPath = (key) => `personalization/${agentPersonaFile(key)}`;
 const SHA256_RE = /^[0-9a-f]{64}$/;
@@ -131,13 +135,16 @@ export function parseParts(value) {
 }
 
 /**
- * The user's part of AGENTS.local.md: everything before the core block.
+ * The instructions file to write for an archive's instructions: as exported
+ * (memory/instructions.md), or, from an archive of an older kyoten
+ * (`legacy`), the user's part of its AGENTS.local.md under the template
+ * comment.
  *
  * @param {string} text
+ * @param {boolean} legacy
  */
-export function userInstructions(text) {
-  const start = text.indexOf(CORE_START);
-  return `${(start === -1 ? text : text.slice(0, start)).trimEnd()}\n`;
+export function importedInstructions(text, legacy) {
+  return legacy ? legacyInstructionsFile(text) : `${text.trimEnd()}\n`;
 }
 
 /**
@@ -198,12 +205,12 @@ export function collectExport(rootDir, { parts, tasks }) {
     for (const key of PERSONA_KEYS) {
       take(path.join(dir, agentPersonaFile(key)), personaPath(key));
     }
-    const agents = readIfExists(path.join(rootDir, AGENTS_LOCAL_FILE));
-    if (agents !== null) {
-      files.push({
-        path: INSTRUCTIONS_PATH,
-        data: Buffer.from(userInstructions(agents)),
-      });
+    const own = readIfExists(path.join(dir, INSTRUCTIONS_FILE));
+    const legacy = readIfExists(path.join(rootDir, AGENTS_LOCAL_FILE));
+    const text =
+      own ?? (legacy === null ? null : legacyInstructionsFile(legacy));
+    if (text !== null) {
+      files.push({ path: INSTRUCTIONS_PATH, data: Buffer.from(text) });
     }
   }
   /** @param {string} folder @param {string} prefix */
@@ -632,15 +639,10 @@ function planPersonas(rootDir, archive, replace, warnings) {
  */
 function planInstructions(rootDir, archive, replace, warnings) {
   const none = { instructions: null, instructionsText: null };
-  const data = archive.files.get(INSTRUCTIONS_PATH);
+  const current = archive.files.get(INSTRUCTIONS_PATH);
+  const data = current ?? archive.files.get(LEGACY_INSTRUCTIONS_PATH);
   if (!data) return none;
   const text = data.toString('utf-8');
-  if (text.includes(CORE_START) || text.includes(CORE_END)) {
-    warnings.push(
-      'The imported instructions contain the memory block markers; skipped.'
-    );
-    return none;
-  }
   const rules = findSecrets(text);
   if (rules.length > 0) {
     warnings.push(
@@ -648,17 +650,19 @@ function planInstructions(rootDir, archive, replace, warnings) {
     );
     return none;
   }
-  const template = userInstructions(fs.readFileSync(TEMPLATE_FILE, 'utf-8'));
-  const local = userInstructions(
-    readIfExists(path.join(rootDir, AGENTS_LOCAL_FILE)) ?? template
-  );
+  const file = importedInstructions(text, !current);
+  // A checkout not migrated yet keeps its instructions in AGENTS.local.md.
+  const local =
+    instructionsText(
+      readIfExists(path.join(memoryDir(rootDir), INSTRUCTIONS_FILE))
+    ) ||
+    legacyInstructions(
+      readIfExists(path.join(rootDir, AGENTS_LOCAL_FILE)) ?? ''
+    );
+  const incoming = instructionsText(file);
   const instructions =
-    local.trim() === text.trim()
-      ? 'same'
-      : replace || local.trim() === template.trim()
-        ? 'set'
-        : 'kept';
-  return { instructions, instructionsText: text };
+    local === incoming ? 'same' : replace || !local ? 'set' : 'kept';
+  return { instructions, instructionsText: file };
 }
 
 /**
@@ -828,14 +832,7 @@ export function applyImport(
     );
   }
   if (instructions !== null) {
-    const file = path.join(rootDir, AGENTS_LOCAL_FILE);
-    const current = readIfExists(file);
-    const start = current?.indexOf(CORE_START) ?? -1;
-    const block =
-      current !== null && start !== -1
-        ? current.slice(start)
-        : `${CORE_START}\n${CORE_END}\n`;
-    writeFileAtomic(file, `${instructions.trimEnd()}\n\n${block}`);
+    writeFileAtomic(path.join(dir, INSTRUCTIONS_FILE), instructions);
   }
   for (const name of plan.tasks?.add ?? []) {
     for (const entry of under(archive, `${TASKS_DIR}/${name}`)) {

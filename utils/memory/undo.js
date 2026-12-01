@@ -9,7 +9,7 @@
  * job's own (they carry the job's time) and ops on notes the job created.
  * When the job replaced the log (`import --replace`), later ops cannot be
  * kept and are counted as lost. Only the files the job could change are put
- * back: for an import, the settings, persona.md, AGENTS.local.md and any
+ * back: for an import, the settings, persona.md, instructions.md and any
  * per-agent personas the import changed; for compaction, the relevant persona;
  * for a consolidation the profile; an extraction changes notes only. The
  * state before the undo is kept as an `undo` snapshot,
@@ -21,7 +21,11 @@ import { formatLocal } from '../task/markdown.js';
 import { readIfExists, withLock, writeFileAtomic } from '../task/store.js';
 import { refreshAfterWrite } from './context.js';
 import { PERSONA_KEYS, agentPersonaFile } from './personalize.js';
-import { AGENTS_LOCAL_FILE } from './render.js';
+import {
+  AGENTS_LOCAL_FILE,
+  INSTRUCTIONS_FILE,
+  legacyInstructionsFile,
+} from './render.js';
 import {
   SNAPSHOTS_DIR,
   listSnapshots,
@@ -40,12 +44,12 @@ import {
 
 /**
  * The files each job may change, put back as they were. A file the job
- * created is removed, except the user's own (AGENTS.local.md, persona.md).
+ * created is removed, except the user's own (instructions.md, persona.md).
  */
 const PERSONALIZATION_FILES = [
   `${MEMORY_DIR}/personalization.json`,
   `${MEMORY_DIR}/persona.md`,
-  AGENTS_LOCAL_FILE,
+  `${MEMORY_DIR}/${INSTRUCTIONS_FILE}`,
 ];
 const RESTORED = {
   import: PERSONALIZATION_FILES,
@@ -61,7 +65,8 @@ const RESTORED = {
     ])
   ),
 };
-const NEVER_REMOVED = [AGENTS_LOCAL_FILE, `${MEMORY_DIR}/persona.md`];
+const INSTRUCTIONS = `${MEMORY_DIR}/${INSTRUCTIONS_FILE}`;
+const NEVER_REMOVED = [INSTRUCTIONS, `${MEMORY_DIR}/persona.md`];
 const JOBS = {
   extract: 'extraction',
   consolidate: 'consolidation',
@@ -162,7 +167,13 @@ export function undoLast(rootDir, { now = new Date(), dryRun = false } = {}) {
         file,
         content: plan.snapshot.files.includes(file)
           ? fs.readFileSync(path.join(from, file))
-          : null,
+          : file === INSTRUCTIONS &&
+              plan.snapshot.files.includes(AGENTS_LOCAL_FILE)
+            ? // A snapshot from an older kyoten kept them in AGENTS.local.md.
+              legacyInstructionsFile(
+                fs.readFileSync(path.join(from, AGENTS_LOCAL_FILE), 'utf-8')
+              )
+            : null,
       }));
       const backup = takeSnapshot(rootDir, {
         reason: 'undo',

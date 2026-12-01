@@ -57,7 +57,7 @@ describe('agentBin', () => {
     expect(agentBin('agy')).toBe('agy');
   });
 
-  test('should refuse launching agy (interactive, -p, or acp) from another agent harness, while allowing agy -> others', () => {
+  test('should allow launching agy (interactive, -p, or acp) from another agent harness as well as agy -> others', () => {
     const canRun = () => true;
     for (const [args, env] of /** @type {const} */ ([
       [['-p', 'hi'], { ...POSIX_ENV, CLAUDECODE: '1' }],
@@ -65,7 +65,7 @@ describe('agentBin', () => {
       [[], { ...POSIX_ENV, DSH_SESSION_ID: 'dsh-1' }],
       [['acp'], { ...POSIX_ENV, KYOTEN_AGENT: 'dscc' }],
     ])) {
-      expect(() =>
+      expect(
         prepareLaunch({
           agent: 'agy',
           args: [...args],
@@ -74,7 +74,7 @@ describe('agentBin', () => {
           platform: 'linux',
           canRun,
         })
-      ).toThrow(/Terms of Service/);
+      ).toEqual(['/bin/agy', ...args]);
     }
     expect(
       prepareLaunch({

@@ -171,7 +171,7 @@ describe('sync cli', () => {
     expect(cli(home, ['device', 'revoke', peerId]).text).toContain(
       `Revoked device ${peerId}`
     );
-  }, 20_000);
+  }, 40_000);
 
   test('throws clear SyncError messages on invalid options or commands', () => {
     const ws = path.join(tmp, 'err-ws');

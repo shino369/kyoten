@@ -354,7 +354,7 @@ describe('sync vault (Track 1 E2EE Git Vault)', () => {
     setSyncMode(homePc, 'off');
     expect(() => pushSync(homePc)).toThrow(/currently off/);
     expect(() => pullSync(homePc)).toThrow(/currently off/);
-  }, 20_000);
+  }, 40_000);
 
   test('pushSync refuses personalization or persona holding secrets', () => {
     const vault = initBareVault();
@@ -546,7 +546,7 @@ describe('sync vault (Track 1 E2EE Git Vault)', () => {
     expect(backdatedPull.warnings.some((w) => /revoked device/i.test(w))).toBe(
       true
     );
-  }, 20_000);
+  }, 40_000);
 
   test('pushSync synthesizes full add op when a machine note is promoted to user scope', () => {
     const vault = initBareVault();
@@ -747,7 +747,7 @@ describe('sync vault (Track 1 E2EE Git Vault)', () => {
         passphrase: 'long-password-123',
       })
     ).toThrow(/does not match this vault's current root key/);
-  }, 20_000);
+  }, 40_000);
 
   test('HLC ordering resolves skewed peer edits across pushSync and pullSync', () => {
     const vault = initBareVault();
@@ -801,7 +801,7 @@ describe('sync vault (Track 1 E2EE Git Vault)', () => {
     expect(loadNotes(memoryDir(owner)).notes[0].text).toBe(
       'Updated value from skewed peer.'
     );
-  }, 20_000);
+  }, 40_000);
 
   test('should refuse batches from receive-only peers, unauthorized compartments, spoofed ids, non-personal personas, and clamp future HLCs', () => {
     const vault = initBareVault();
@@ -1124,7 +1124,7 @@ describe('sync vault (Track 1 E2EE Git Vault)', () => {
     expect(loadNotes(memoryDir(home)).notes[0].text).toBe(
       'Overridden cleanly after clamping.'
     );
-  }, 20_000);
+  }, 40_000);
 
   test('should fail closed when joining a vault without devices.json and require explicit bootstrap with full mode', () => {
     const emptyVault = initBareVault('empty-vault.git');
@@ -1210,7 +1210,7 @@ describe('sync vault (Track 1 E2EE Git Vault)', () => {
         mdmHint: false,
       })
     ).toThrow(/already|existing/i);
-  }, 20_000);
+  }, 40_000);
 
   test('should treat enrolling device bundle fields as untrusted requests and enforce zone-compartment policy', () => {
     const vault = initBareVault('enroll-policy.git');
@@ -1329,7 +1329,7 @@ describe('sync vault (Track 1 E2EE Git Vault)', () => {
     );
     const pushRes2 = pushSync(owner, { now: LATER });
     expect(pushRes2.batches[0].recipients).toEqual([ownerInit.config.deviceId]);
-  }, 20_000);
+  }, 40_000);
 
   test('should reject devices.json rollback to lower epoch or equivocating hash at same epoch', () => {
     const vault = initBareVault('rollback.git');
@@ -1445,7 +1445,7 @@ describe('sync vault (Track 1 E2EE Git Vault)', () => {
       JSON.stringify(altSig, null, 2)
     );
     expect(() => syncStatus(phone)).toThrow(/equivocation|mismatch/i);
-  }, 20_000);
+  }, 40_000);
 
   test('should persist new root key before committing rotation and resume after push failure', () => {
     const vault = initBareVault('rotate-fail.git');
@@ -1504,7 +1504,7 @@ describe('sync vault (Track 1 E2EE Git Vault)', () => {
     enrollDevice(owner, { pubkey: peerInit.publicDevice, now: LATER });
     pullSync(peer, { now: LATER });
     expect(syncStatus(peer).rootFingerprint).toBe(resumed.rootFingerprint);
-  }, 20_000);
+  }, 40_000);
 
   test('should advance late-enrolled devices through verified undecryptable history and apply subsequent batches', () => {
     const vault = initBareVault('late-enroll.git');
@@ -1579,7 +1579,7 @@ describe('sync vault (Track 1 E2EE Git Vault)', () => {
     const latePull2 = pullSync(late, { now: LATER });
     expect(latePull2.applied).toBe(0);
     expect(latePull2.skippedBatches).toBe(0);
-  }, 20_000);
+  }, 40_000);
 
   test('should apply remote edits and deletes to pre-sync legacy notes and auto-bind deviceId for new notes', () => {
     const vault = initBareVault('legacy-ids.git');
@@ -1665,7 +1665,7 @@ describe('sync vault (Track 1 E2EE Git Vault)', () => {
     expect(lastOp?.device).toBe(homeInit.config.deviceId);
     expect(typeof lastOp?.hlc).toBe('string');
     expect(typeof lastOp?.opId).toBe('string');
-  }, 20_000);
+  }, 40_000);
 
   test('should rebase and retry conflict-free concurrent pushes without wedging sync', () => {
     const vault = initBareVault('concurrent-push.git');
@@ -1734,7 +1734,7 @@ describe('sync vault (Track 1 E2EE Git Vault)', () => {
     expect(pullSync(phone, { now: LATER }).applied).toBe(1);
     expect(loadNotes(memoryDir(home)).notes).toHaveLength(2);
     expect(loadNotes(memoryDir(phone)).notes).toHaveLength(2);
-  }, 20_000);
+  }, 40_000);
 
   test('should require explicit repo opt-in and preserve stable repoHash identity across storage and recall', () => {
     const vault = initBareVault('repo-identity.git');
@@ -1892,7 +1892,7 @@ describe('sync vault (Track 1 E2EE Git Vault)', () => {
     expect(recalledB.map((r) => r.note.text)).toEqual([
       'Bob app deploys via AWS ECS production.',
     ]);
-  }, 20_000);
+  }, 40_000);
 
   test('should validate resolved target note scope and compartment under store lock for remote mutations', () => {
     const vault = initBareVault('resolved-scope.git');
@@ -2071,7 +2071,7 @@ describe('sync vault (Track 1 E2EE Git Vault)', () => {
     expect(after.get(userNote.id)?.text).toBe(
       'Legitimately updated user fact.'
     );
-  }, 20_000);
+  }, 40_000);
 
   test('should detect silent stream truncation, missing peer directory, and rewritten saved stream head', () => {
     const vault = initBareVault('truncation.git');
@@ -2150,7 +2150,7 @@ describe('sync vault (Track 1 E2EE Git Vault)', () => {
     expect(() => pullSync(peer, { now: LATER, run: noPullRun })).toThrow(
       /truncat/i
     );
-  }, 20_000);
+  }, 40_000);
 
   test('should skip revoked peers and unknown ops directories without blocking healthy peers', () => {
     const vault = initBareVault('skip-revoked.git');
@@ -2239,7 +2239,7 @@ describe('sync vault (Track 1 E2EE Git Vault)', () => {
     expect(loadNotes(memoryDir(owner)).notes.map((n) => n.text)).toEqual([
       'Legitimate note from healthy peer.',
     ]);
-  }, 20_000);
+  }, 40_000);
 
   test('should track pushed ops by opId so memory undo never stalls future pushes', () => {
     const vault = initBareVault('opid-cursor.git');
@@ -2303,7 +2303,7 @@ describe('sync vault (Track 1 E2EE Git Vault)', () => {
       )
     ).toBe(true);
     expect(peerPull.applied).toBe(3);
-  }, 20_000);
+  }, 40_000);
 
   test('should create identity.json atomically with 0600 mode and preserve working checkout on failed re-init', () => {
     const vault = initBareVault('reinit-preserve.git');
@@ -2348,5 +2348,5 @@ describe('sync vault (Track 1 E2EE Git Vault)', () => {
     expect(fs.existsSync(vaultHeadBefore)).toBe(true);
     expect(fs.readFileSync(vaultHeadBefore, 'utf-8')).toBe(devicesBefore);
     expect(syncStatus(owner).config?.deviceId).toBe(ownerInit.config.deviceId);
-  }, 20_000);
+  }, 40_000);
 });

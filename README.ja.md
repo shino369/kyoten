@@ -95,6 +95,7 @@ pnpm check
 ```text
 .
 ├── .agents/
+│   ├── agents/              # Generated Antigravity role prompts (pnpm harness sync)
 │   ├── hooks.json           # Generated Antigravity hooks config
 │   └── skills/              # Skills: project-owned (tracked) + external (git-ignored)
 ├── .claude/
@@ -126,12 +127,12 @@ pnpm check
 
 ## 🤖 対応ハーネスとオーケストレーション
 
-| ハーネス                     | 指示ファイル                                             | スキルと連携機能                                                                                  |
-| ---------------------------- | -------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
-| **Claude Code**              | `CLAUDE.md` → `@AGENTS.md`                               | `.claude/skills/` リンク、`.claude/settings.json`、フック、サブエージェント                       |
-| **Codex**                    | `AGENTS.md`                                              | `.agents/skills/`（ネイティブ対応）、`.codex/hooks.json`、`.codex/rules/`、`.codex/agents/`       |
-| **Antigravity CLI (`agy`)**  | `AGENTS.md`（24,000 バイト以下）                         | `.agents/skills/`（ネイティブ対応）、`.agents/hooks.json`（6 イベント）、組み込みサブエージェント |
-| **DeepSeek Harness (`dsh`)** | `AGENTS.md`（`--patch .dsh/workspace.patch.yml` で起動） | `.agents/skills/`、`.dsh/hooks.json`、Claude フックブリッジ _（一部検証済み）_                    |
+| ハーネス                     | 指示ファイル                                             | スキルと連携機能                                                                            |
+| ---------------------------- | -------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| **Claude Code**              | `CLAUDE.md` → `@AGENTS.md`                               | `.claude/skills/` リンク、`.claude/settings.json`、フック、サブエージェント                 |
+| **Codex**                    | `AGENTS.md`                                              | `.agents/skills/`（ネイティブ対応）、`.codex/hooks.json`、`.codex/rules/`、`.codex/agents/` |
+| **Antigravity CLI (`agy`)**  | `AGENTS.md`（24,000 バイト以下）                         | `.agents/skills/`（ネイティブ対応）、`.agents/hooks.json`（6 イベント）、`.agents/agents/`  |
+| **DeepSeek Harness (`dsh`)** | `AGENTS.md`（`--patch .dsh/workspace.patch.yml` で起動） | `.agents/skills/`、`.dsh/hooks.json`、Claude フックブリッジ _（一部検証済み）_              |
 
 正規のソースファイルから各ハーネス設定を再生成するには `pnpm harness sync` を、設定が一致しているか確認するには `pnpm harness check` を実行します。`.githooks/` 内の git フックはすべてのハーネスに対してフォーマット、リント、Conventional Commits を強制し、`pnpm task status` は `SessionStart` が注入するものと同じ再開ブリーフを出力します。
 
@@ -148,7 +149,7 @@ pnpm loop my-task --agent codex --review --reviewer claude   # + independent rev
 pnpm swarm my-task --agent claude --workers 2           # parallel workers, one worktree per step
 ```
 
-ヘッドレスで起動されるすべての子プロセスは `MEMORY_EXTRACT=1` 付きで実行され（メモリフックを抑止し、セッションを抽出キューから除外します）、`pnpm loop` および `pnpm swarm` の worktree には `AGENTS.local.md` と `CLAUDE.local.md` を含めないため、レビューや修正は常にクリーンなコンテキストで開始されます。
+ヘッドレスで起動されるすべての子プロセスは `MEMORY_EXTRACT=1` 付きで実行され（メモリフックを抑止し、セッションを抽出キューから除外します）、メモリをネイティブに読み込む仕組みもないため、レビューや修正は常にクリーンなコンテキストで開始されます。
 
 ## 📝 タスク管理とレビューループ
 
@@ -176,7 +177,7 @@ tasks/some-task-260101/
 
 ## 🧠 ローカルの個人メモリとパーソナライゼーション
 
-セッションやハーネスをまたいで、継続的な好み、マシン固有の回避策、リポジトリに関する知見をエージェントが記憶します。データは完全にローカル環境内にとどまります（`memory/`、`AGENTS.local.md`、`CLAUDE.local.md` は git 管理外であり、外部にプッシュされることはありません）：
+セッションやハーネスをまたいで、継続的な好み、マシン固有の回避策、リポジトリに関する知見をエージェントが記憶します。データは完全にローカル環境内にとどまります（`memory/` は git 管理外であり、外部にプッシュされることはありません）。メモリフックが、すべてのハーネスのセッション開始時に、あなたの指示、ペルソナ 1 つ、メモリを注入します：
 
 ```bash
 pnpm memory init                    # once (pnpm workspace:setup runs it)
@@ -312,7 +313,7 @@ pnpm skills:link                                        # (re)link .agents/skill
 
 ### ロールプロンプト (`.claude/agents/`)
 
-正規のロールプロンプトは `.claude/agents/*.md` に配置され、`pnpm harness sync` によって `.codex/agents/*.toml` へ同期されます（Antigravity CLI と DSH は組み込みサブエージェントから参照します）：
+正規のロールプロンプトは `.claude/agents/*.md` に配置され、`pnpm harness sync` によって `.codex/agents/*.toml` および `.agents/agents/*.md` へ同期されます：
 
 | エージェント            | 役割                                                                              |
 | ----------------------- | --------------------------------------------------------------------------------- |

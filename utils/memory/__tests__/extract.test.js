@@ -39,7 +39,7 @@ import {
 } from '../queue.js';
 import { looksLikeInstruction } from '../instructions.js';
 import { buildIndex } from '../recall.js';
-import { AGENTS_LOCAL_FILE, initLocal } from '../render.js';
+import { initLocal } from '../render.js';
 import { listSnapshots } from '../snapshot.js';
 import { addNote, loadNotes, memoryDir, setPinned } from '../store.js';
 
@@ -715,7 +715,8 @@ describe('applyOps', () => {
   });
 
   test('should rethrow unexpected errors', () => {
-    const notADir = path.join(root, AGENTS_LOCAL_FILE);
+    const notADir = path.join(root, 'not-a-folder');
+    fs.writeFileSync(notADir, 'x');
 
     expect(() =>
       applyOps(notADir, [{ op: 'delete', id: 'm1', why: 'x' }], {
@@ -1387,32 +1388,42 @@ describe('extractEntry', () => {
       ]);
     });
 
-    test('should defer agy extraction when triggered from another agent harness, while allowing agy -> others', () => {
+    test('should allow opted-in agy extraction from another agent harness as well as agy -> others', () => {
       richSession();
       writeConfig(dir, { ...DEFAULT_CONFIG, extractAgent: 'agy' });
-      const entry = queued({ harness: 'agy' });
+      const entry = queued({ harness: 'claude' });
       enqueue(dir, entry);
       const runAgent = answering();
 
+      // Default autoExtract.agy=false defers by policy (not ToS).
       const deferred = extractEntry(
         entry,
         deps({ runAgent, env: { KYOTEN_CALLER_HARNESS: 'claude' } })
       );
-
       expect(deferred).toMatchObject({
         status: 'deferred',
-        side: 'agy',
-        caller: 'claude',
+        policy: 'disabled',
+        policyAgent: 'agy',
       });
       expect(runAgent).not.toHaveBeenCalled();
-      expect(readQueue(dir)).toHaveLength(1);
-      expect(formatRun(deferred)[0]).toContain('uses agy');
-      expect(formatRun(deferred)[0]).toContain('claude');
 
-      // agy -> codex is allowed.
+      // Once opted in, a Claude worker can run agy extraction.
+      writeConfig(dir, {
+        ...DEFAULT_CONFIG,
+        extractAgent: 'agy',
+        autoExtract: { ...DEFAULT_CONFIG.autoExtract, agy: true },
+      });
+      const agyRun = extractEntry(
+        entry,
+        deps({ runAgent, env: { KYOTEN_CALLER_HARNESS: 'claude' } })
+      );
+      expect(agyRun).toMatchObject({ status: 'applied', agent: 'agy' });
+      expect(runAgent).toHaveBeenCalledTimes(1);
+
+      // agy -> codex is allowed (use a fresh session id so cursor starts at 0).
       writeConfig(dir, { ...DEFAULT_CONFIG, extractAgent: 'codex' });
       const run = extractEntry(
-        queued({ harness: 'claude' }),
+        queued({ session: 'sess-2', harness: 'claude' }),
         deps({
           runAgent,
           env: {
@@ -1422,7 +1433,7 @@ describe('extractEntry', () => {
         })
       );
       expect(run).toMatchObject({ status: 'applied', agent: 'codex' });
-      expect(runAgent).toHaveBeenCalled();
+      expect(lastCall(runAgent).command.agent).toBe('codex');
     });
 
     test('should pair extractModel with the configured agent', () => {
@@ -1830,7 +1841,7 @@ describe('provider sides', () => {
     expect(extractEntry(entry, deps()).status).toBe('applied');
   });
 
-  test('should not apply the dscc rule to dsh, while deferring agy from dscc', () => {
+  test('should not apply the dscc rule to dsh or opted-in agy from dscc', () => {
     richSession();
     writeConfig(dir, { ...DEFAULT_CONFIG, extractAgent: 'dsh' });
     const runAgent = agentReturning({ ops: [] });
@@ -1839,10 +1850,14 @@ describe('provider sides', () => {
 
     expect(run.status).toBe('applied');
 
-    writeConfig(dir, { ...DEFAULT_CONFIG, extractAgent: 'agy' });
-    expect(extractEntry(queued(), deps({ env: DSCC, runAgent }))).toMatchObject(
-      { status: 'deferred', side: 'agy', caller: 'dscc' }
-    );
+    writeConfig(dir, {
+      ...DEFAULT_CONFIG,
+      extractAgent: 'agy',
+      autoExtract: { ...DEFAULT_CONFIG.autoExtract, agy: true },
+    });
+    expect(
+      extractEntry(queued({ session: 'sess-2' }), deps({ env: DSCC, runAgent }))
+    ).toMatchObject({ status: 'applied', agent: 'agy' });
   });
 
   test('should dispatch with the agent checked for provider isolation when config changes', () => {

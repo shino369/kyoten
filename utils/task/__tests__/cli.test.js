@@ -1636,18 +1636,25 @@ describe('review', () => {
   );
 
   test.each(['--reviewer', '--triage'])(
-    'should reject foreign Antigravity dispatch through %s',
+    'should allow cross-harness Antigravity dispatch through %s',
     (flag) => {
-      newTask(['--verify', 'pnpm test']);
-      const runAgent = vi.fn();
-      expect(() =>
-        run(['review', 'run', flag, 'agy', '--force'], {
-          env: { CODEX_THREAD_ID: 'fixture' },
+      greenCodeTask();
+      const runAgent = vi.fn(() => ({
+        code: 0,
+        signal: null,
+        output: '',
+        stdout: 'BEGIN FINDINGS\nEND FINDINGS',
+        durationMs: 1,
+      }));
+      const { code } = run(
+        ['review', 'run', '--folder', flag, 'agy', '--force'],
+        {
+          env: { CLAUDE_CODE_SESSION_ID: 'fixture' },
           runAgent,
-        })
-      ).toThrow(/Antigravity Terms of Service/);
-      expect(runAgent).not.toHaveBeenCalled();
-      expect(state().quality?.reviewRounds).toBe(0);
+        }
+      );
+      expect(code).toBe(0);
+      expect(runAgent).toHaveBeenCalledTimes(1);
     }
   );
   const finishSteps = () => {
@@ -1686,11 +1693,6 @@ describe('review', () => {
     expect(out).toContain(
       'DSH: subagent with prompt "Follow .claude/agents/reviewer.md'
     );
-    expect(out).toContain(
-      'Antigravity CLI: built-in invoke_subagent with TypeName "self"'
-    );
-    expect(out).toContain('.claude/agents/reviewer.md');
-    expect(out).toContain('.claude/agents/verifier.md');
     expect(out).toContain('Then: pnpm task review record');
     expect(state().quality).toMatchObject({
       phase: 'review',

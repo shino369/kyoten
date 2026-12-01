@@ -15,7 +15,7 @@
 import fs from 'fs';
 import path from 'path';
 import { answerOf } from '../agent/cli.js';
-import { CALLER_HARNESS_ENV, foreignHarnessForAgy } from '../loop/adapters.js';
+import { CALLER_HARNESS_ENV } from '../loop/adapters.js';
 import { findSecrets, redactSecrets } from '../redact.js';
 import {
   readIfExists,
@@ -27,13 +27,7 @@ import { CALL_AGENTS, callAgent } from './agent-call.js';
 import { memoryPolicyKey, readConfig, savingOff } from './config.js';
 import { looksLikeInstruction } from './instructions.js';
 import { kindLabel, refreshAfterWrite, shorten } from './context.js';
-import {
-  applyOps,
-  deferredRun,
-  extractCommand,
-  modelFor,
-  validateOps,
-} from './extract.js';
+import { applyOps, extractCommand, modelFor, validateOps } from './extract.js';
 import {
   DSCC_AGENT,
   EXTRACT_DIR,
@@ -514,25 +508,15 @@ export function consolidationAgent(config, env) {
 export { memoryPolicyKey as consolidationPolicyKey } from './config.js';
 
 /**
- * Validate an explicit `--agent` override for manual consolidation, refusing
- * foreign agent harnesses targeting `agy` (Google Antigravity ToS).
+ * Validate an explicit `--agent` override for manual consolidation.
  *
  * @param {string} agent
- * @param {NodeJS.ProcessEnv} env
  */
-export function validateConsolidateAgent(agent, env) {
+export function validateConsolidateAgent(agent) {
   if (!CALL_AGENTS.includes(/** @type {any} */ (agent))) {
     throw new Error(
       `Invalid --agent ${JSON.stringify(agent)}: use ${CALL_AGENTS.join(', ')}.`
     );
-  }
-  if (agent === 'agy') {
-    const caller = foreignHarnessForAgy(env);
-    if (caller) {
-      throw new Error(
-        `Refusing to run consolidation on agy from another agent harness (${caller}): Google Antigravity Terms of Service prohibit invoking agy (headless or agy acp) from third-party agentic CLIs.\nFix: run pnpm memory consolidate --agent agy from your own terminal, or use --agent claude|codex|dsh`
-      );
-    }
   }
 }
 
@@ -545,7 +529,7 @@ export function validateConsolidateAgent(agent, env) {
  */
 export function consolidate(deps) {
   if (deps.agent !== undefined) {
-    validateConsolidateAgent(deps.agent, deps.env);
+    validateConsolidateAgent(deps.agent);
   }
   const dir = memoryDir(deps.rootDir);
   const now = deps.now();
@@ -566,10 +550,6 @@ export function consolidate(deps) {
     const run = { ...base, status: 'off', side };
     appendJournal(dir, run);
     return run;
-  }
-  if (agent === 'agy') {
-    const tos = deferredRun(agent, null, deps.env, base);
-    if (tos) return tos;
   }
   const { input, foreign } = prepareConsolidation(deps.rootDir, side, now);
   const policyAgent = memoryPolicyKey(agent, deps.env);

@@ -1,11 +1,11 @@
 /**
  * What every memory write path shares: who is writing (the note's source)
- * and the refresh after a write (core block + index cache), so hooks stay on
+ * and the refresh after a write (core block warnings + index cache), so hooks stay on
  * the fast path. Used by `pnpm memory` and `pnpm task` (digests, --learn).
  */
 import { currentTask, loadTask, sessionFromEnv } from '../task/store.js';
 import { loadIndex } from './recall.js';
-import { renderLocal } from './render.js';
+import { renderStored } from './render.js';
 import { repoIdentity } from './repo.js';
 import { MemoryError, memoryDir } from './store.js';
 
@@ -67,18 +67,19 @@ export function writerSource({
 }
 
 /**
- * After a write: re-render the core block in AGENTS.local.md and warm the
- * index cache. A broken AGENTS.local.md is a warning; the write stands.
+ * After a write: check the core block the hook will inject (its budget
+ * warnings) and warm the index cache. Nothing is written: the block is
+ * rendered at session start. A broken store is a warning; the write stands.
  *
  * @param {string} rootDir the checkout that holds memory/
- * @param {{ lockHeld?: boolean }} [options] caller already holds the memory lock
+ * @param {{ lockHeld?: boolean }} [_options] caller holds the memory lock (nothing to lock now)
  * @returns {string[]} warnings
  */
-export function refreshAfterWrite(rootDir, options) {
+export function refreshAfterWrite(rootDir, _options) {
   /** @type {string[]} */
   let warnings;
   try {
-    warnings = renderLocal(rootDir, options).warnings;
+    warnings = renderStored(rootDir).warnings;
   } catch (error) {
     if (!(error instanceof MemoryError)) throw error;
     warnings = [error.message];

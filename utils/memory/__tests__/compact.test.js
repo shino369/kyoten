@@ -23,7 +23,7 @@ import {
   readPersonalization,
   writePersonalization,
 } from '../personalize.js';
-import { AGENTS_LOCAL_FILE, initLocal } from '../render.js';
+import { initLocal, renderStored } from '../render.js';
 import { listSnapshots } from '../snapshot.js';
 import { MemoryError, memoryDir } from '../store.js';
 
@@ -495,9 +495,7 @@ describe('applyCompaction', () => {
     expect(fs.readFileSync(path.join(dir, PERSONA_FILE), 'utf-8')).toBe(
       `<!-- mine -->\n\n<!-- Compacted 2026-11-22: 1812 → ${SHORT.length} characters by claude; before: memory/snapshots/${snapshot.id}/ (pnpm memory undo) -->\n\n${SHORT}\n`
     );
-    expect(
-      fs.readFileSync(path.join(root, AGENTS_LOCAL_FILE), 'utf-8')
-    ).toContain(SHORT);
+    expect(renderStored(root).block).toContain(SHORT);
     expect(fs.readFileSync(path.join(dir, CANDIDATE_FILE), 'utf-8')).toBe(
       'stale'
     );
@@ -606,7 +604,7 @@ describe('formatCompaction and formatAudit', () => {
         `- noise: ${'z'.repeat(117)}…`,
         'Audit: 1 finding',
         '- medium noise: "cool" (vague)',
-        'Written: memory/persona.md, memory/personalization.json, AGENTS.local.md (snapshot S1).',
+        'Written: memory/persona.md, memory/personalization.json (snapshot S1).',
         'Undo: pnpm memory undo',
       ].join('\n')
     );

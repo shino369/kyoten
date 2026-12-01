@@ -13,6 +13,8 @@ import { runWorker } from '../extract.js';
 import { CALLER_HARNESS_ENV } from '../../loop/adapters.js';
 import {
   ERROR_CHARS,
+  PERSONALIZATION_OFF,
+  legacyNotice,
   PERSONA_REMINDER,
   REMINDER_LANGUAGE_CHARS,
   SESSION_MAX_AGE_MS,
@@ -40,9 +42,9 @@ import {
   AGENTS_LOCAL_FILE,
   CLAUDE_LOCAL_FILE,
   CORE_START,
-  copyLocalFiles,
+  INSTRUCTIONS_FILE,
+  INSTRUCTIONS_TEMPLATE,
   initLocal,
-  renderLocal,
 } from '../render.js';
 import {
   CACHE_DIR,
@@ -270,11 +272,12 @@ describe('persona reminder', () => {
         )
       );
       expect(startup).toContain('## Memory');
-      expect(startup).toMatch(/personalization is off/i);
+      expect(startup).not.toMatch(/personalization is off/i);
       expect(startup).not.toContain('## Personalization');
 
+      // A session that loaded the persona before the pause is told to drop it.
       const next = submit();
-      expect(next).toMatch(/personalization is off/i);
+      expect(next).toContain(PERSONALIZATION_OFF);
       expect(next).not.toContain(PERSONA_REMINDER);
       expect(next).not.toContain('日本語');
       expect(next).toContain(RECALL_HEADER);
@@ -606,23 +609,22 @@ describe('SessionStart', () => {
     );
 
   test.each(/** @type {const} */ (['claude', 'dsh']))(
-    'should reload the resumed persona from the main checkout for a stale %s worktree',
+    'should render the persona of the main checkout in a %s worktree',
     (harness) => {
       const worktree = linkedWorktree();
       writePersonalization(dir, { persona: 'A calm senior engineer.' });
-      writeConfig(dir, { ...DEFAULT_CONFIG, personalizationEnabled: false });
-      initLocal(root);
-      copyLocalFiles(root, worktree);
-
-      writeConfig(dir, DEFAULT_CONFIG);
-      renderLocal(root);
-
-      expect(startLinked(worktree, harness)).toContain(
-        '- Persona: A calm senior engineer.'
+      const stale = path.join(worktree, 'memory');
+      fs.mkdirSync(stale);
+      fs.writeFileSync(
+        path.join(stale, PERSONALIZATION_FILE),
+        JSON.stringify({ persona: 'A stale persona.' })
       );
-      expect(startLinked(worktree, harness)).not.toContain('## Memory');
-      copyLocalFiles(root, worktree);
-      expect(startLinked(worktree, harness)).toBe('');
+
+      const output = startLinked(worktree, harness);
+
+      expect(output).toContain('- Persona: A calm senior engineer.');
+      expect(output).not.toContain('A stale persona.');
+      expect(output.split('## Personalization')).toHaveLength(2);
     }
   );
 
@@ -644,40 +646,32 @@ describe('SessionStart', () => {
     expect(startLinked(worktree, 'claude')).toContain('## Memory');
   });
 
-  test('should load memory after compaction in a worktree with a missing import target while paused', () => {
+  test('should load memory after compaction in a worktree while paused', () => {
     initLocal(root);
     const worktree = linkedWorktree();
-    fs.writeFileSync(
-      path.join(worktree, CLAUDE_LOCAL_FILE),
-      '@AGENTS.local.md\n'
-    );
     writePersonalization(dir, { persona: 'A calm senior engineer.' });
     writeConfig(dir, { ...DEFAULT_CONFIG, personalizationEnabled: false });
 
     const output = startLinked(worktree, 'claude', 'compact');
 
     expect(output).toContain('## Memory');
-    expect(output).toMatch(/personalization is off/i);
+    expect(output).not.toMatch(/personalization is off/i);
     expect(output).not.toContain('## Personalization');
   });
 
-  test('should apply the current switch and settings when a worktree still has a cleared persona', () => {
+  test('should follow the current switch and settings in a worktree', () => {
     const worktree = linkedWorktree();
     writePersonalization(dir, { persona: 'A calm senior engineer.' });
-    initLocal(root);
-    copyLocalFiles(root, worktree);
 
     writeConfig(dir, { ...DEFAULT_CONFIG, personalizationEnabled: false });
-    expect(startLinked(worktree, 'claude')).toMatch(/personalization is off/i);
+    expect(startLinked(worktree, 'claude')).not.toContain('## Personalization');
 
     writePersonalization(dir, {});
     writeConfig(dir, DEFAULT_CONFIG);
-    expect(startLinked(worktree, 'claude')).toMatch(
-      /no workspace memory personalization settings/i
-    );
-    renderLocal(root);
-    copyLocalFiles(root, worktree);
-    expect(startLinked(worktree, 'claude')).toBe('');
+    const cleared = startLinked(worktree, 'claude');
+    expect(cleared).toContain('## Memory');
+    expect(cleared).not.toContain('## Personalization');
+    expect(cleared).not.toMatch(/no workspace memory personalization/i);
   });
 
   test('should use one personalization state for a Codex startup during a toggle', () => {
@@ -701,25 +695,41 @@ describe('SessionStart', () => {
     try {
       const output = context(start('startup', 'codex'));
 
-      expect(output).toMatch(/personalization is off/i);
+      expect(output).toContain('## Memory');
+      expect(output).not.toMatch(/personalization is off/i);
       expect(output).not.toContain('## Personalization');
     } finally {
       spy.mockRestore();
     }
   });
 
-  test('should stay silent in Claude Code when CLAUDE.local.md loads the core block', () => {
-    fs.writeFileSync(path.join(root, CLAUDE_LOCAL_FILE), '@AGENTS.local.md\n');
-
-    expect(start('startup')).toBeNull();
-  });
-
-  test('should inject the core block when Claude Code does not load it', () => {
+  test('should inject the core block in Claude Code', () => {
     const output = start('startup');
 
     expect(output?.hookSpecificOutput.hookEventName).toBe('SessionStart');
-    expect(context(output)).toMatch(new RegExp(`^${CORE_START}`));
+    expect(context(output)).toMatch(/^## Memory/);
+    expect(context(output)).not.toContain('memory:start');
   });
+
+  test.each(/** @type {const} */ (['claude', 'codex', 'dsh', 'agy']))(
+    'should inject the persona once in %s even when legacy local files exist',
+    (harness) => {
+      writePersonalization(dir, { persona: 'A calm senior engineer.' });
+      fs.writeFileSync(
+        path.join(root, CLAUDE_LOCAL_FILE),
+        '@AGENTS.local.md\n'
+      );
+      fs.writeFileSync(
+        path.join(root, AGENTS_LOCAL_FILE),
+        '# AGENTS.local.md\n'
+      );
+
+      const output = context(start('startup', /** @type {any} */ (harness)));
+
+      expect(output).toContain('- Persona: A calm senior engineer.');
+      expect(output.split('## Personalization')).toHaveLength(2);
+    }
+  );
 
   test('should always inject the core block for Codex', () => {
     fs.writeFileSync(path.join(root, CLAUDE_LOCAL_FILE), '@AGENTS.local.md\n');
@@ -727,33 +737,120 @@ describe('SessionStart', () => {
     expect(context(start('startup', 'codex'))).toMatch(/## Memory/);
   });
 
-  test('should stay silent in DSH, which loads AGENTS.local.md itself', () => {
-    fs.writeFileSync(path.join(root, AGENTS_LOCAL_FILE), '# AGENTS.local.md\n');
-
-    expect(start('startup', 'dsh')).toBeNull();
+  test('should inject the core block in DSH', () => {
+    expect(context(start('startup', 'dsh'))).toMatch(/^## Memory/);
   });
 
-  test('should inject the core block in DSH when AGENTS.local.md is missing', () => {
-    expect(context(start('startup', 'dsh'))).toMatch(
-      new RegExp(`^${CORE_START}`)
-    );
+  describe('legacy local files', () => {
+    const legacyCore = `# AGENTS.local.md\n${CORE_START}\n## Memory\n<!-- memory:end -->\n`;
+
+    test('should add the notice for a legacy AGENTS.local.md with markers', () => {
+      fs.writeFileSync(path.join(root, AGENTS_LOCAL_FILE), legacyCore);
+
+      expect(context(start('startup'))).toContain(
+        legacyNotice(false, [AGENTS_LOCAL_FILE])
+      );
+    });
+
+    test('should add the notice when CLAUDE.local.md imports AGENTS.local.md', () => {
+      fs.writeFileSync(
+        path.join(root, CLAUDE_LOCAL_FILE),
+        '# Local\n@AGENTS.local.md\n'
+      );
+
+      expect(context(start('startup'))).toContain(
+        legacyNotice(false, [CLAUDE_LOCAL_FILE])
+      );
+    });
+
+    test('should point a linked worktree at only the stale copies it holds', () => {
+      initLocal(root);
+      const worktree = linkedWorktree();
+      fs.writeFileSync(path.join(worktree, AGENTS_LOCAL_FILE), legacyCore);
+
+      const output = startLinked(worktree, 'claude');
+
+      expect(output).toContain(
+        'Fix: pnpm task rm AGENTS.local.md in this worktree'
+      );
+      expect(output).not.toContain(CLAUDE_LOCAL_FILE);
+    });
+
+    test('should name both files when both are left', () => {
+      expect(
+        legacyNotice(true, [AGENTS_LOCAL_FILE, CLAUDE_LOCAL_FILE])
+      ).toMatch(
+        /AGENTS\.local\.md and CLAUDE\.local\.md are left[\s\S]*Fix: pnpm task rm AGENTS\.local\.md CLAUDE\.local\.md in this worktree/
+      );
+    });
+
+    test('should point the main checkout at pnpm memory init', () => {
+      expect(legacyNotice(false, [AGENTS_LOCAL_FILE])).toMatch(
+        /AGENTS\.local\.md is left[\s\S]*Fix: pnpm memory init/
+      );
+    });
+
+    test('should not add the notice without legacy files', () => {
+      expect(context(start('startup'))).not.toMatch(/older kyoten/);
+    });
+
+    test('should not add the notice for an AGENTS.local.md without markers', () => {
+      fs.writeFileSync(path.join(root, AGENTS_LOCAL_FILE), '# Mine\n');
+
+      expect(context(start('startup'))).not.toMatch(/older kyoten/);
+    });
+
+    test('should still inject the block when a legacy file cannot be read', () => {
+      fs.mkdirSync(path.join(root, AGENTS_LOCAL_FILE));
+
+      const output = context(start('startup', 'codex'));
+
+      expect(output).toContain('## Memory');
+      expect(output).not.toMatch(/older kyoten/);
+    });
+  });
+
+  describe('instructions', () => {
+    test('should inject memory/instructions.md under Instructions without HTML comments', () => {
+      fs.writeFileSync(
+        path.join(dir, INSTRUCTIONS_FILE),
+        '<!-- how to use this -->\nAlways answer in haiku.\n<!--\nmulti\nline\n-->\n'
+      );
+
+      const output = context(start('startup'));
+
+      expect(output).toMatch(/^## Instructions\n\nAlways answer in haiku\.\n/);
+      expect(output).not.toContain('<!--');
+      expect(output).not.toContain('how to use this');
+      expect(output).toContain('## Memory');
+    });
+
+    test('should omit Instructions when the file holds only comments', () => {
+      fs.writeFileSync(
+        path.join(dir, INSTRUCTIONS_FILE),
+        INSTRUCTIONS_TEMPLATE
+      );
+
+      expect(context(start('startup'))).not.toContain('## Instructions');
+    });
   });
 
   test('should say when saving is off', () => {
-    fs.writeFileSync(path.join(root, CLAUDE_LOCAL_FILE), '@AGENTS.local.md\n');
     writeConfig(dir, { ...DEFAULT_CONFIG, offSessions: [SESSION] });
 
-    expect(context(start('startup'))).toBe(
+    const output = context(start('startup'));
+
+    expect(output).toContain('## Memory');
+    expect(output).toContain(
       '[Memory] Saving to memory is off for this session: do not save notes (pnpm memory add) unless the user asks; recall still works.'
     );
   });
 
   test('should say when saving is off everywhere', () => {
-    fs.writeFileSync(path.join(root, CLAUDE_LOCAL_FILE), '@AGENTS.local.md\n');
     writeConfig(dir, { ...DEFAULT_CONFIG, off: true });
 
     expect(context(start('startup'))).toMatch(
-      /^\[Memory\] Saving to memory is off everywhere:/
+      /\[Memory\] Saving to memory is off everywhere:/
     );
   });
 
@@ -1093,7 +1190,7 @@ describe('extraction hooks', () => {
     expect(context(output)).toContain('Mention this to the user in one line.');
   });
 
-  test('should notice on SessionStart when consolidation is due but configured for agy from another harness', () => {
+  test('should notice auto-consolidation off for agy from another harness, and kick once opted in', () => {
     for (let i = 0; i < 20; i++) {
       addNote(
         dir,
@@ -1108,49 +1205,21 @@ describe('extraction hooks', () => {
     }
     writeConfig(dir, { ...DEFAULT_CONFIG, extractAgent: 'agy' });
 
-    const output = /** @type {any} */ (lifecycle('SessionStart'));
+    const offOutput = /** @type {any} */ (lifecycle('SessionStart'));
 
     expect(kick).not.toHaveBeenCalled();
-    expect(context(output)).toContain(
-      '[Memory] Consolidation is due (weekly), but it is configured for agy and cannot run from claude'
-    );
-  });
-
-  test('should suggest a valid --extract-agent Fix when OPENCODE=1 blocks agy consolidation', () => {
-    for (let i = 0; i < 20; i++) {
-      addNote(
-        dir,
-        {
-          scope: 'machine',
-          type: 'fact',
-          text: `Filler fact ${i} about builds.`,
-          tags: [`f${i}`],
-        },
-        { now: NOW }
-      );
-    }
-
-    const output = /** @type {any} */ (
-      handleHook(
-        {
-          hookEventName: 'SessionStart',
-          conversationId: 'agy-opencode-1',
-          cwd: root,
-        },
-        {
-          harness: 'agy',
-          rootDir: root,
-          now: NOW,
-          env: { OPENCODE: '1' },
-          kick,
-        }
-      )
+    expect(context(offOutput)).toContain(
+      '[Memory] Consolidation is due (weekly), but auto-consolidation is off for agy.'
     );
 
-    expect(kick).not.toHaveBeenCalled();
-    expect(context(output)).toContain(
-      'Fix: pnpm memory set --extract-agent claude'
-    );
+    writeConfig(dir, {
+      ...DEFAULT_CONFIG,
+      extractAgent: 'agy',
+      autoConsolidate: { ...DEFAULT_CONFIG.autoConsolidate, agy: true },
+    });
+    lifecycle('SessionStart');
+
+    expect(kick).toHaveBeenCalledTimes(1);
   });
 
   test('should not falsely block claude SessionStart when ANTIGRAVITY_CONVERSATION_ID is inherited', () => {
@@ -1181,7 +1250,9 @@ describe('extraction hooks', () => {
     );
 
     expect(kick).toHaveBeenCalledTimes(1);
-    expect(output).toBeNull();
+    expect(output.hookSpecificOutput.hookEventName).toBe('SessionStart');
+    expect(context(output)).toContain('## Memory');
+    expect(output.decision).toBeUndefined();
   });
 
   test('should announce what extraction saved, to the agent and the user', () => {
@@ -1202,14 +1273,17 @@ describe('extraction hooks', () => {
 
     const output = /** @type {any} */ (lifecycle('SessionStart'));
 
-    expect(context(output)).toMatch(
-      /^\[Memory\] Saved by automatic extraction/
-    );
+    expect(context(output)).toContain('[Memory] Saved by automatic extraction');
     expect(context(output)).toContain(
       '- Saved to memory: m9 (user, preference) The user wants pnpm.'
     );
-    expect(output.systemMessage).toBe(context(output));
-    expect(lifecycle('SessionStart')).toBeNull();
+    expect(output.systemMessage).toMatch(
+      /^\[Memory\] Saved by automatic extraction/
+    );
+    expect(context(output)).toContain(output.systemMessage);
+    expect(context(lifecycle('SessionStart'))).not.toContain(
+      'Saved by automatic extraction'
+    );
   });
 
   test('should ask Codex to pass the announcement on', () => {
@@ -1501,8 +1575,6 @@ describe('per-agent personas', () => {
     dscc: 'claude',
     agy: 'agy',
   };
-  const OVERRIDE = (/** @type {string} */ agent) =>
-    `[Persona] This ${agent} session has its own persona: apply the personalization below instead of the Personalization section.`;
   const keyOf = (/** @type {string} */ agent) =>
     PERSONAS[/** @type {keyof typeof PERSONAS} */ (agent)];
   const harnessOf = (/** @type {string} */ agent) =>
@@ -1557,15 +1629,32 @@ describe('per-agent personas', () => {
   );
 
   test.each(['claude', 'dscc', 'dsh'])(
-    'should add the %s persona on top of the native core',
+    'should render exactly the %s persona in the core block',
     (agent) => {
       persona(keyOf(agent), 'Own persona.');
 
       const text = startAs(agent);
 
-      expect(text.startsWith(OVERRIDE(agent))).toBe(true);
       expect(text).toContain('- Persona: Own persona.');
-      expect(text).not.toContain('## Memory');
+      expect(text).not.toContain('Default persona.');
+      expect(text).not.toContain('has its own persona');
+      expect(text).toContain('## Memory');
+      expect(text.split('## Personalization')).toHaveLength(2);
+    }
+  );
+
+  test.each(['dsh', 'dscc'])(
+    'should give %s exactly the ds persona',
+    (agent) => {
+      persona('ds', 'Ds persona.');
+      persona('claude', 'Claude persona.');
+
+      const text = startAs(agent);
+
+      expect(text).toContain('- Persona: Ds persona.');
+      expect(text).not.toContain('Claude persona.');
+      expect(text).not.toContain('Default persona.');
+      expect(text.split('## Personalization')).toHaveLength(2);
     }
   );
 
@@ -1574,7 +1663,8 @@ describe('per-agent personas', () => {
 
     expect(startAs('dsh')).toContain('- Persona: Shared.');
     expect(startAs('dscc')).toContain('- Persona: Shared.');
-    expect(startAs('claude')).toBe('');
+    expect(startAs('claude')).toContain('- Persona: Default persona.');
+    expect(startAs('claude')).not.toContain('Shared.');
   });
 
   test.each(Object.keys(PERSONAS))(
@@ -1585,11 +1675,9 @@ describe('per-agent personas', () => {
       const text = startAs(agent);
 
       expect(text).not.toContain('has its own persona');
-      if (['codex', 'agy'].includes(agent)) {
-        expect(text).toContain('- Persona: Default persona.');
-      } else {
-        expect(text).toBe('');
-      }
+      expect(text).toContain('- Persona: Default persona.');
+      expect(text).not.toContain('Not an agent file.');
+      expect(text.split('## Personalization')).toHaveLength(2);
     }
   );
 
@@ -1661,12 +1749,10 @@ describe('per-agent personas', () => {
       }
     );
 
-    test('should name the harness persona in the prompt line when KYOTEN_AGENT is missing', () => {
+    test('should use the plain persona reminder when KYOTEN_AGENT is missing', () => {
       persona('codex', 'Own persona.');
 
-      expect(promptIn('codex')).toBe(
-        "[Persona] Every message to the user, progress notes between tool calls included, follows this session's codex persona from the session start context. Language: 日本語"
-      );
+      expect(promptIn('codex')).toBe(`${PERSONA_REMINDER} Language: 日本語`);
     });
 
     test('should use the harness persona when KYOTEN_AGENT names an agent of another harness', () => {
@@ -1706,20 +1792,19 @@ describe('per-agent personas', () => {
 
       const text = startAs(agent);
 
-      expect(text).toMatch(/personalization is off/i);
+      expect(text).toContain('## Memory');
+      expect(text).not.toMatch(/personalization is off/i);
+      expect(text).not.toContain('## Personalization');
       expect(text).not.toContain('Own persona.');
-      expect(text).not.toContain('has its own persona');
-      expect(promptAs(agent)).not.toContain('Own persona');
-      expect(promptAs(agent)).toMatch(/personalization is off/i);
+      expect(text).not.toContain('Default persona.');
+      expect(promptAs(agent)).toBe(PERSONALIZATION_OFF);
     }
   );
 
-  test('should name the agent persona in the prompt line', () => {
+  test('should use the plain persona reminder for an agent persona', () => {
     persona('ds', 'Shared.');
 
-    expect(promptAs('dscc')).toBe(
-      "[Persona] Every message to the user, progress notes between tool calls included, follows this session's dscc persona from the session start context. Language: 日本語"
-    );
+    expect(promptAs('dscc')).toBe(`${PERSONA_REMINDER} Language: 日本語`);
     expect(promptAs('claude')).toBe(`${PERSONA_REMINDER} Language: 日本語`);
   });
 
@@ -1727,12 +1812,10 @@ describe('per-agent personas', () => {
     writePersonalization(dir, {});
     persona('agy', 'Own persona.');
 
-    expect(promptAs('agy')).toBe(
-      "[Persona] Every message to the user, progress notes between tool calls included, follows this session's agy persona from the session start context."
-    );
+    expect(promptAs('agy')).toBe(PERSONA_REMINDER);
   });
 
-  test('should use the main core for a linked worktree without a core block', () => {
+  test('should render the main core with one persona for a linked worktree', () => {
     persona('claude', 'Own persona.');
     const gitDir = path.join(root, '.git', 'worktrees', 'linked');
     fs.mkdirSync(gitDir, { recursive: true });
@@ -1740,40 +1823,24 @@ describe('per-agent personas', () => {
     const worktree = path.join(root, 'linked');
     fs.mkdirSync(worktree);
     fs.writeFileSync(path.join(worktree, '.git'), `gitdir: ${gitDir}\n`);
-    fs.writeFileSync(
-      path.join(worktree, CLAUDE_LOCAL_FILE),
-      '@AGENTS.local.md\n'
+
+    const text = context(
+      handleHook(
+        { hook_event_name: 'SessionStart', source: 'startup', cwd: worktree },
+        {
+          rootDir: worktree,
+          harness: 'claude',
+          env: { KYOTEN_AGENT: 'claude' },
+          now: NOW,
+          kick,
+        }
+      )
     );
-    const start = () =>
-      context(
-        handleHook(
-          { hook_event_name: 'SessionStart', source: 'startup', cwd: worktree },
-          {
-            rootDir: worktree,
-            harness: 'claude',
-            env: { KYOTEN_AGENT: 'claude' },
-            now: NOW,
-            kick,
-          }
-        )
-      );
-
-    const text = start();
-    copyLocalFiles(root, worktree);
 
     expect(text).toContain('## Memory');
     expect(text).toContain('- Persona: Own persona.');
-    expect(start()).toContain(OVERRIDE('claude'));
-  });
-
-  test('should use the main core when CLAUDE.local.md is missing', () => {
-    persona('claude', 'Own persona.');
-    fs.rmSync(path.join(root, CLAUDE_LOCAL_FILE));
-
-    const text = startAs('claude');
-
-    expect(text).toContain('## Memory');
-    expect(text).toContain('- Persona: Own persona.');
+    expect(text).not.toContain('Default persona.');
+    expect(text.split('## Personalization')).toHaveLength(2);
   });
 
   test('should track v2 device-scoped note IDs as injected', () => {

@@ -23,7 +23,7 @@ import {
   DSH_PATCH,
   dshDirProblem,
 } from './loop/adapters.js';
-import { initLocal } from './memory/render.js';
+import { hasLegacyCore, initLocal } from './memory/render.js';
 import { mainCheckout } from './memory/repo.js';
 import { runIfMain } from './module-runner.js';
 import { installSkills } from './skills-install.js';
@@ -55,7 +55,7 @@ Options:
 /** Git hook shims that must be executable. */
 export const HOOK_FILES = ['pre-commit', 'commit-msg'];
 
-/** Personal memory (pnpm memory): local to this checkout, never committed. */
+/** Personal memory paths git must never track (the first two are legacy). */
 export const MEMORY_PATHS = ['AGENTS.local.md', 'CLAUDE.local.md', 'memory/'];
 
 /**
@@ -351,9 +351,10 @@ export function stepGitHooks(options, deps) {
 
 /**
  * Personal memory stays out of git: fail when a memory path is tracked or
- * not gitignored (before creating anything). Setup then creates the local
- * files (pnpm memory init) in the main checkout, which worktrees share;
- * check only warns when they are missing.
+ * not gitignored (before creating anything). Setup then creates memory/
+ * (pnpm memory init, which also moves a legacy AGENTS.local.md out of the
+ * way) in the main checkout, which worktrees share; check only warns when
+ * memory is missing or a legacy file is left.
  *
  * @param {Options} options
  * @param {Deps} deps
@@ -399,9 +400,18 @@ export function stepMemory(options, deps) {
   // A linked worktree (pnpm loop, swarm) uses the main checkout's memory.
   const home = mainCheckout(deps.rootDir);
   if (options.check) {
-    const missing = MEMORY_PATHS.filter(
+    const missing = ['memory/'].filter(
       (p) => !deps.existsSync(path.join(home, p))
     );
+    if (missing.length === 0 && hasLegacyCore(home)) {
+      return {
+        id: 'memory',
+        status: 'warn',
+        detail:
+          'AGENTS.local.md or CLAUDE.local.md from an older kyoten loads memory a second time',
+        fix: 'pnpm memory init',
+      };
+    }
     return missing.length === 0
       ? {
           id: 'memory',
@@ -590,27 +600,20 @@ export function stepHarness(options, deps) {
   const wrote = lines
     .filter((line) => line.startsWith('Wrote '))
     .map((line) => line.slice('Wrote '.length));
-  const removed = lines
-    .filter((line) => line.startsWith('Removed '))
-    .map((line) => line.slice('Removed '.length));
-  if (wrote.length === 0 && removed.length === 0) {
+  if (wrote.length === 0) {
     return {
       id: 'harness',
       status: 'ok',
       detail: 'generated harness files are up to date',
     };
   }
-  const changes = [
-    ...(wrote.length > 0 ? [`wrote ${wrote.join(', ')}`] : []),
-    ...(removed.length > 0 ? [`removed ${removed.join(', ')}`] : []),
-  ];
   const hint = wrote.includes('.codex/hooks.json')
     ? '; run /hooks in Codex to trust the changed hooks'
     : '';
   return {
     id: 'harness',
     status: 'done',
-    detail: `${changes.join('; ')}${hint}`,
+    detail: `wrote ${wrote.join(', ')}${hint}`,
   };
 }
 

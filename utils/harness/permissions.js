@@ -24,7 +24,6 @@ const RULE_RE = /^(\w+)\((.*)\)$/;
 const ALTERNATIVES = {
   rm: 'Use pnpm task rm <path> instead: it moves files to tasks/.trash/ (AGENTS.md §1).',
   npm: 'Use pnpm instead (AGENTS.md §1).',
-  agy: 'Calling agy (headless or agy acp) from another agent harness is forbidden by Google Antigravity Terms of Service (AGENTS.md §1).',
 };
 const DENIED =
   'Not allowed in this workspace (.claude/settings.json permissions.deny; AGENTS.md §1).';
@@ -34,12 +33,6 @@ const RTK_RUN =
   'rtk run hides the command it runs from these rules: ask the user first, or run the command without rtk.';
 const SHELLS = new Set(['bash', 'sh', 'zsh']);
 const ASSIGNMENT_RE = /^[A-Za-z_][A-Za-z0-9_]*=/;
-/** Built-in Antigravity subagent types allowed at standard 1x quota. */
-export const AGY_BUILTIN_SUBAGENTS = new Set([
-  'self',
-  'research',
-  'image-generator',
-]);
 
 /**
  * The words a `Bash(...)` rule matches at the start of a command:
@@ -500,9 +493,7 @@ function absolute(cwd, file, home, platform) {
 /**
  * What the guard hook says about a tool call: deny an edit or a read of a
  * protected path; in DSH and Antigravity also deny or ask for a shell command
- * (Codex has its own command rules); in Antigravity also deny custom
- * `invoke_subagent` types outside `AGY_BUILTIN_SUBAGENTS`. Null to let it
- * through.
+ * (Codex has its own command rules). Null to let it through.
  *
  * @param {Record<string, any>} input PreToolUse payload
  * @param {Permissions} permissions
@@ -523,21 +514,6 @@ export function guardDecision(
   }
 ) {
   const event = toolEvent(input);
-  if (harness === 'agy' && event.name === 'invoke_subagent') {
-    const args = input?.tool_input ?? input?.toolCall?.args;
-    const rawType =
-      typeof args === 'object' && args !== null
-        ? (args.TypeName ?? args.typeName)
-        : undefined;
-    const typeName = typeof rawType === 'string' ? rawType.trim() : '';
-    if (typeName && !AGY_BUILTIN_SUBAGENTS.has(typeName)) {
-      return {
-        decision: 'deny',
-        reason: `Custom Antigravity subagent "${typeName}" is blocked (custom agents incur 4x quota since agy 1.5.17). Use invoke_subagent with built-in TypeName "research" or "self" and point the prompt at .claude/agents/<role>.md.`,
-      };
-    }
-    return null;
-  }
   const wheres = [
     { projectDir, home, platform },
     { projectDir: realpath(projectDir), home: realpath(home), platform },
@@ -569,11 +545,9 @@ export function guardDecision(
     return protectedFile(permissions.deny.read, 'Read');
   if (event.kind !== 'shell' || (harness !== 'dsh' && harness !== 'agy'))
     return null;
-  const denyCommands =
-    harness === 'agy'
-      ? permissions.deny.commands.filter((prefix) => prefix[0] !== 'agy')
-      : permissions.deny.commands;
-  const denied = commandMatch(event.command, denyCommands, { platform });
+  const denied = commandMatch(event.command, permissions.deny.commands, {
+    platform,
+  });
   if (denied) return { decision: 'deny', reason: justification(denied) };
   return commandMatch(event.command, permissions.ask.commands, { platform })
     ? { decision: 'ask', reason: ASK }

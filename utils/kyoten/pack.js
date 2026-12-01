@@ -80,10 +80,10 @@ export const DENY = [
 ];
 
 /**
- * Tracked templates that match a rule above on purpose (copied by
- * `pnpm memory init`; they hold no secrets). Whole paths only, no patterns.
+ * Tracked templates that match a rule above on purpose (they hold no
+ * secrets). Whole paths only, no patterns. None today.
  */
-export const ALLOWED_TEMPLATES = ['templates/memory/AGENTS.local.md'];
+export const ALLOWED_TEMPLATES = /** @type {string[]} */ ([]);
 
 /**
  * @typedef {import('../spawn.js').Spawn} Spawn

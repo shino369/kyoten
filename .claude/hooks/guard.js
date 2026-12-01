@@ -8,7 +8,6 @@
  *   meet `.codex/rules/workspace.rules`, which `pnpm harness sync` writes).
  * - DSH & Antigravity: also deny reads of protected paths, and deny or ask
  *   for shell commands, since neither has a project-level command rules file.
- *   Antigravity also denies custom `invoke_subagent` types outside built-ins.
  *
  * Not wired in Claude Code, whose own permissions do this. Started with
  * `--harness codex|dsh|agy`. Fails open: any error allows the tool call (for

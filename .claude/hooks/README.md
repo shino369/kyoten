@@ -7,16 +7,16 @@ once, with its event and matcher per harness; `pnpm harness sync` writes `.codex
 `.claude/settings.json` differ from it. Every script takes `--harness claude|codex|dsh|agy`
 (default `claude`). Details: `docs/harness.md`, "Four harnesses".
 
-| Hook                   | Claude Code | Codex                                            | DSH (partly tested)    | Antigravity CLI (`agy`)                                                 |
-| ---------------------- | ----------- | ------------------------------------------------ | ---------------------- | ----------------------------------------------------------------------- |
-| `audit_logger.js`      | yes         | yes (edits from PreToolUse)                      | yes                    | yes (`PostToolUse *`)                                                   |
-| `auto_format.js`       | yes         | yes, queued; formatted at the next tool or Stop  | yes                    | yes (`PostToolUse` on edit tools)                                       |
-| `context_monitor.js`   | yes         | yes (from the rollout)                           | no (no transcript)     | yes (`PreInvocation` turn 0, from transcript)                           |
-| `session_start.js`     | yes         | yes                                              | yes                    | yes (`SessionStart` via `injectSteps`, plus `[Roles]` line)             |
-| `pre_compact.js`       | yes         | yes                                              | no (no event)          | no (no PreCompact event)                                                |
-| `task_loop.js`         | yes         | yes                                              | yes                    | yes (`Stop` `continue`, `--reset` on turn 0)                            |
-| `guard.js`             | no (native) | patches only (shell commands use the rules file) | commands, reads, edits | commands, reads, edits, custom `invoke_subagent` (`allow`/`ask`/`deny`) |
-| `utils/memory/hook.js` | yes         | yes, with extraction                             | recall only            | core block, prompt & failure recall, idle extract                       |
+| Hook                   | Claude Code | Codex                                            | DSH (partly tested)    | Antigravity CLI (`agy`)                           |
+| ---------------------- | ----------- | ------------------------------------------------ | ---------------------- | ------------------------------------------------- |
+| `audit_logger.js`      | yes         | yes (edits from PreToolUse)                      | yes                    | yes (`PostToolUse *`)                             |
+| `auto_format.js`       | yes         | yes, queued; formatted at the next tool or Stop  | yes                    | yes (`PostToolUse` on edit tools)                 |
+| `context_monitor.js`   | yes         | yes (from the rollout)                           | no (no transcript)     | yes (`PreInvocation` turn 0, from transcript)     |
+| `session_start.js`     | yes         | yes                                              | yes                    | yes (`SessionStart` via `injectSteps`)            |
+| `pre_compact.js`       | yes         | yes                                              | no (no event)          | no (no PreCompact event)                          |
+| `task_loop.js`         | yes         | yes                                              | yes                    | yes (`Stop` `continue`, `--reset` on turn 0)      |
+| `guard.js`             | no (native) | patches only (shell commands use the rules file) | commands, reads, edits | commands, reads, edits (`allow`/`ask`/`deny`)     |
+| `utils/memory/hook.js` | yes         | yes, with extraction                             | recall only            | core block, prompt & failure recall, idle extract |
 
 ## Installed Hooks
 
@@ -132,8 +132,6 @@ actual window if it differs.
 - Ends with a `Tools:` line from `tools/local.json` (`pnpm tools`): the agents, CLIs, runtimes,
   and source checkouts this machine has, so the session knows what it can call (or a nudge to run
   `pnpm tools scan`). With no tasks and an unreadable registry it stays silent
-- In Antigravity (`--harness agy`), when `.claude/agents/` exists, appends a `[Roles]` line
-  directing `invoke_subagent` to built-in `research`/`self` pointing at `.claude/agents/<role>.md`
 - Fails open: an unreadable task becomes a one-line notice, never a blocked session
 
 ### 5. Pre-Compact (`pre_compact.js`)
@@ -188,8 +186,8 @@ by running `pnpm task status`.
 
 ### 7. Guard (`guard.js`)
 
-**Event:** PreToolUse (Codex: `Bash|apply_patch`; DSH: `bash|pwsh|read|edit|write|apply_patch|str_replace_editor`; Antigravity: `run_command|read_file|view_file|invoke_subagent|edit_file|write_file|...`)
-**Purpose:** Enforces the `permissions` of `.claude/settings.json` where the harness does not, and blocks custom Antigravity subagents.
+**Event:** PreToolUse (Codex: `Bash|apply_patch`; DSH: `bash|pwsh|read|edit|write|apply_patch|str_replace_editor`; Antigravity: `run_command|read_file|view_file|edit_file|write_file|...`)
+**Purpose:** Enforces the `permissions` of `.claude/settings.json` where the harness does not.
 
 **What it does:**
 
@@ -198,9 +196,7 @@ by running `pnpm task status`.
   `.codex/rules/workspace.rules`, which `pnpm harness sync` generates from the same permissions
 - DSH & Antigravity: also deny reads of protected paths, and deny or ask (`permissionDecision: ask`
   / `decision: "ask"`) for shell commands, since neither has a project-level command rules file.
-  In Antigravity, `guard.js` also denies `invoke_subagent` calls whose `TypeName` is not in the
-  built-in allowlist (`self`, `research`, `image-generator`), and allowed calls emit an explicit
-  `{"decision":"allow"}` (an empty `{}` denies)
+  For Antigravity, allowed calls emit an explicit `{"decision":"allow"}` (an empty `{}` denies)
 - Handles only `Bash`, `Read`, and `Edit` rules; other kinds (web fetch, MCP) stay Claude-only
 - A guardrail, not a sandbox; fails open on any error
 
@@ -224,8 +220,10 @@ at `SessionStart`, recalls prompts on `PreInvocation` turn 0 and failed commands
 - PreToolUse: injects notes whose `triggers` match the command, before it runs
 - PostToolUseFailure: recalls notes for the failed command and its error output (Codex: a
   PostToolUse with a non-zero exit)
-- SessionStart: says when saving is off; injects the core block when `CLAUDE.local.md` does not
-  load it (always for Codex); `/clear` and compaction reset what the session was shown
+- SessionStart: injects the core block on every harness (your instructions, one persona, memory;
+  `pnpm memory core` prints it), says when saving is off, and adds a notice while a legacy
+  `AGENTS.local.md` or `CLAUDE.local.md` is left (`pnpm memory init` retires them); `/clear` and
+  compaction reset what the session was shown
 - Extraction (Claude Code): SessionStart records the session as open; SessionEnd queues it
   (`memory/extract/queue/`) and starts a detached worker (`utils/memory/extract.js`), so the
   session never waits. The worker reads what the transcript gained since its last offset,

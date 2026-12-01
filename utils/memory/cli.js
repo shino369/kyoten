@@ -2,13 +2,13 @@
 /**
  * `pnpm memory <command>` — the memory CLI shared by every agent and the
  * user (design §10). Notes live in memory/ (gitignored). Every write refuses
- * secrets, then re-renders the core block in AGENTS.local.md and warms the
+ * secrets, then checks the core block the hook injects and warms the
  * search index, so hooks stay on the fast path. Run `pnpm memory help`.
  */
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { foreignHarnessForAgy, runAgent } from '../loop/adapters.js';
+import { runAgent } from '../loop/adapters.js';
 import { CALL_AGENTS } from './agent-call.js';
 import {
   applyImport,
@@ -82,6 +82,7 @@ import {
   listPresets,
   PERSONA_KEYS,
   agentPersonaFile,
+  agentPersonalization,
   listAgentPersonas,
   normalizePersonalization,
   personaFromMarkdown,
@@ -113,6 +114,8 @@ import {
   AGENTS_LOCAL_FILE,
   CLAUDE_LOCAL_FILE,
   CORE_BUDGET,
+  INSTRUCTIONS_FILE,
+  hasLegacyCore,
   initLocal,
   renderStored,
 } from './render.js';
@@ -140,8 +143,14 @@ export const HELP = `Usage: pnpm memory [command] [options]
 Status
   status                        (the default) Notes, core block size, personalization,
                                 saving on/off, warnings
-  init                          Create memory/, AGENTS.local.md, CLAUDE.local.md (idempotent);
+  init                          Create memory/ and memory/instructions.md (idempotent); moves
+                                an older AGENTS.local.md's instructions there and the old
+                                AGENTS.local.md and CLAUDE.local.md to tasks/.trash/;
                                 applies memory/persona.md when you keep one
+  core [--for ${PERSONA_KEYS.join('|')}]
+                                Print the block the memory hook injects at session start
+                                (instructions, one persona, memory); --for shows the block
+                                that agent gets with its own persona
 
 Save and change
   add "<text>" --scope user|machine|repo --type preference|fact|howto|episode
@@ -1194,7 +1203,7 @@ export const COMMANDS = {
       throw new Error('consolidate does not take positional arguments.');
     }
     if (options.agent !== undefined) {
-      validateConsolidateAgent(options.agent, deps.env);
+      validateConsolidateAgent(options.agent);
     }
     if (!fs.existsSync(dirOf(deps))) {
       throw new Error('Memory is not set up. Fix: pnpm memory init');
@@ -1299,8 +1308,7 @@ export const COMMANDS = {
     ];
     const missing = [
       ['memory/', dir],
-      [AGENTS_LOCAL_FILE, path.join(deps.rootDir, AGENTS_LOCAL_FILE)],
-      [CLAUDE_LOCAL_FILE, path.join(deps.rootDir, CLAUDE_LOCAL_FILE)],
+      [`memory/${INSTRUCTIONS_FILE}`, path.join(dir, INSTRUCTIONS_FILE)],
     ]
       .filter(([, file]) => !fs.existsSync(file))
       .map(([label]) => label);
@@ -1333,8 +1341,6 @@ export const COMMANDS = {
         : consolidationPolicyKey(consolidateCli, deps.env);
     const autoEnabled =
       policyKey === null ? null : core.config.autoConsolidate[policyKey];
-    const tosBlockedBy =
-      consolidateCli === 'agy' ? foreignHarnessForAgy(deps.env) : null;
     const callSide =
       consolidateCli === null ? null : agentSide(consolidateCli, deps.env);
     const consolidation = {
@@ -1342,7 +1348,6 @@ export const COMMANDS = {
       due: consolidationDue(deps.rootDir, { now }),
       agent: policyKey,
       autoEnabled,
-      tosBlockedBy,
       foreign:
         autoEnabled === false && callSide && callSide !== 'normal'
           ? prepareConsolidation(deps.rootDir, callSide, now).foreign
@@ -1382,7 +1387,12 @@ export const COMMANDS = {
           ...(missing.length > 0
             ? [`Not set up: ${missing.join(', ')}. Fix: pnpm memory init`]
             : []),
-          `Core block: ${core.block.length}/${core.budget} characters (${AGENTS_LOCAL_FILE})`,
+          ...(hasLegacyCore(deps.rootDir)
+            ? [
+                `Legacy: ${AGENTS_LOCAL_FILE} or ${CLAUDE_LOCAL_FILE} loads memory a second time. Fix: pnpm memory init`,
+              ]
+            : []),
+          `Core block: memory ${core.memoryChars}/${core.budget} characters; ${core.block.length} with instructions and persona (injected at session start; pnpm memory core)`,
           `Personalization: ${personalizationState} (${fields.length > 0 ? fields.join(', ') : 'no settings, see pnpm memory personalize --presets'})`,
           `Agent personas: ${agentPersonas.length > 0 ? agentPersonas.join(', ') : 'none'} (kyoten; pnpm memory personalize --for <agent>)`,
           ...[hint].filter(Boolean),
@@ -1404,7 +1414,7 @@ export const COMMANDS = {
             ? [`Fix: pnpm memory set --auto-extract ${policyKey}=on`]
             : []),
           `Extraction: ${plural(extraction.queued, 'session')} queued; ${lastRun}`,
-          `Consolidation: ${consolidation.last ? `last ${localTime(consolidation.last)}` : 'not yet'}${consolidation.due ? `; due (${consolidation.due})` : ''}${consolidation.agent === null ? '; multiple agent harnesses (choose --agent for manual runs)' : ''}${consolidation.autoEnabled === false ? `; auto-consolidation off for ${consolidation.agent} (pnpm memory set --auto-consolidate ${consolidation.agent}=on or --allow-cross-side)` : ''}${consolidation.tosBlockedBy ? `; agy blocked from ${consolidation.tosBlockedBy} (ToS)` : ''}${consolidation.foreign.length > 0 ? `; notes from ${consolidation.foreign.join(', ')} need --allow-cross-side` : ''}`,
+          `Consolidation: ${consolidation.last ? `last ${localTime(consolidation.last)}` : 'not yet'}${consolidation.due ? `; due (${consolidation.due})` : ''}${consolidation.agent === null ? '; multiple agent harnesses (choose --agent for manual runs)' : ''}${consolidation.autoEnabled === false ? `; auto-consolidation off for ${consolidation.agent} (pnpm memory set --auto-consolidate ${consolidation.agent}=on or --allow-cross-side)` : ''}${consolidation.foreign.length > 0 ? `; notes from ${consolidation.foreign.join(', ')} need --allow-cross-side` : ''}`,
           ...(extraction.inbox > 0
             ? [
                 `Inbox: ${plural(extraction.inbox, 'change')} held for review (pnpm memory inbox)`,
@@ -1413,6 +1423,47 @@ export const COMMANDS = {
         ].join('\n'),
         warnings
       )
+    );
+    return 0;
+  },
+
+  core(options, deps) {
+    if (options.positionals.length > 1) {
+      throw new Error('core does not take positional arguments.');
+    }
+    if (
+      options.for !== undefined &&
+      !PERSONA_KEYS.includes(/** @type {any} */ (options.for))
+    ) {
+      throw new Error(
+        `--for takes one of ${PERSONA_KEYS.join(', ')} (got "${options.for}").`
+      );
+    }
+    const dir = dirOf(deps);
+    if (!fs.existsSync(dir)) {
+      throw new Error('Memory is not set up. Fix: pnpm memory init');
+    }
+    const config = readConfig(dir);
+    const own =
+      options.for !== undefined && config.personalizationEnabled
+        ? agentPersonalization(dir, /** @type {any} */ (options.for))
+        : null;
+    const core = renderStored(deps.rootDir, config, own);
+    output(
+      deps,
+      options,
+      {
+        block: core.block,
+        memoryChars: core.memoryChars,
+        budget: core.budget,
+        persona: !config.personalizationEnabled
+          ? 'off'
+          : own
+            ? options.for
+            : 'default',
+        warnings: core.warnings,
+      },
+      withWarnings(core.block, core.warnings)
     );
     return 0;
   },
@@ -1726,7 +1777,7 @@ export const COMMANDS = {
       deps,
       options,
       note,
-      `Pinned ${id}: every session loads it (${AGENTS_LOCAL_FILE}).`
+      `Pinned ${id}: every session loads it (pnpm memory core).`
     );
   },
 
@@ -2016,13 +2067,15 @@ export function main({ argv = process.argv.slice(2), deps = {} } = {}) {
   if (command !== 'set' && options.autoConsolidate.length > 0) {
     throw new Error('--auto-consolidate is only supported on set.');
   }
+  if (command !== 'personalize' && (options.compact || options.audit)) {
+    throw new Error('--compact and --audit are only supported on personalize.');
+  }
   if (
     command !== 'personalize' &&
-    (options.compact || options.audit || options.for !== undefined)
+    command !== 'core' &&
+    options.for !== undefined
   ) {
-    throw new Error(
-      '--compact, --audit, and --for are only supported on personalize.'
-    );
+    throw new Error('--for is only supported on personalize and core.');
   }
   if (
     command !== 'personalize' &&
