@@ -10,14 +10,22 @@
  */
 import { spawnSync } from 'child_process';
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
-import { buildCommand, runAgent } from '../loop/adapters.js';
+import { runAgent } from '../loop/adapters.js';
+import { prepareAgentExecution, scrubSecrets } from '../loop/dscc.js';
+export {
+  envSecrets,
+  profileEnv,
+  profileSecrets,
+  scrubSecrets,
+} from '../loop/dscc.js';
 import { isLinkedWorktree } from '../loop/worktree.js';
+import { writePrivate } from '../kyoten/dscc.js';
 import { runIfMain } from '../module-runner.js';
 import { INNER_LOOP_ENV } from '../task/loop.js';
 import { formatLocal } from '../task/markdown.js';
 import { currentTask, resolveTaskName, tasksRoot } from '../task/store.js';
-import { commandFor } from '../tools/registry.js';
 import { ROOT_DIR } from '../workspace-config.js';
 import { relPosix } from '../paths.js';
 
@@ -25,9 +33,16 @@ export const DEFAULT_TIMEOUT_MIN = 10;
 /**
  * Agents callable via `pnpm agent ask`. `agy` is excluded: Google Antigravity
  * Terms of Service prohibit invoking `agy` from other agentic CLIs
- * (`agy -> others` is allowed; `others -> agy` is blocked).
+ * (`agy -> others` is allowed; `others -> agy` is blocked). `dscc` runs the
+ * `claude` CLI against the DeepSeek profile, so an Antigravity session can ask
+ * it for a cross-model review without an Anthropic login.
  */
-export const ASK_AGENTS = /** @type {const} */ (['claude', 'codex', 'dsh']);
+export const ASK_AGENTS = /** @type {const} */ ([
+  'claude',
+  'codex',
+  'dsh',
+  'dscc',
+]);
 
 export const HELP = `Usage: pnpm agent ask --agent ${ASK_AGENTS.join('|')} [options] "<prompt>" | -
 
@@ -36,6 +51,8 @@ its answer: a second opinion, a review, or a delegated question. Which agents
 are installed here: pnpm tools list
 Note: agy is intentionally excluded (Google Antigravity ToS forbids calling agy
 from other agent harnesses; agy may call other agents, never the reverse).
+dscc runs the claude CLI against the DeepSeek profile (Fix if missing:
+kyoten dscc --set-key), so no Anthropic login is needed.
 
 Options
   --agent <name>       ${ASK_AGENTS.join(' | ')} (required)
@@ -196,39 +213,54 @@ export function answerOf(result) {
 }
 
 /**
- * @param {{ command: import('../loop/adapters.js').AgentCommand, mode: string, cwd: string, at: Date, prompt: string, result: import('../loop/adapters.js').AgentResult }} input
+ * @param {{ command: import('../loop/adapters.js').AgentCommand, agent?: string, mode: string, cwd: string, at: Date, prompt: string, result: import('../loop/adapters.js').AgentResult, secrets?: string[] }} input
  * @returns {string}
  */
-export function formatRecord({ command, mode, cwd, at, prompt, result }) {
-  const answer = answerOf(result);
+export function formatRecord({
+  command,
+  agent = command.agent,
+  mode,
+  cwd,
+  at,
+  prompt,
+  result,
+  secrets = [],
+}) {
+  const safeCommand = scrubSecrets(
+    [command.bin, ...command.args].join(' '),
+    secrets
+  );
+  const safePrompt = scrubSecrets(prompt, secrets);
+  const safeAnswer = scrubSecrets(answerOf(result), secrets);
+  const safeOutput = scrubSecrets(result.output, secrets);
   const exit = result.signal
     ? `stopped by ${result.signal}`
     : `exit ${result.code}`;
   return [
-    `# Agent call — ${command.agent} (${mode})`,
+    `# Agent call — ${agent} (${mode})`,
     '',
     `- When: ${formatLocal(at, { withTime: true })}`,
-    `- Command: \`${[command.bin, ...command.args].join(' ')}\` (prompt on stdin)`,
+    `- Command: \`${safeCommand}\` (prompt on stdin)`,
     `- Cwd: ${cwd}`,
     `- Result: ${exit} in ${Math.round(result.durationMs / 1000)}s`,
     '',
     '## Prompt',
     '',
-    fence(prompt),
-    prompt,
-    fence(prompt),
+    fence(safePrompt),
+    safePrompt,
+    fence(safePrompt),
     '',
     '## Answer (stdout)',
     '',
-    fence(answer),
-    answer,
-    fence(answer),
+    fence(safeAnswer),
+    safeAnswer,
+    fence(safeAnswer),
     '',
     '## Full output (stdout + stderr)',
     '',
-    fence(result.output),
-    result.output,
-    fence(result.output),
+    fence(safeOutput),
+    safeOutput,
+    fence(safeOutput),
     '',
   ].join('\n');
 }
@@ -237,6 +269,8 @@ export function formatRecord({ command, mode, cwd, at, prompt, result }) {
  * @typedef {{
  *   rootDir: string,
  *   env: NodeJS.ProcessEnv,
+ *   homedir: () => string,
+ *   platform: NodeJS.Platform,
  *   log: (message: string) => void,
  *   warn: (message: string) => void,
  *   now: () => Date,
@@ -254,6 +288,8 @@ export function defaultAgentDeps(overrides = {}) {
   return {
     rootDir: ROOT_DIR,
     env: process.env,
+    homedir: () => os.homedir(),
+    platform: process.platform,
     log: console.log,
     warn: console.error,
     now: () => new Date(),
@@ -295,11 +331,16 @@ function ask(options, d) {
   }
 
   const mode = options.write ? 'write' : 'read';
-  const command = buildCommand({
-    agent: options.agent,
+  const label = /** @type {string} */ (options.agent);
+  const { command, env, secrets } = prepareAgentExecution({
+    agent: label,
     bin: options.bin,
-    argv: options.bin ? null : commandFor(d.rootDir, options.agent),
+    rootDir: d.rootDir,
     mode,
+    env: d.env,
+    homedir: d.homedir,
+    platform: d.platform,
+    warn: d.warn,
   });
   if (options.write) {
     let linked = false;
@@ -310,7 +351,7 @@ function ask(options, d) {
     }
     if (!linked) {
       d.warn(
-        `! --write in the main checkout: ${command.agent} may edit your working tree`
+        `! --write in the main checkout: ${label} may edit your working tree`
       );
     }
   }
@@ -318,23 +359,36 @@ function ask(options, d) {
   const at = d.now();
   const file = recordPath({
     rootDir: d.rootDir,
-    agent: command.agent,
+    agent: label,
     out: options.out,
     task: options.task,
     now: at,
   });
-  const result = d.runAgent({
+  const rawResult = d.runAgent({
     command,
     cwd: d.rootDir,
     prompt,
     timeoutMs: options.timeoutMin * 60 * 1000,
-    env: { ...d.env, [INNER_LOOP_ENV]: 'off', TASK_AGENT: command.agent },
+    env: { ...env, [INNER_LOOP_ENV]: 'off', TASK_AGENT: label },
   });
+  const result = {
+    ...rawResult,
+    stdout: scrubSecrets(rawResult.stdout, secrets),
+    output: scrubSecrets(rawResult.output, secrets),
+  };
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(
+  writePrivate(
     file,
-    formatRecord({ command, mode, cwd: d.rootDir, at, prompt, result }),
-    'utf-8'
+    formatRecord({
+      command,
+      agent: label,
+      mode,
+      cwd: d.rootDir,
+      at,
+      prompt,
+      result,
+      secrets,
+    })
   );
 
   const code = result.code === null ? 1 : result.code;
@@ -344,7 +398,7 @@ function ask(options, d) {
       JSON.stringify(
         {
           ok: code === 0,
-          agent: command.agent,
+          agent: label,
           mode,
           code: result.code,
           signal: result.signal,
@@ -360,7 +414,7 @@ function ask(options, d) {
   } else {
     d.log(answerOf(result).trimEnd());
     d.warn(
-      `(${command.agent}, ${mode}: ${result.signal ? `stopped by ${result.signal}` : `exit ${result.code}`}; record: ${record})`
+      `(${label}, ${mode}: ${result.signal ? `stopped by ${result.signal}` : `exit ${result.code}`}; record: ${record})`
     );
   }
   return code;

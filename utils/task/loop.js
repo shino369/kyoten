@@ -13,7 +13,7 @@ import { ANY_LEVEL_SKIP, TASK_FILES, isCodeFile, withCheck } from './check.js';
 import { formatGit } from './git.js';
 import { appendSeparator, formatNoteEntry } from './markdown.js';
 import { decideQuality } from './quality.js';
-import { fingerprint, scopeRoot, taskReviewScope } from './review.js';
+import { fingerprint, reviewPreflight, taskReviewScope } from './review.js';
 import {
   appendNotes,
   loadTask,
@@ -298,8 +298,10 @@ export function workPrint(deps, state, taskDir) {
 
 /**
  * Fingerprint of the task's review scope now, or null when git cannot say
- * (no merge base) or nothing is in scope: the quality loop then lets the stop
- * through.
+ * (no merge base) or nothing is reviewable: the quality loop then lets the stop
+ * through. Uses the same eligibility rule as `pnpm task review`
+ * (`reviewPreflight`), so a round 2 whose git scope emptied still counts when
+ * the previous round's snapshot shows the change.
  *
  * @param {import('./deps.js').Deps} deps
  * @param {string} taskDir
@@ -314,10 +316,14 @@ export function scopeFingerprint(deps, taskDir, state) {
       state,
       runGit: deps.runGit,
     });
-    // Nothing in scope: no review to ask for (pnpm task review would refuse).
-    return scope.files.length === 0
-      ? null
-      : fingerprint(scopeRoot(deps.rootDir, state, scope), scope.files);
+    const preflight = reviewPreflight({
+      rootDir: deps.rootDir,
+      taskDir,
+      state,
+      scope,
+      runGitStatus: deps.runGitStatus,
+    });
+    return preflight.eligible ? preflight.fingerprint : null;
   } catch {
     return null;
   }
@@ -328,12 +334,17 @@ export function scopeFingerprint(deps, taskDir, state) {
  * return the decision. Returns `{ action: 'skip' }` when the loop is off or
  * halted.
  *
- * @param {{ deps: import('./deps.js').Deps, session?: string | null, pendingAgents?: string[] }} input
+ * @param {{ deps: import('./deps.js').Deps, session?: string | null, pendingAgents?: string[], harness?: import('../harness/input.js').Harness }} input
  *   pendingAgents: the session's review agents still running (see
  *   pendingReviewAgents); an open round's reminder waits for them
  * @returns {InnerDecision}
  */
-export function runInnerLoop({ deps, session = null, pendingAgents = [] }) {
+export function runInnerLoop({
+  deps,
+  session = null,
+  pendingAgents = [],
+  harness = 'claude',
+}) {
   const active = activeLoop(deps, session);
   if (!active || active.state.loop.halted) return { action: 'skip' };
   const { name, task, state } = active;
@@ -396,6 +407,7 @@ export function runInnerLoop({ deps, session = null, pendingAgents = [] }) {
               state: { ...current, lastVerify: verify },
               fingerprint: scopePrint,
               pendingAgents,
+              harness,
             })
           : null;
       decision = !quality

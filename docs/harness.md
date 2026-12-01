@@ -48,16 +48,17 @@ is made slower or worse for the others. Codex, DSH, and Antigravity CLI (`agy`) 
 scripts, started with `--harness codex|dsh|agy` and reading their payload through
 `utils/harness/input.js`. The generated files are `.codex/hooks.json`,
 `.codex/rules/workspace.rules`, `.codex/agents/*.toml`, `.dsh/hooks.json`,
-`.dsh/workspace.patch.yml`, `.agents/hooks.json`, and `.agents/agents/*.md`.
+`.dsh/workspace.patch.yml`, and `.agents/hooks.json`.
 
 **Verification status:**
 
 - **Codex (tested live, 0.155):** task brief, Stop verify, patch formatting, audit entries, `rm`
   refused by rules, and `.env` patch refused by guard passed 7 of 7.
-- **Antigravity CLI (tested live, `agy` 1.5.14 on Windows):** all 6 hook events (`SessionStart`,
-  `PreInvocation`, `PostInvocation`, `PreToolUse`, `PostToolUse`, `Stop`), guard deny/allow,
-  subagent discovery (`.agents/agents/*.md`), `stream-json` headless read/write/isolated calls, and
-  transcript parsing verified live.
+- **Antigravity CLI (tested live, `agy` 1.5.19 on Windows):** all 6 hook events (`SessionStart`,
+  `PreInvocation`, `PostInvocation`, `PreToolUse`, `PostToolUse`, `Stop`), guard deny/allow
+  (including blocking custom `invoke_subagent` types), built-in subagent delegation
+  (`research`/`self` pointing at `.claude/agents/<role>.md`), `stream-json` headless
+  read/write/isolated calls, and transcript parsing verified live.
 - **DSH (partly tested, `dsh web` 0.2.2-rc.3 on Windows):** read `AGENTS.md` and `AGENTS.local.md`,
   saw skills, ran `pnpm task`, and ran SessionStart, UserPromptSubmit, PreToolUse/PostToolUse
   (guard, audit, memory triggers), and Stop (exit 0). `auto_format` has not run in DSH yet.
@@ -76,7 +77,7 @@ scripts, started with `--harness codex|dsh|agy` and reading their payload throug
 | `pnpm task` knows the session  | ✅ `CLAUDE_CODE_SESSION_ID`     | ✅ `CODEX_THREAD_ID`                                                            | ✅ `DSH_SESSION_ID` (equal to the hook's `session_id`: unverified)              | ✅ `ANTIGRAVITY_CONVERSATION_ID`                                                                          |
 | Inner loop, review reminders   | ✅ Stop, `--reset` on a prompt  | ✅ same                                                                         | ✅ same; ignores DSH's "Background subagent … finished" notice                  | ✅ Stop (`decision: "continue"`), `--reset` on `PreInvocation` (`invocationNum === 0`)                    |
 | Wait for a reviewer            | ✅ `background_tasks`           | 🟡 by instruction: `wait_agent` before the turn ends                            | 🟡 a subagent always runs in the background; wait for its notice by instruction | ✅ `Stop` checks `fullyIdle === false` while background subagents run                                     |
-| Reviewer and verifier roles    | ✅ `.claude/agents/*.md`        | ✅ generated `.codex/agents/*.toml`                                             | 🟡 the prompt says to follow `.claude/agents/<role>.md`                         | ✅ generated `.agents/agents/*.md` (`invoke_subagent`)                                                    |
+| Reviewer and verifier roles    | ✅ `.claude/agents/*.md`        | ✅ generated `.codex/agents/*.toml`                                             | 🟡 the prompt says to follow `.claude/agents/<role>.md`                         | 🟡 built-in `invoke_subagent` (`research`/`self`) pointing at `.claude/agents/<role>.md`                  |
 | Compaction checkpoint in NOTES | ✅ PreCompact                   | ✅ PreCompact                                                                   | ❌ no event; AGENTS.md says to note before you stop                             | ❌ no PreCompact event; AGENTS.md says to note before you stop                                            |
 | Context-usage warnings         | ✅ transcript usage             | ✅ rollout `token_count`, with the real window size                             | ❌ hooks get no transcript                                                      | ✅ `PLANNER_RESPONSE` tokens in `transcript_full.jsonl` (`PreInvocation` turn 0)                          |
 | Format after edits             | ✅ PostToolUse `Edit\|Write`    | 🟡 queued at PreToolUse of `apply_patch`, formatted at the next tool or at Stop | ✅ PostToolUse on its edit tools                                                | ✅ PostToolUse on its edit tools                                                                          |
@@ -98,7 +99,9 @@ Notes:
   not wired there. Codex gets shell rules from `.codex/rules/workspace.rules` and path checks on
   patches from `.claude/hooks/guard.js`. DSH and Antigravity have no project-level command rules
   file, so `guard.js` also covers their shell commands and protected reads/edits. For Antigravity,
-  `guard.js` must always emit an explicit `{"decision":"allow"}` when allowing a call (an empty
+  `guard.js` also blocks custom `invoke_subagent` `TypeName` values outside the built-in allowlist
+  (`self`, `research`, `image-generator`, because custom agents draw ~4× quota since `agy` 1.5.17)
+  and must always emit an explicit `{"decision":"allow"}` when allowing a call (an empty
   `{}` causes Antigravity to deny it). Like Claude's rules, this is a guardrail, not a sandbox.
 - **Antigravity hook timing & payloads.** Antigravity sends camelCase fields (`conversationId`,
   `transcriptPath`, `hookEventName`, `lastUserInput`, `toolCall: { name, args }`) and runs hooks
@@ -110,9 +113,16 @@ Notes:
   task loop limits retries across continuations.
   `PreInvocation` resets `invocationNum` to `0` at the start of every user turn, so prompt-scoped
   hooks (`context_monitor`, `task_loop --reset`, memory prompt recall) act only on `invocationNum === 0`.
-  Antigravity does not pass a subagent's role name in hook payloads, so clean-context enforcement
-  for `reviewer`/`verifier` subagents relies on the role prompts (headless `pnpm loop --review`
-  runs them in isolated read-only mode).
+  The context monitor warns once per crossing of 20%, 40%, and 60% for each session, and
+  re-arms a threshold when usage drops below it. Warning state lives under
+  `tasks/.sessions/.context/` and uses the session retention period. At 40%, Antigravity's warning
+  advises finishing the current unit or saving progress before compacting or clearing. Waiting on
+  a heavy subagent can evict a warm prefix cache. Memory recall still uses `PreInvocation`.
+  Antigravity fires `SessionStart` on built-in subagents without passing a subagent marker in hook
+  payloads, so clean-context enforcement for native `reviewer`/`verifier` subagents relies on the
+  pointer prompt telling them to ignore injected SessionStart persona/memory and follow only the
+  brief (headless `pnpm task review run` / `pnpm loop --review` runs them with `MEMORY_EXTRACT=1`
+  in isolated read-only mode).
 - **Subagent ids.** In Codex, `CODEX_THREAD_ID` of a subagent is its own thread, while hooks see
   the root's id, so a subagent's `pnpm task` command acts on the default task unless it passes
   `--task`.
@@ -132,12 +142,12 @@ clone it creates a workspace from the snapshot of one commit shipped in the npm 
 
 ### Setup per harness
 
-| Harness         | Once                                                                                                                                                                                     | After a change                                                                                |
-| --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
-| Claude Code     | `pnpm workspace:setup`                                                                                                                                                                   | nothing                                                                                       |
-| Codex           | open `codex` in this folder and trust the project (without it Codex ignores `.codex/`), then run `/hooks` to trust the hooks                                                             | run `/hooks` again when `pnpm harness sync` changed a hook; rules apply from the next session |
-| DSH             | install the bridge in each profile you start (below), then always start at the workspace root with `dsh <profile> --patch .dsh/workspace.patch.yml`: DSH has no project config           | nothing; `pnpm loop`, `pnpm swarm`, and `pnpm agent ask` pass `--patch` themselves            |
-| Antigravity CLI | open `agy` in this folder and trust the workspace (recorded in `~/.gemini/antigravity-cli/settings.json`); `.agents/hooks.json`, `.agents/agents/`, `.agents/skills/` load automatically | nothing (run `pnpm harness sync` after changing hooks or roles)                               |
+| Harness         | Once                                                                                                                                                                           | After a change                                                                                      |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------- |
+| Claude Code     | `pnpm workspace:setup`                                                                                                                                                         | nothing                                                                                             |
+| Codex           | open `codex` in this folder and trust the project (without it Codex ignores `.codex/`), then run `/hooks` to trust the hooks                                                   | run `/hooks` again when `pnpm harness sync` changed a hook; rules apply from the next session       |
+| DSH             | install the bridge in each profile you start (below), then always start at the workspace root with `dsh <profile> --patch .dsh/workspace.patch.yml`: DSH has no project config | nothing; `pnpm loop`, `pnpm swarm`, and `pnpm agent ask` pass `--patch` themselves                  |
+| Antigravity CLI | open `agy` in this folder and trust the workspace (recorded in `~/.gemini/antigravity-cli/settings.json`); `.agents/hooks.json` and `.agents/skills/` load automatically       | nothing (run `pnpm harness sync` after changing hooks; it also removes stale `.agents/agents/*.md`) |
 
 `pnpm workspace:setup` runs `pnpm harness sync`. When Codex is installed it prints a
 `harness-codex` line (a warning if the checkout is not trusted). When DSH is installed it prints a
@@ -184,11 +194,45 @@ commands it loads.
    regenerates `.codex/rules/workspace.rules`; `guard.js` reads the same file for DSH, Antigravity,
    and Codex patches.
 3. **Role.** Edit `.claude/agents/<role>.md`, then `pnpm harness sync`. It regenerates
-   `.codex/agents/<role>.toml` and `.agents/agents/<role>.md` (inheriting the main model).
+   `.codex/agents/<role>.toml`, applies the selected level to the five roles below, and removes any
+   stale managed or generated `.agents/agents/*.md` files. For other roles, Haiku, Sonnet, and Opus
+   map to Codex reasoning efforts low, medium, and high. Antigravity CLI does not use generated
+   `.agents/agents/*.md` custom agents (they incur ~4× quota since `agy` 1.5.17); instead
+   `session_start.js` injects a `[Roles]` line directing `agy` to built-in `invoke_subagent`
+   (`research` for `security-reviewer`/`test-runner`, `self` for `reviewer`, `verifier`, `planner`,
+   `trilingual-translator`) pointing at `.claude/agents/<role>.md`.
 
-`pnpm harness check` fails on a stale generated file, and when the `hooks` in
-`.claude/settings.json` differ from the manifest. It never rewrites `.claude/settings.json`.
-`pnpm workspace:check` runs it, so drift is caught.
+`pnpm harness check` fails on a stale role, generated file, or leftover managed/generated
+`.agents/agents/*.md`, and when the `hooks` in `.claude/settings.json` differ from the manifest.
+It never rewrites `.claude/settings.json`. `pnpm workspace:check` runs it, so drift is caught.
+
+### Native subagent level
+
+The level applies to `planner`, `reviewer`, `verifier`, `security-reviewer`, and
+`trilingual-translator` when launched as native subagents (Claude Code and Codex).
+
+| Level     | Claude Code              | Codex                       | Antigravity CLI (built-in `invoke_subagent`) |
+| --------- | ------------------------ | --------------------------- | -------------------------------------------- |
+| `default` | Sonnet                   | Parent model, medium effort | Parent model (`inherit`)                     |
+| `high`    | Parent model (`inherit`) | Parent model and effort     | Parent model (`inherit`)                     |
+
+Use `pnpm harness level` to read the selected level, `pnpm harness level high` to opt into
+inheritance, and `pnpm harness level default` to restore the shipped defaults. Start a new harness
+session after switching. The setting lives in the checkout's Git-ignored `.kyoten/harness/level`
+file. `high` modifies the tracked Claude and Codex role definitions locally. Switch back to
+`default` before a workspace update or a commit that stages role files. `pnpm harness sync`
+reapplies the saved level after pulling changes or editing a role prompt. Use a single-line
+`model` field in the managed Claude roles.
+
+Antigravity CLI runs these roles via built-in `invoke_subagent` (`TypeName: "self"` or `"research"`)
+rather than custom `.agents/agents/*.md` files, so `Model` defaults to `inherit` at both levels
+(matching the parent session's `/model` or `agy --model …` selection).
+[Subagent model tiers](https://antigravity.google/docs/subagents#frontmatter-configuration-yaml) ·
+[Model availability](https://antigravity.google/docs/models)
+
+The `test-runner` uses Haiku in Claude Code, low effort in Codex, and `Model: "flash"` on built-in
+`research` in Antigravity CLI. Headless `pnpm task review run` and `pnpm loop --review` use their
+own reviewer and triage model settings.
 
 ### What stays Claude-only
 
@@ -340,20 +384,25 @@ result and copy or merge it back yourself.
 
 `pnpm tools scan` records what this machine has in `tools/local.json` (git-ignored), checked
 against `tools/catalog.json`. `pnpm agent ask --agent codex "…"` runs one read-only turn of another
-agent and saves the exchange in the task's `tmp/`. `pnpm loop`, `pnpm swarm`, and the review loop
-use the same adapters (`utils/loop/adapters.js`): fixed argument arrays, prompt on stdin, no shell.
+agent and saves the exchange in the task's `tmp/`. `--agent dscc` runs the `claude` CLI against the
+DeepSeek profile (from `kyoten dscc`), so a cross-model review needs no Anthropic login; a missing
+profile fails with `Fix: kyoten dscc --set-key`, and the profile's token stays in the child
+process environment, never in the command line or the saved record. `pnpm loop`, `pnpm swarm`, and
+the review loop use the same adapters (`utils/loop/adapters.js`): fixed argument arrays, prompt on
+stdin, no shell.
 Every headless child gets `MEMORY_EXTRACT=1`, so the workspace's memory hooks stay silent in it: no
 injected core block, persona, or recalled notes, and its session is never queued for extraction into
 memory. Claude Code and DSH still load `AGENTS.local.md` natively when they run in the workspace root
 (`pnpm agent ask`); `pnpm loop` and `pnpm swarm` worktrees have no such file, so reviews and fixes
 there start with a clean context.
 
-| Agent  | Write mode (fixers)                                                      | Read mode (reviewers, `agent ask`)                                        |
-| ------ | ------------------------------------------------------------------------ | ------------------------------------------------------------------------- |
-| claude | `-p --permission-mode acceptEdits`                                       | `-p --permission-mode plan`                                               |
-| codex  | `exec --sandbox workspace-write`                                         | `exec --sandbox read-only`                                                |
-| dsh    | `--permission-mode workspace-write`                                      | `--permission-mode read-only`                                             |
-| agy    | `stream-json --mode accept-edits --settings …` (worktree command grants) | `stream-json --settings …` (inspection grants, `write_file(*)` deny rule) |
+| Agent  | Write mode (fixers)                                                          | Read mode (reviewers, `agent ask`)                                        |
+| ------ | ---------------------------------------------------------------------------- | ------------------------------------------------------------------------- |
+| claude | `-p --permission-mode acceptEdits`                                           | `-p --permission-mode plan`                                               |
+| codex  | `exec --sandbox workspace-write`                                             | `exec --sandbox read-only`                                                |
+| dsh    | `--permission-mode workspace-write`                                          | `--permission-mode read-only`                                             |
+| dscc   | the `claude` CLI on the DeepSeek profile: `-p --permission-mode acceptEdits` | the same CLI in plan mode: `-p --permission-mode plan`                    |
+| agy    | `stream-json --mode accept-edits --settings …` (worktree command grants)     | `stream-json --settings …` (inspection grants, `write_file(*)` deny rule) |
 
 The Antigravity read-mode settings omit automatic grants for checkout scripts, including `pnpm`
 commands. Write mode grants workspace verification commands. Its deny rules cover workspace setup
@@ -365,11 +414,11 @@ requires a trusted worktree.
 Antigravity Terms of Service prohibit invoking `agy` (headless `-p`/`stream-json` or `agy acp`)
 from third-party agent harnesses. kyoten enforces this in four layers: `.claude/settings.json`
 denies `Bash(agy:*)` (synced to `.codex/rules/workspace.rules` and enforced by `guard.js` in DSH),
-`pnpm agent ask` accepts only `claude|codex|dsh`, runtime checks in `utils/loop/adapters.js`,
+`pnpm agent ask` accepts only `claude|codex|dsh|dscc`, runtime checks in `utils/loop/adapters.js`,
 `pnpm loop`, `pnpm swarm`, and `kyoten agy` refuse launching `agy` from foreign agent harnesses
 (including `--reviewer agy` on non-`agy` loops), and background memory jobs defer `agy` runs when
 triggered from another harness. An interactive `agy` session (started via `kyoten agy` from a human
-terminal) may still call `claude`, `codex`, or `dsh`.
+terminal) may still call `claude`, `codex`, `dsh`, or `dscc`.
 
 ### 7. Memory
 
@@ -396,6 +445,29 @@ digests, at most 3,000 characters) that every session loads. Rules for agents: A
   agents answer in the language the user writes in (`pnpm memory status` says so). In Claude
   Code, `"language": "<name>"` in `.claude/settings.local.json` adds a system-prompt rule; it
   also asks for code comments in that language and changes session titles.
+- **Language guard** (`utils/memory/language_guard.js`, Stop, Claude Code and Codex). A reply that
+  slips out of the Language tends to be copied by the next turns (in this checkout's transcripts,
+  2026-11-21..27: 62-67% of replies after an English reply were English, 6% after a Japanese one),
+  so the guard catches the first slip. It checks only the workspace's languages besides English,
+  Japanese and Chinese (as in the README), and only when it is turned on with
+  `pnpm memory personalize --guard ja|zh`: a field of its own in `personalization.json`, not
+  rendered into the core block, so the guard never guesses a language from the free-text Language.
+  Older kyoten versions refuse a `personalization.json` with this field, so turn it on after every
+  checkout that shares `memory/` is updated, and run `pnpm memory personalize --guard off` before
+  going back to an older version. When it is set and the reply has at least 40 letters of prose
+  (letters of any script; fenced and indented code blocks, including those inside list items, code
+  spans, URLs, POSIX and Windows paths, and `>` quotes removed before the first 20,000 characters of
+  prose are measured) of which under 20% are in that script, it blocks once with a one-line rewrite
+  request. The reply is the Stop input's `last_assistant_message`; in Claude Code, when that is
+  missing, the last assistant message in the transcript's tail (never an earlier one: no text there
+  means no reply). The stop right after its own block passes: a per-session mark under
+  `memory/cache/language-guard/` together with `stop_hook_active`, so it never loops, and a rewrite
+  that was interrupted does not exempt the next turn (any stop it does not block, a stop without
+  reply text included, clears the mark). It writes and prunes only its own mark files (regular files
+  named `<session id>.json`), and passes when `memory/`, `memory/cache`, or that folder is a link.
+  It adds nothing to a reply already in that language and passes while personalization is off, in
+  headless runs (`MEMORY_EXTRACT`), for the reviewer and verifier, and on any error. DSH and
+  Antigravity send no reply text at Stop, so it is not registered there.
 - **Pause personalization.** `pnpm memory personalize --off` pauses the workspace's saved
   response settings across sessions. The memory hooks report the paused state on session start
   and at each typed prompt. You can still edit, audit, and compact the saved persona while it
@@ -410,13 +482,18 @@ digests, at most 3,000 characters) that every session loads. Rules for agents: A
   and `--reset`, which removes the file (kept in `tasks/.trash/` and a snapshot; `pnpm memory
 undo` restores it). kyoten sets `KYOTEN_AGENT=<claude|codex|dsh|dscc|agy>` in the agent's
   environment, and the hook reads it, so no shared file is rewritten at launch and a second
-  session of another agent in the same home is unaffected. At SessionStart, when personalization
+  session of another agent in the same home is unaffected. When the variable is missing, or names
+  an agent of another harness (inherited from a parent agent), the hook uses its `--harness`
+  (`claude`, `codex`, `dsh` → `ds`, `agy`). Codex needs this: its TUI connects to a shared
+  app-server daemon by default, and hooks inherit the daemon's environment, not kyoten's, so
+  `KYOTEN_AGENT` never reaches them. At SessionStart, when personalization
   is on and the agent's file exists: Codex and Antigravity (core block injected by the hook) get
   the core with that persona; Claude Code, dscc, and DSH (core block loaded natively) get a
   `[Persona] This <agent> session has its own persona: …` line and the rendered
-  personalization. The per-prompt `[Persona]` line names it. Without the variable (a plain clone,
-  or an agent not started by kyoten), without the file, or with `personalize --off`, nothing
-  changes: the default persona applies, or none when paused. The `AGENTS.local.md` core block always
+  personalization. The per-prompt `[Persona]` line names it. Without the file, or with
+  `personalize --off`, nothing changes: the default persona applies, or none when paused. An agent
+  not started by kyoten gets its harness's file, so a plain `claude` uses `persona.claude.md`
+  (and dscc without kyoten does too). The `AGENTS.local.md` core block always
   shows the default persona. `pnpm memory` lists the agent personas. The hook reads the file at
   each session start, so a hand edit applies to the next session without `pnpm memory init`
   (unlike `memory/persona.md`). A file the checks refuse (over the limit, or text that looks like
@@ -452,38 +529,61 @@ undo` restores it). kyoten sets `KYOTEN_AGENT=<claude|codex|dsh|dscc|agy>` in th
   Antigravity (`.agents/hooks.json`; core block, prompt recall on turn 0, failure recall on
   `PostInvocation`). It fails open and stays silent for the reviewer and verifier roles where the
   harness reports `agent_type`.
+  Use repeatable `--cue` flags on a note for short prompt phrases that should get priority.
+  `--trigger-mode block` gives Claude Code and Codex the note as the denial reason on the first
+  matching command per session; a reason shows at most 4 notes, so with more matching notes the
+  retry is denied again until each has been shown, then it proceeds. Other harnesses retain their
+  recall behavior. A blocking trigger needs a run of at least 4 characters besides spaces between
+  `*`s. Older notes with shorter blocking patterns stay available in recall and backups. The
+  command hook ignores those patterns. Use `pnpm memory edit <id>` to change the trigger mode
+  or blocking patterns of an existing note.
 - **Extraction (B)** (Claude Code, Codex, and Antigravity; DSH has no SessionEnd or transcript):
   SessionEnd (or `SessionStart` idle catch-up in Antigravity, using `condenseAgy`) queues the
   session; a detached worker reads what the transcript gained, condenses it (prompts, final
   replies, failed commands; secrets left out), and makes one read-only call without tools, on the
   session's own agent CLI (claude, codex, dsh, or agy; `pnpm memory set --extract-agent <agent>`
-  overrides, `default` restores), for ADD/UPDATE/DELETE ops on the related notes. `--extract-model`
+  overrides, `default` restores), for ADD/UPDATE/DELETE ops on the related notes. If a proposed
+  addition resembles a note outside the prompt, a follow-up call checks for a duplicate.
+  `--extract-model`
   pairs with the configured agent (claude by default; cleared when switching `--extract-agent`
-  alone, and not accepted for DSH, which chooses its model in its profile); otherwise the session's
-  own model is used.
-  Consolidation runs on the current session's CLI (claude, codex, dsh, or agy), or on the agent
-  `--extract-agent` assigns; it never inherits the last run's agent, so one session never calls
-  another CLI by accident. Persona compaction and audit accept an explicit
-  `--agent` and otherwise follow the memory configuration and session. Codex needs zero configured
-  MCP servers. A missing CLI or failed check prints commands for switching agents. The next session
-  announces saved notes and shows when instruction-like changes are waiting in `memory/inbox.jsonl`.
-  Secrets are refused.
+  alone). Claude and dscc use Haiku by default. Codex and Antigravity may reuse their session model.
+  DSH chooses its model in its profile. `--extract-agent dscc` opts into DeepSeek through the
+  configured dscc profile.
+  Consolidation runs on the current session's CLI (claude, codex, dsh, or agy), on the agent
+  `--extract-agent` assigns, or on an explicit manual `--agent <claude|codex|dsh|agy|dscc>` (foreign
+  agent harnesses are refused `--agent agy` under the Antigravity ToS). A manual run with
+  conflicting session markers and no known caller or configured agent requires `--agent`.
+  Consolidation never inherits the last run's agent. Persona compaction and audit
+  accept an explicit `--agent` and otherwise follow the memory configuration and session. Codex
+  needs zero configured MCP servers. A missing CLI or failed check prints commands for switching
+  agents. The next session announces saved notes, consolidation failures, and waiting
+  `memory/inbox.jsonl` items, and warns when consolidation is due but turned off or ToS-blocked for
+  the current session. Secrets are refused.
   Every run records its provider side: `dscc` (Claude Code on DeepSeek), `agy` (Google), or
   `normal` (anything else); journal lines from before sides were recorded read as `unknown`.
   The `claude` CLI sends a transcript to the provider its environment names. When extraction uses
-  the Claude CLI, dscc sessions are extracted by dscc workers and other sessions by workers outside
+  the default Claude CLI, dscc sessions are extracted by dscc workers and other sessions by workers outside
   dscc. A mismatching entry stays queued for a matching worker without recording an attempt.
-  Consolidation on a dscc or agy worker sends only notes whose applied extraction runs are all from
-  that same side; a foreign or `unknown` side defers (naming the sides and the flag as the Fix), and
-  `pnpm memory consolidate --allow-cross-side` sends them to this session's provider for that run,
-  with a warning (the consent is per-run because notes from those sides remain in the store). A
-  normal claude worker still consolidates every side; dsh and codex name their own providers, so
-  they sit outside the dscc/agy side guard (consolidating without `--allow-cross-side`, and dsh
-  sessions record `normal`). Consolidation is paused while saving is off
-  everywhere (`pnpm memory off`; it stays due and runs once saving is back on); a manual
-  `pnpm memory consolidate` then refuses with a Fix line unless `--force` (a `--dry-run` is always
-  allowed). Consolidation reuses the last run's model only when that run used the same agent and
-  side as the worker. `pnpm memory status` names the sides that need `--allow-cross-side`.
+  `pnpm memory set --auto-extract <agent>=on|off|default` controls background extraction.
+  Antigravity defaults off and its transcripts stay queued until the user opts in or chooses
+  another extraction agent. `pnpm memory extract [<session>] --force` overrides the extraction
+  policy once. Saving pauses and provider restrictions still apply.
+  `pnpm memory set --auto-consolidate <agent>=on|off|default` controls automatic consolidation.
+  Claude, Codex, and DSH default on. Antigravity and dscc default off. A bare `default` resets
+  all settings for the selected policy.
+  When auto-consolidation is off for the resolved agent, background and default manual runs defer
+  with a Fix line (reporting any foreign or unknown note sides from the selected notes' history);
+  `pnpm memory set --auto-consolidate <agent>=on` opts in, or
+  `pnpm memory consolidate --allow-cross-side` (or `--force`) runs once. Consolidation is paused
+  while saving is off everywhere (`pnpm memory off`; it stays due and runs once saving is back on);
+  a manual `pnpm memory consolidate` then refuses with a Fix line unless `--force` (a `--dry-run`
+  is always allowed and never calls a model). Codex and Antigravity reuse the last run's model
+  only for the same agent and provider side. `pnpm memory status` shows both per-agent policies, any sides that need `--allow-cross-side` while an agent is off, and
+  whether consolidation is off or ToS-blocked for the current session.
+  Consolidation rotates batches of similar notes and can archive old task digests and stale,
+  unused facts after taking a snapshot. Use `pnpm memory recall <query> --archived` to search
+  those notes and `pnpm memory restore <id>` to return one to active recall. Export and import
+  preserve the archive tier. Suggested scope changes are listed in `pnpm memory inbox` for review.
   Memory jobs build their isolation arguments without a double quote, so they start through
   Windows `.cmd` shims (which refuse `"`): Codex gets bare or single-quoted TOML values, and Claude
   and Antigravity each get a relative path to their settings file in the job's temporary folder.
@@ -556,20 +656,32 @@ plan ─▶ build test-first ─▶ e2e (if required) ─▶ review round N ─�
 | medium   | A real but local problem                                                     | no     |
 | low      | Cleanup, naming, style                                                       | no     |
 
-**Who drives it:**
+**Run a round.** `pnpm task review run` opens or resumes a round, runs a clean-context
+review, triages any findings in a separate fresh session, and records the result. The default
+`oneshot` mode uses a self-contained pack with zero tools. The pack prioritizes production
+changes and uses the incremental patch on round 2 when available. The triage pack includes
+relevant hunks and bounded source windows. `PACK_<task>-rN.md` and `RUN_<task>-rN.md` contain the
+redacted reviewer input and execution telemetry. Antigravity telemetry includes tool calls and
+cache hit rate based on cached plus uncached prompt tokens.
 
-- **Claude Code, interactive.** After verify passes, the Stop hook works out the next action:
-  finish the open round, fix the confirmed findings, or run `pnpm task review`. It blocks the stop
-  once with that instruction, and each reminder fires only once per situation. Claude runs the
-  reviewer as a `reviewer` subagent and the triage as a `verifier` subagent, each given only the
-  brief path. When everything is done it writes a NOTES entry listing the recorded medium/low items.
-- **Any harness, unattended.** `pnpm loop <task> --agent <a> --review [--reviewer <b>]` runs the
-  build loop to green, then each round. The reviewer and triage run as read-only agents that print
-  their rows between `BEGIN FINDINGS` / `END FINDINGS`. The loop validates the rows and writes them
-  into the findings file, so a reviewer never edits anything. Then the fixer `<a>` runs until verify
-  is green and every `fix:` step is marked done.
-- **Manual / other harnesses.** The same commands by hand, with
-  `pnpm agent ask --agent <other> "…"` as the clean-context reviewer.
+- The caller's provider is used by default. Choose another with `--reviewer` or
+  `KYOTEN_REVIEWER`. Triage defaults to the reviewer provider and can be set with `--triage`
+  or `KYOTEN_TRIAGE`. Each call starts a fresh session. Antigravity can only be invoked from
+  Antigravity or a plain terminal. Claude defaults to Sonnet for review and Haiku for triage.
+  The reviewer and triage flags and their `KYOTEN_*` equivalents can select a model or effort.
+  The task command has a two-minute total budget by default, adjustable with `--timeout-min`.
+- Zero findings skips triage. `--triage none` leaves a round with findings open for manual
+  triage. `--no-record` leaves recording to the caller. `--mode read` allows the agents to load
+  the brief and its evidence on demand. For native reviews, use `pnpm task review` and give
+  only the brief path to the reviewer and triage subagents, then run `pnpm task review record`.
+- Codex `oneshot` review checks configuration layers for active MCP servers before sending the
+  pack. It skips the user layer, like `codex exec --ignore-user-config`, and checks managed
+  requirements for Apps and Plugins. Project MCP settings and user overrides of cloud
+  authentication or routing prevent this check from verifying the review's configuration.
+- `pnpm loop <task> --agent <a> --review` uses the same review and triage prompts after verify
+  passes and fixes confirmed must-fix/high findings. Select `--reviewer dscc` to opt into DeepSeek
+  through Claude Code, or use `--no-oneshot-review` to allow read-only inspection. The loop logs
+  the same usage telemetry.
 
 **The `done` gate.** `pnpm task done` refuses any task with a step not done (drop out-of-scope
 steps with `pnpm task step <id> done -m "dropped: …"`), and a code task until:
@@ -673,9 +785,9 @@ commands, the last verify to have passed.
   a `.git` or secrets.
 - **Tasks in another repository** (`--repo`) work interactively; `pnpm loop` and `pnpm swarm`
   refuse them, because their worktrees are of this workspace.
-- **Memory recall is by words, not meaning.** A note without the words a later prompt uses is
-  not recalled; specific tags (with synonyms and other languages) are the fix. In a small store, one
-  generic tag word can recall a note; that fades as the store grows.
+- **Memory recall is lexical.** Specific tags with synonyms and other languages increase matches.
+  For notes that must surface on a common phrase, add a cue. Once a store reaches the reference
+  size, the evidence normalization stops growing with the collection.
 - **Hooks differ per harness.** See the matrix in "Four harnesses". Where a harness lacks a hook
   event, it gets the same state through `pnpm task status`, and the same enforcement through git
   hooks and the `done` gate. Codex needs a one-time trust (`/hooks`); Antigravity needs the

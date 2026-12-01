@@ -35,6 +35,7 @@ describe('task_loop processHookInput', () => {
       deps: expect.objectContaining({ rootDir: root }),
       session: null,
       pendingAgents: [],
+      harness: 'claude',
     });
   });
 
@@ -172,7 +173,11 @@ describe('task_loop processHookInput', () => {
       )
     ).toEqual({ decision: 'continue', reason: 'tests failed' });
     expect(blockRun).toHaveBeenCalledWith(
-      expect.objectContaining({ session: 'agy-1', pendingAgents: [] })
+      expect.objectContaining({
+        session: 'agy-1',
+        pendingAgents: [],
+        harness: 'agy',
+      })
     );
 
     const idleRun = vi.fn(() => ({ action: /** @type {const} */ ('skip') }));

@@ -5,11 +5,13 @@ import { vi } from 'vitest';
 import { appendSeparator } from '../markdown.js';
 import { createState, makeSteps } from '../state.js';
 import {
+  PRIVATE_SUBDIRS,
   TASK_SUBDIRS,
   TEMPLATES_DIR,
   appendNotes,
   clearSession,
   currentTask,
+  ensurePrivateDir,
   listTaskNames,
   loadTask,
   pruneSessions,
@@ -497,6 +499,23 @@ describe('session bindings', () => {
     expect(fs.existsSync(path.join(dir, 'notes.txt'))).toBe(true);
   });
 
+  test('should prune stale context state without removing a recent binding or context state', () => {
+    writeSession(root, 'work.context', { task: 'a-task', engaged: true });
+    const dir = path.join(tasksRoot(root), '.sessions', '.context');
+    fs.mkdirSync(dir);
+    const stale = path.join(dir, 'work.json');
+    const recent = path.join(dir, 'active.json');
+    fs.writeFileSync(stale, '{"lastTier":"warn"}');
+    fs.writeFileSync(recent, '{"lastTier":"note"}');
+    const old = new Date(Date.now() - 20 * 24 * 60 * 60 * 1000);
+    fs.utimesSync(stale, old, old);
+
+    expect(pruneSessions(root)).toBe(1);
+    expect(fs.existsSync(stale)).toBe(false);
+    expect(fs.existsSync(recent)).toBe(true);
+    expect(readSession(root, 'work.context')).toMatchObject({ task: 'a-task' });
+  });
+
   test('should refresh the time of an existing binding only', () => {
     writeSession(root, 'live', { task: 'a-task', engaged: true });
     const file = path.join(tasksRoot(root), '.sessions', 'live.json');
@@ -686,6 +705,23 @@ describe('scaffoldTask', () => {
     expect(plan).toContain('- [ ] s1. A');
     expect(plan).not.toContain('{{');
     expect(TEMPLATES_DIR).toMatch(/templates[\\/]task$/);
+    if (process.platform !== 'win32') {
+      for (const sub of PRIVATE_SUBDIRS) {
+        expect(fs.statSync(path.join(dir, sub)).mode & 0o777).toBe(0o700);
+      }
+    }
+  });
+
+  test('should make a private directory 0700 whatever the umask', () => {
+    const dir = path.join(root, 'private');
+
+    expect(ensurePrivateDir(dir)).toBe(dir);
+    expect(fs.statSync(dir).isDirectory()).toBe(true);
+    if (process.platform !== 'win32') {
+      expect(fs.statSync(dir).mode & 0o777).toBe(0o700);
+    }
+    expect(() => ensurePrivateDir(dir)).not.toThrow();
+    expect(() => ensurePrivateDir(dir, 'linux')).not.toThrow();
   });
 
   test('should refuse to overwrite an existing task', () => {

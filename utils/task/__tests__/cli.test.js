@@ -1,3 +1,4 @@
+import { spawnSync } from 'child_process';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -22,7 +23,7 @@ import {
   updateState,
   writeSession,
 } from '../store.js';
-import { FOLDER_BASE } from '../review.js';
+import { FOLDER_BASE, defaultRunGit, defaultRunGitStatus } from '../review.js';
 import { DEFAULT_CONFIG, writeConfig } from '../../memory/config.js';
 import { loadNotes, memoryDir } from '../../memory/store.js';
 
@@ -1107,6 +1108,548 @@ describe('check', () => {
 });
 
 describe('review', () => {
+  test('should require provider selection when Antigravity and Codex markers conflict', () => {
+    newTask(['--verify', 'pnpm test']);
+    const runAgent = vi.fn();
+    expect(() =>
+      run(['review', 'run', '--force'], {
+        env: {
+          CODEX_THREAD_ID: 'fixture',
+          ANTIGRAVITY_CONVERSATION_ID: 'fixture',
+        },
+        runAgent,
+      })
+    ).toThrow(/select a provider explicitly/);
+    expect(runAgent).not.toHaveBeenCalled();
+  });
+  test('should run a private folder review from a self-contained pack and skip triage on zero findings', () => {
+    newTask(['--verify', 'pnpm test']);
+    const dir = path.join(tasksRoot(root), NAME);
+    fs.writeFileSync(
+      path.join(dir, 'scripts', 'source.js'),
+      'export const evidence = 42;\n'
+    );
+    const runAgent = vi.fn(
+      (
+        /** @type {Parameters<typeof import('../../loop/adapters.js').runAgent>[0]} */ opts
+      ) => {
+        expect(opts.prompt).toContain('export const evidence = 42;');
+        expect(opts.command.args).toContain('--tools');
+        expect(opts.cwd).not.toBe(root);
+        return {
+          code: 0,
+          signal: null,
+          durationMs: 5,
+          stdout: 'BEGIN FINDINGS\nEND FINDINGS',
+          output: '',
+        };
+      }
+    );
+
+    const result = run(['review', 'run', '--folder', '--force', '--json'], {
+      runAgent,
+    });
+
+    expect(result.code).toBe(0);
+    expect(runAgent).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(result.out)).toMatchObject({
+      findings: 0,
+      recorded: true,
+    });
+    expect(read('reviews/PACK_demo-261117-r1.md')).toContain(
+      'export const evidence = 42;'
+    );
+    expect(read('reviews/RUN_demo-261117-r1.md')).toContain('claude');
+  });
+
+  test.each([true, false])(
+    'should dispatch Codex oneshot evidence only when the effective MCP check passes (%s)',
+    (empty) => {
+      newTask(['--verify', 'pnpm test']);
+      fs.writeFileSync(
+        path.join(tasksRoot(root), NAME, 'scripts', 'source.js'),
+        'export const evidence = 42;\n'
+      );
+      const reply = { code: 0, signal: null, durationMs: 5, output: '' };
+      const runAgent = vi.fn(
+        /** @type {typeof import('../../loop/adapters.js').runAgent} */ (
+          () => ({
+            ...reply,
+            stdout: 'BEGIN FINDINGS\nEND FINDINGS',
+          })
+        )
+      );
+      runAgent.mockReturnValueOnce({
+        ...reply,
+        code: empty ? 0 : 1,
+        stdout: empty
+          ? 'No active MCP servers outside user configuration.'
+          : '',
+      });
+
+      const result = run(
+        [
+          'review',
+          'run',
+          '--folder',
+          '--force',
+          '--reviewer',
+          'codex',
+          '--json',
+        ],
+        { runAgent }
+      );
+
+      const probe = runAgent.mock.calls[0][0].command;
+      expect(probe.bin).toBe(process.execPath);
+      expect(path.basename(probe.args[0])).toBe('codex-mcp-check.js');
+      expect(probe.args).toContain('app-server');
+      expect(runAgent.mock.calls[0][0].prompt).toBe('');
+      expect(runAgent).toHaveBeenCalledTimes(empty ? 2 : 1);
+      expect(result.code).toBe(empty ? 0 : 1);
+      if (empty) {
+        expect(runAgent.mock.calls[1][0].command.args).toContain(
+          '--ignore-user-config'
+        );
+        expect(runAgent.mock.calls[1][0].prompt).toContain(
+          'export const evidence = 42;'
+        );
+      } else {
+        expect(JSON.parse(result.out)).toMatchObject({
+          recorded: false,
+          failure: { stage: 'reviewer' },
+        });
+      }
+    }
+  );
+
+  test('should prefer round two changes since the prior snapshot', () => {
+    newTask(['--verify', 'pnpm test']);
+    const dir = path.join(tasksRoot(root), NAME, 'scripts');
+    fs.writeFileSync(path.join(dir, 'update.js'), 'export const update = 1;\n');
+    fs.writeFileSync(
+      path.join(dir, 'other.js'),
+      'export const firstRoundOnly = 5;\n'
+    );
+    const runAgent = vi.fn(() => ({
+      code: 0,
+      signal: null,
+      durationMs: 5,
+      stdout: 'BEGIN FINDINGS\nEND FINDINGS',
+      output: '',
+    }));
+    run(['review', 'run', '--folder', '--force'], { runAgent });
+    fs.writeFileSync(path.join(dir, 'update.js'), 'export const update = 2;\n');
+
+    const result = run(['review', 'run', '--force', '--json'], { runAgent });
+
+    expect(JSON.parse(result.out)).toMatchObject({ round: 2, recorded: true });
+    const pack = read('reviews/PACK_demo-261117-r2.md');
+    expect(pack).toContain('Incremental diff since the previous round');
+    expect(pack).toContain('+export const update = 2;');
+    expect(pack).not.toContain('firstRoundOnly');
+  });
+
+  test('should inline round two folder evidence when the incremental patch fails', () => {
+    newTask(['--verify', 'pnpm test']);
+    const file = path.join(tasksRoot(root), NAME, 'scripts', 'source.js');
+    fs.writeFileSync(file, 'export const before = 1;\n');
+    const runAgent = vi.fn(() => ({
+      code: 0,
+      signal: null,
+      durationMs: 5,
+      stdout: 'BEGIN FINDINGS\nEND FINDINGS',
+      output: '',
+    }));
+    run(['review', 'run', '--folder', '--force'], { runAgent });
+    fs.writeFileSync(file, 'export const after = 2;\n');
+
+    run(['review', 'run', '--force'], {
+      runAgent,
+      runGitStatus: () => ({ status: null, stdout: '' }),
+    });
+
+    const pack = read('reviews/PACK_demo-261117-r2.md');
+    expect(pack).toContain('## Task files');
+    expect(pack).toContain('export const after = 2;');
+  });
+
+  test.each([1, 2])(
+    'should deliver multibyte git evidence in review round %d',
+    (round) => {
+      expect(spawnSync('git', ['init', '-q', root]).status).toBe(0);
+      expect(
+        spawnSync('git', [
+          '-C',
+          root,
+          '-c',
+          'user.name=Test',
+          '-c',
+          'user.email=test@example.invalid',
+          '-c',
+          'commit.gpgSign=false',
+          'commit',
+          '--allow-empty',
+          '-qm',
+          'base',
+        ]).status
+      ).toBe(0);
+      newTask(['--verify', 'pnpm test']);
+      const files = Array.from({ length: 6 }, (_, i) =>
+        path.join(root, `sample-${i}.js`)
+      );
+      const runAgent = vi.fn(
+        /** @type {typeof import('../../loop/adapters.js').runAgent} */ (
+          () => ({
+            code: 0,
+            signal: null,
+            durationMs: 5,
+            output: '',
+            stdout: 'BEGIN FINDINGS\nEND FINDINGS',
+          })
+        )
+      );
+      const review = () =>
+        run(['review', 'run', '--base', 'HEAD', '--force', '--json'], {
+          runAgent,
+        });
+      if (round === 2) {
+        for (const file of files) fs.writeFileSync(file, '// before\n');
+        review();
+      }
+      for (const file of files) {
+        fs.writeFileSync(
+          file,
+          `// Review evidence\n${`// ${'界'.repeat(1000)}\n`.repeat(16)}`
+        );
+      }
+
+      const result = review();
+
+      expect(JSON.parse(result.out)).toMatchObject({ round, recorded: true });
+      expect(runAgent.mock.lastCall?.[0].prompt).toContain(
+        '+// Review evidence'
+      );
+      expect(runAgent.mock.lastCall?.[0].prompt).toContain('界'.repeat(1000));
+    }
+  );
+
+  test('should retry a malformed response once and leave findings open with no triage', () => {
+    newTask(['--verify', 'pnpm test']);
+    fs.writeFileSync(
+      path.join(tasksRoot(root), NAME, 'scripts', 'source.js'),
+      'export {};\n'
+    );
+    const reply = { code: 0, signal: null, durationMs: 5, output: '' };
+    const runAgent = vi
+      .fn()
+      .mockReturnValueOnce({
+        ...reply,
+        stdout: 'BEGIN FINDINGS\nIndeterminate output\nEND FINDINGS',
+      })
+      .mockReturnValueOnce({
+        ...reply,
+        stdout:
+          'BEGIN FINDINGS\n| | source.js:1 | low | Claim | Scenario | | |\nEND FINDINGS',
+      });
+    const result = run(
+      ['review', 'run', '--folder', '--force', '--triage', 'none', '--json'],
+      { runAgent }
+    );
+    expect(runAgent).toHaveBeenCalledTimes(2);
+    expect(runAgent.mock.calls[1][0].prompt).toContain('## Retry note');
+    expect(runAgent.mock.calls[1][0].prompt).toContain(
+      'printed no BEGIN FINDINGS … END FINDINGS block'
+    );
+    expect(JSON.parse(result.out)).toMatchObject({
+      findings: 1,
+      recorded: false,
+    });
+    expect(state().quality?.phase).toBe('review');
+    expect(read('reviews/REVIEW_demo-261117-r1.md')).toContain(
+      '| low | Claim | Scenario | | |'
+    );
+  });
+
+  test.each([
+    ['oneshot', '| |'],
+    ['read', '| -- |'],
+    ['oneshot', '| | source.js:0 | low | Claim | Scenario | | |'],
+    ['oneshot', '| | `` | low | Claim | Scenario | | |'],
+  ])(
+    'should retry %s review after a malformed table body: %s',
+    (mode, malformed) => {
+      newTask(['--verify', 'pnpm test']);
+      fs.writeFileSync(
+        path.join(tasksRoot(root), NAME, 'scripts', 'source.js'),
+        'export {};\n'
+      );
+      const reply = { code: 0, signal: null, durationMs: 5, output: '' };
+      const runAgent = vi
+        .fn()
+        .mockReturnValueOnce({
+          ...reply,
+          stdout: `BEGIN FINDINGS\n${malformed}\nEND FINDINGS`,
+        })
+        .mockReturnValueOnce({
+          ...reply,
+          stdout:
+            'BEGIN FINDINGS\n| | source.js:1 | low | Claim | Scenario | | |\nEND FINDINGS',
+        })
+        .mockReturnValueOnce({
+          ...reply,
+          stdout:
+            'BEGIN FINDINGS\n| | source.js:1 | low | Claim | Scenario | CONFIRMED | Checked it |\nEND FINDINGS',
+        });
+
+      const result = run(
+        ['review', 'run', '--folder', '--force', '--mode', mode, '--json'],
+        { runAgent }
+      );
+
+      expect(runAgent).toHaveBeenCalledTimes(3);
+      expect(JSON.parse(result.out)).toMatchObject({
+        findings: 1,
+        recorded: true,
+      });
+      expect(state().quality?.findings).toMatchObject([
+        { file: 'source.js', line: 1 },
+      ]);
+    }
+  );
+
+  test('should report confirmed/refuted counts, fix steps, medium/low IDs, and log path from review run', () => {
+    newTask(['--verify', 'pnpm test']);
+    fs.writeFileSync(
+      path.join(tasksRoot(root), NAME, 'scripts', 'source.js'),
+      'export {};\n'
+    );
+    const reply = { code: 0, signal: null, durationMs: 5, output: '' };
+    const runAgent = vi
+      .fn()
+      .mockReturnValueOnce({
+        ...reply,
+        stdout: [
+          'BEGIN FINDINGS',
+          '| | source.js:1 | high | Race condition | Concurrent writes collide | | |',
+          '| | source.js | low | Naming | Nitpick | | |',
+          '| | source.js:2 | medium | Dead branch | Never hits | | |',
+          'END FINDINGS',
+        ].join('\n'),
+      })
+      .mockReturnValueOnce({
+        ...reply,
+        stdout: [
+          'BEGIN FINDINGS',
+          '| | source.js:1 | high | Race condition | Concurrent writes collide | CONFIRMED | Verified race |',
+          '| | source.js | low | Naming | Nitpick | CONFIRMED | Confirmed nit |',
+          '| | source.js:2 | medium | Dead branch | Never hits | REFUTED | Branch is reachable |',
+          'END FINDINGS',
+        ].join('\n'),
+      });
+
+    const textResult = run(['review', 'run', '--folder', '--force'], {
+      runAgent,
+    });
+    expect(textResult.code).toBe(0);
+    expect(textResult.out).toContain(
+      `Recorded: 2 confirmed, 1 refuted; 1 fix step(s); telemetry: tasks/${NAME}/reviews/RUN_${NAME}-r1.md.`
+    );
+    expect(textResult.out).toContain(
+      '  s3. fix: Race condition (source.js:1; r1-1)'
+    );
+    expect(textResult.out).toContain('Recorded (medium/low): r1-2.');
+
+    run(['step', 's1', 'done']);
+    run(['step', 's2', 'done']);
+    run(['step', 's3', 'done']);
+    run(['verify']);
+    fs.writeFileSync(
+      path.join(tasksRoot(root), NAME, 'scripts', 'source.js'),
+      'export const v = 2;\n'
+    );
+    const jsonAgent = vi.fn().mockReturnValueOnce({
+      ...reply,
+      stdout: 'BEGIN FINDINGS\nEND FINDINGS',
+    });
+    const jsonResult = run(['review', 'run', '--json'], {
+      runAgent: jsonAgent,
+    });
+    expect(JSON.parse(jsonResult.out)).toMatchObject({
+      ok: true,
+      round: 2,
+      findings: 0,
+      recorded: true,
+      confirmed: 0,
+      refuted: 0,
+      fixSteps: [],
+      mediumLow: [],
+      log: `tasks/${NAME}/reviews/RUN_${NAME}-r2.md`,
+    });
+  });
+
+  test('should run an opt-in dscc review and redact its credential from artifacts', () => {
+    const credential = 'fixture-only-profile-value';
+    newTask(['--verify', 'pnpm test', '--goal', 'Inspect ' + credential]);
+    const dir = path.join(tasksRoot(root), NAME);
+    const profile = path.join(root, 'fixture-review-profile');
+    fs.writeFileSync(
+      profile,
+      'ANTHROPIC_BASE_URL=https://api.deepseek.com/anthropic\nANTHROPIC_AUTH_TOKEN=' +
+        credential +
+        '\n'
+    );
+    fs.writeFileSync(
+      path.join(dir, 'scripts', 'source.js'),
+      'export const fixture = "' + credential + '";\n'
+    );
+    const runAgent = vi.fn(
+      (
+        /** @type {Parameters<typeof import('../../loop/adapters.js').runAgent>[0]} */ opts
+      ) => {
+        expect(opts.env.KYOTEN_AGENT).toBe('dscc');
+        expect(opts.command.agent).toBe('claude');
+        expect(opts.prompt).not.toContain(credential);
+        return {
+          code: 0,
+          signal: null,
+          durationMs: 5,
+          stdout: 'BEGIN FINDINGS\nEND FINDINGS',
+          output: credential,
+        };
+      }
+    );
+    const { code } = run(
+      [
+        'review',
+        'run',
+        '--folder',
+        '--force',
+        '--reviewer',
+        'dscc',
+        '--no-record',
+      ],
+      {
+        runAgent,
+        env: { DSCC_PROFILE: profile, ANTIGRAVITY_CONVERSATION_ID: 'fixture' },
+      }
+    );
+
+    expect(code).toBe(0);
+    expect(runAgent).toHaveBeenCalledTimes(1);
+    expect(state().quality?.phase).toBe('review');
+    const log = read('reviews/RUN_demo-261117-r1.md');
+    expect(log).toContain('dscc');
+    expect(log).not.toContain(credential);
+    expect(read('reviews/PACK_demo-261117-r1.md')).not.toContain(credential);
+    expect(read('reviews/BRIEF_demo-261117-r1.md')).not.toContain(credential);
+    const snapshot = JSON.parse(read('reviews/.snapshot-r1/manifest.json'));
+    expect(snapshot.skipped).toContain(`tasks/${NAME}/scripts/source.js`);
+  });
+
+  test('should retry an oversized oneshot reply before dispatching triage', () => {
+    newTask(['--verify', 'pnpm test']);
+    fs.writeFileSync(
+      path.join(tasksRoot(root), NAME, 'scripts', 'source.js'),
+      'export {};\n'
+    );
+    const reply = { code: 0, signal: null, durationMs: 5, output: '' };
+    const manyRows = Array.from(
+      { length: 80 },
+      (_, i) =>
+        `| | source.js:${i + 1} | low | ${'x'.repeat(650)} | Scenario | | |`
+    );
+    const runAgent = vi.fn(
+      /** @type {typeof import('../../loop/adapters.js').runAgent} */ (
+        () => replyWith('')
+      )
+    );
+    const replyWith = (/** @type {string} */ body) => ({
+      ...reply,
+      stdout: `BEGIN FINDINGS\n${body}\nEND FINDINGS`,
+    });
+    runAgent
+      .mockReturnValueOnce(replyWith(manyRows.join('\n')))
+      .mockReturnValueOnce(
+        replyWith('| | source.js:1 | low | Claim | Scenario | | |')
+      )
+      .mockReturnValueOnce(
+        replyWith(
+          '| | source.js:1 | low | Claim | Scenario | CONFIRMED | Checked it |'
+        )
+      );
+
+    const result = run(['review', 'run', '--folder', '--force', '--json'], {
+      runAgent,
+    });
+
+    expect(runAgent).toHaveBeenCalledTimes(3);
+    expect(runAgent.mock.lastCall?.[0].prompt).toContain(
+      '| low | Claim | Scenario |'
+    );
+    expect(runAgent.mock.lastCall?.[0].prompt).not.toContain('x'.repeat(650));
+    expect(JSON.parse(result.out)).toMatchObject({
+      findings: 1,
+      recorded: true,
+    });
+  });
+
+  test.each([
+    ['single-line', 'fixture-only-provider-value'],
+    ['multiline', 'fixture-only-first-line\nfixture-only-second-line'],
+  ])(
+    'should redact a known %s credential before writing a git review patch',
+    (_kind, credential) => {
+      expect(spawnSync('git', ['init', '-q', root]).status).toBe(0);
+      expect(
+        spawnSync('git', [
+          '-C',
+          root,
+          '-c',
+          'user.name=Test',
+          '-c',
+          'user.email=test@example.invalid',
+          '-c',
+          'commit.gpgSign=false',
+          'commit',
+          '--allow-empty',
+          '-qm',
+          'base',
+        ]).status
+      ).toBe(0);
+      newTask(['--verify', 'pnpm test']);
+      fs.writeFileSync(
+        path.join(root, 'example.js'),
+        'export const fixture = `' + credential + '`;\n'
+      );
+
+      const { code } = run(['review', '--base', 'HEAD', '--force'], {
+        env: { OPENAI_API_KEY: credential },
+      });
+
+      expect(code).toBe(0);
+      const diff = read('reviews/DIFF_demo-261117-r1.patch');
+      expect(diff).toContain('export const fixture = `[REDACTED]');
+      for (const line of credential.split('\n'))
+        expect(diff).not.toContain(line);
+    }
+  );
+
+  test.each(['--reviewer', '--triage'])(
+    'should reject foreign Antigravity dispatch through %s',
+    (flag) => {
+      newTask(['--verify', 'pnpm test']);
+      const runAgent = vi.fn();
+      expect(() =>
+        run(['review', 'run', flag, 'agy', '--force'], {
+          env: { CODEX_THREAD_ID: 'fixture' },
+          runAgent,
+        })
+      ).toThrow(/Antigravity Terms of Service/);
+      expect(runAgent).not.toHaveBeenCalled();
+      expect(state().quality?.reviewRounds).toBe(0);
+    }
+  );
   const finishSteps = () => {
     run(['step', 's1', 'done']);
     run(['step', 's2', 'done']);
@@ -1143,6 +1686,11 @@ describe('review', () => {
     expect(out).toContain(
       'DSH: subagent with prompt "Follow .claude/agents/reviewer.md'
     );
+    expect(out).toContain(
+      'Antigravity CLI: built-in invoke_subagent with TypeName "self"'
+    );
+    expect(out).toContain('.claude/agents/reviewer.md');
+    expect(out).toContain('.claude/agents/verifier.md');
     expect(out).toContain('Then: pnpm task review record');
     expect(state().quality).toMatchObject({
       phase: 'review',
@@ -1177,6 +1725,455 @@ describe('review', () => {
     expect(fs.readFileSync(findingsFile(1), 'utf-8')).toContain('Leaks handle');
     expect(read('NOTES.md')).toBe(notes);
     expect(run(['review']).out).toContain('Review round still open 1/2');
+  });
+
+  test('should rewrite an existing brief privately', () => {
+    greenCodeTask();
+    run(['review']);
+    const brief = path.join(taskDir(), 'reviews', `BRIEF_${NAME}-r1.md`);
+    fs.chmodSync(brief, 0o644);
+    fs.writeFileSync(brief, 'stale\n');
+
+    run(['review']);
+
+    expect(fs.readFileSync(brief, 'utf-8')).toContain('# Review brief');
+    expect(fs.readFileSync(brief, 'utf-8')).not.toBe('stale\n');
+    if (process.platform !== 'win32') {
+      expect(fs.statSync(brief).mode & 0o777).toBe(0o600);
+    }
+  });
+
+  test('should write a pre-computed diff patch and link it in the brief and output', () => {
+    newTask(['--verify', 'pnpm test']);
+    finishSteps();
+    run(['verify']);
+    fs.mkdirSync(path.join(root, 'utils'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'utils', 'x.js'), 'const a = 1;\n');
+    /** @type {import('../review.js').RunGit} */
+    const runGit = vi.fn((args) => {
+      if (args[0] === 'symbolic-ref') return 'origin/main';
+      if (args[0] === 'merge-base') return 'abc123';
+      if (args.includes('--name-status')) return 'M\0utils/x.js\0';
+      if (args.includes('--name-only')) return 'utils/x.js\0';
+      if (args.includes('--numstat')) {
+        return '1\t1\tutils/x.js\0';
+      }
+      if (args.includes('diff')) {
+        return [
+          'diff --git a/utils/x.js b/utils/x.js',
+          '--- a/utils/x.js',
+          '+++ b/utils/x.js',
+          '@@ -1 +1 @@',
+          '-a',
+          '+b',
+        ].join('\n');
+      }
+      return '';
+    });
+
+    const parsed = JSON.parse(run(['review', '--json'], { runGit }).out);
+
+    expect(parsed.diff).toBe(`tasks/${NAME}/reviews/DIFF_${NAME}-r1.patch`);
+    expect(parsed.incrementalDiff).toBeNull();
+    expect(read(`reviews/DIFF_${NAME}-r1.patch`)).toContain(
+      'diff --git a/utils/x.js b/utils/x.js'
+    );
+    const brief = read(`reviews/BRIEF_${NAME}-r1.md`);
+    expect(brief).toContain(
+      `Diff: tasks/${NAME}/reviews/DIFF_${NAME}-r1.patch`
+    );
+    expect(brief).toContain('- utils/x.js (+1/-1)\n');
+    expect(brief).toContain('## Reading budget');
+    const diffFile = path.join(taskDir(), 'reviews', `DIFF_${NAME}-r1.patch`);
+    fs.chmodSync(diffFile, 0o644);
+    const reopened = JSON.parse(run(['review', '--json'], { runGit }).out);
+    expect(reopened).toMatchObject({
+      reopened: true,
+      diff: `tasks/${NAME}/reviews/DIFF_${NAME}-r1.patch`,
+    });
+    expect(fs.readFileSync(diffFile, 'utf-8')).toContain(
+      'diff --git a/utils/x.js b/utils/x.js'
+    );
+    if (process.platform !== 'win32') {
+      expect(fs.statSync(diffFile).mode & 0o777).toBe(0o600);
+    }
+  });
+
+  test('should print the diff paths and the cross-model hint', () => {
+    newTask(['--verify', 'pnpm test']);
+    finishSteps();
+    run(['verify']);
+    fs.mkdirSync(path.join(root, 'utils'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'utils', 'x.js'), 'const a = 1;\n');
+    /** @type {import('../review.js').RunGit} */
+    const runGit = (args) => {
+      if (args[0] === 'symbolic-ref') return 'origin/main';
+      if (args[0] === 'merge-base') return 'abc123';
+      if (args.includes('--name-status')) return 'M\0utils/x.js\0';
+      if (args.includes('--name-only')) return 'utils/x.js\0';
+      if (args.includes('--numstat')) {
+        return '1\t1\tutils/x.js\0';
+      }
+      if (args.includes('diff')) return 'diff --git a/utils/x.js b/utils/x.js';
+      return '';
+    };
+
+    const { out } = run(['review'], { runGit });
+
+    expect(out).toContain(`Diff: tasks/${NAME}/reviews/DIFF_${NAME}-r1.patch`);
+    expect(out).toContain(
+      `Cross-model (saves primary quota, read-only — paste its rows into tasks/${NAME}/reviews/REVIEW_${NAME}-r1.md): pnpm agent ask --agent dscc - < tasks/${NAME}/reviews/BRIEF_${NAME}-r1.md`
+    );
+  });
+
+  test('should not write a diff patch for a task-folder scope', () => {
+    greenCodeTask();
+
+    const parsed = JSON.parse(run(['review', '--json']).out);
+
+    expect(parsed.diff).toBeNull();
+    expect(
+      fs.existsSync(path.join(taskDir(), 'reviews', `DIFF_${NAME}-r1.patch`))
+    ).toBe(false);
+    expect(read(`reviews/BRIEF_${NAME}-r1.md`)).not.toContain('Diff:');
+  });
+
+  test('should write a round-2 incremental diff from the round-1 snapshot', () => {
+    newTask(['--verify', 'pnpm test']);
+    finishSteps();
+    run(['verify']);
+    const file = path.join(root, 'utils', 'x.js');
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, 'a\n');
+    /** @param {string} patch */
+    const gitFor = (patch) =>
+      /** @type {import('../review.js').RunGit} */ (
+        vi.fn((args) => {
+          if (args[0] === 'symbolic-ref') return 'origin/main';
+          if (args[0] === 'merge-base') return 'abc123';
+          if (args.includes('--name-status')) return 'M\0utils/x.js\0';
+          if (args.includes('--name-only')) return 'utils/x.js\0';
+          if (args.includes('--numstat')) {
+            return '1\t0\tutils/x.js\0';
+          }
+          if (args.includes('diff')) return patch;
+          return '';
+        })
+      );
+    const round1 = gitFor(
+      'diff --git a/utils/x.js b/utils/x.js\n@@ -1 +1 @@\n-a\n+b'
+    );
+    run(['review'], { runGit: round1 });
+    addRows(1, [
+      '| | utils/x.js | low | Style | reading it | CONFIRMED | agreed |',
+    ]);
+    run(['review', 'record']);
+    fs.writeFileSync(file, 'b\n');
+    /** @type {(args: string[], cwd: string) => { status: number | null, stdout: string }} */
+    const runGitStatus = vi.fn(() => ({
+      status: 1,
+      stdout: [
+        `diff --git a/${path.join(root, 'x')} b/${path.join(root, 'y')}`,
+        `--- a/${path.join(root, 'x')}`,
+        `+++ b/${path.join(root, 'y')}`,
+        '@@ -1 +1 @@',
+        '-a',
+        '+b',
+        '',
+      ].join('\n'),
+    }));
+
+    const parsed = JSON.parse(
+      run(['review', '--json'], { runGit: round1, runGitStatus }).out
+    );
+
+    expect(parsed.round).toBe(2);
+    expect(parsed.incrementalDiff).toBe(
+      `tasks/${NAME}/reviews/DIFF_${NAME}-r1-to-r2.patch`
+    );
+    const incremental = read(`reviews/DIFF_${NAME}-r1-to-r2.patch`);
+    expect(incremental).toContain('diff --git a/utils/x.js b/utils/x.js');
+    expect(incremental).toContain('--- a/utils/x.js');
+    expect(incremental).toContain('+b');
+  });
+
+  test('should not close a task when a review round opens before done takes the lock', () => {
+    newTask(['--verify', 'pnpm test']);
+    finishSteps();
+    run(['verify']);
+    const file = path.join(root, 'utils', 'x.js');
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, 'a\n');
+    /** @type {import('../review.js').RunGit} */
+    const runGit = (args) => {
+      if (args[0] === 'symbolic-ref') return 'origin/main';
+      if (args[0] === 'merge-base') return 'abc123';
+      if (args.includes('--name-status')) return 'M\0utils/x.js\0';
+      if (args.includes('--name-only')) return 'utils/x.js\0';
+      if (args.includes('--numstat')) return '1\t0\tutils/x.js\0';
+      if (args.includes('diff')) return 'diff --git a/utils/x.js b/utils/x.js';
+      return '';
+    };
+    run(['review'], { runGit });
+    addRows(1, [
+      '| | utils/x.js | low | Style | reading it | CONFIRMED | agreed |',
+    ]);
+    run(['review', 'record']);
+    fs.writeFileSync(file, 'b\n');
+
+    expect(() =>
+      run(['done'], {
+        now: () => {
+          run(['review'], { runGit });
+          return NOW;
+        },
+      })
+    ).toThrow(/round 2.*open/i);
+    expect(state().status).toBe('active');
+  });
+
+  test.each([
+    {
+      label: 'has no manifest',
+      target: path.join('.snapshot-r1', 'manifest.json'),
+    },
+    { label: 'is gone', target: '.snapshot-r1' },
+  ])(
+    'should open round 2 with a note when the round-1 snapshot $label',
+    ({ target }) => {
+      newTask(['--verify', 'pnpm test']);
+      finishSteps();
+      run(['verify']);
+      const file = path.join(root, 'utils', 'x.js');
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, 'a\n');
+      /** @type {import('../review.js').RunGit} */
+      const runGit = (args) => {
+        if (args[0] === 'symbolic-ref') return 'origin/main';
+        if (args[0] === 'merge-base') return 'abc123';
+        if (args.includes('--name-status')) return 'M\0utils/x.js\0';
+        if (args.includes('--name-only')) return 'utils/x.js\0';
+        if (args.includes('--numstat')) return '1\t0\tutils/x.js\0';
+        if (args.includes('diff'))
+          return 'diff --git a/utils/x.js b/utils/x.js';
+        return '';
+      };
+      run(['review'], { runGit });
+      addRows(1, [
+        '| | utils/x.js | low | Style | reading it | CONFIRMED | agreed |',
+      ]);
+      run(['review', 'record']);
+      fs.rmSync(path.join(taskDir(), 'reviews', target), { recursive: true });
+      fs.writeFileSync(file, 'b\n');
+
+      const parsed = JSON.parse(run(['review', '--json'], { runGit }).out);
+
+      expect(parsed.round).toBe(2);
+      expect(parsed.incrementalDiff).toBeNull();
+      expect(read(`reviews/BRIEF_${NAME}-r2.md`)).toContain(
+        'Changes since round 1: unavailable (the round 1 snapshot is missing or incomplete; review the full Diff)'
+      );
+    }
+  );
+
+  test('should keep the round-1 snapshot when reopening the same round', () => {
+    newTask(['--verify', 'pnpm test']);
+    finishSteps();
+    run(['verify']);
+    const file = path.join(root, 'utils', 'x.js');
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, 'a\n');
+    /** @type {import('../review.js').RunGit} */
+    const runGit = (args) => {
+      if (args[0] === 'symbolic-ref') return 'origin/main';
+      if (args[0] === 'merge-base') return 'abc123';
+      if (args.includes('--name-status')) return 'M\0utils/x.js\0';
+      if (args.includes('--name-only')) return 'utils/x.js\0';
+      if (args.includes('--numstat')) {
+        return '1\t0\tutils/x.js\0';
+      }
+      if (args.includes('diff')) return 'diff --git a/utils/x.js b/utils/x.js';
+      return '';
+    };
+    run(['review'], { runGit });
+    fs.writeFileSync(file, 'b\n');
+
+    const parsed = JSON.parse(run(['review', '--json'], { runGit }).out);
+
+    expect(parsed.reopened).toBe(true);
+    expect(
+      fs.readFileSync(
+        path.join(
+          taskDir(),
+          'reviews',
+          '.snapshot-r1',
+          'files',
+          'utils',
+          'x.js'
+        ),
+        'utf-8'
+      )
+    ).toBe('a\n');
+  });
+
+  test('should report deletion of a snapshot-skipped untracked file on round 2 via CLI', () => {
+    newTask(['--verify', 'pnpm test']);
+    finishSteps();
+    run(['verify']);
+    const bigFile = path.join(root, 'huge-untracked.json');
+    fs.writeFileSync(bigFile, 'x'.repeat(260 * 1024));
+    const smallFile = path.join(root, 'utils', 'x.js');
+    fs.mkdirSync(path.dirname(smallFile), { recursive: true });
+    fs.writeFileSync(smallFile, 'a\n');
+    let hasBig = true;
+    /** @type {import('../review.js').RunGit} */
+    const runGit = (args) => {
+      if (args[0] === 'symbolic-ref') return 'origin/main';
+      if (args[0] === 'merge-base') return 'abc123';
+      if (args[0] === 'ls-files') {
+        return hasBig ? 'huge-untracked.json\0' : '';
+      }
+      if (args.includes('--name-status')) return 'M\0utils/x.js\0';
+      if (args.includes('--name-only')) return 'utils/x.js\0';
+      if (args.includes('--numstat')) return '1\t0\tutils/x.js\0';
+      if (args.includes('diff')) return 'diff --git a/utils/x.js b/utils/x.js';
+      return '';
+    };
+    run(['review'], { runGit });
+    addRows(1, [
+      '| | utils/x.js | low | Style | reading it | CONFIRMED | agreed |',
+    ]);
+    run(['review', 'record']);
+
+    fs.rmSync(bigFile);
+    hasBig = false;
+    const parsed = JSON.parse(run(['review', '--json'], { runGit }).out);
+
+    expect(parsed.round).toBe(2);
+    expect(parsed.incrementalDiff).toBe(
+      `tasks/${NAME}/reviews/DIFF_${NAME}-r1-to-r2.patch`
+    );
+    const incremental = read(`reviews/DIFF_${NAME}-r1-to-r2.patch`);
+    expect(incremental).toContain(
+      'diff --git a/huge-untracked.json b/huge-untracked.json'
+    );
+    expect(incremental).toContain('deleted file (was omitted from previous');
+  });
+
+  test('should open round 2 when deleting the only oversized untracked file empties the git scope', () => {
+    const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'review-r2-only-big-'));
+    const gitExec = (/** @type {string[]} */ args) => {
+      const res = spawnSync('git', args, { cwd: repo, encoding: 'utf-8' });
+      if (res.status !== 0) {
+        throw new Error(`git ${args.join(' ')} failed: ${res.stderr}`);
+      }
+      return res.stdout.trim();
+    };
+    try {
+      gitExec(['init']);
+      gitExec(['config', 'user.email', 'test@example.com']);
+      gitExec(['config', 'user.name', 'Test']);
+      fs.writeFileSync(path.join(repo, 'base.js'), 'base\n');
+      gitExec(['add', 'base.js']);
+      gitExec(['commit', '-m', 'init']);
+      const base = gitExec(['rev-parse', 'HEAD']);
+
+      newTask(['--verify', 'pnpm test', '--repo', repo]);
+      finishSteps();
+      run(['verify']);
+
+      const bigFile = path.join(repo, 'only-huge.json');
+      fs.writeFileSync(bigFile, 'x'.repeat(260 * 1024));
+      run(['review', '--base', base], {
+        runGit: defaultRunGit,
+        runGitStatus: defaultRunGitStatus,
+      });
+      addRows(1, [
+        '| | only-huge.json | low | Size | huge file | CONFIRMED | agreed |',
+      ]);
+      run(['review', 'record']);
+
+      fs.rmSync(bigFile);
+      const parsed = JSON.parse(
+        run(['review', '--json'], {
+          runGit: defaultRunGit,
+          runGitStatus: defaultRunGitStatus,
+        }).out
+      );
+
+      expect(parsed.round).toBe(2);
+      expect(parsed.scope.files).toEqual([]);
+      expect(parsed.diff).toBeNull();
+      expect(parsed.incrementalDiff).toBe(
+        `tasks/${NAME}/reviews/DIFF_${NAME}-r1-to-r2.patch`
+      );
+      const incremental = read(`reviews/DIFF_${NAME}-r1-to-r2.patch`);
+      expect(incremental).toContain(
+        'diff --git a/only-huge.json b/only-huge.json'
+      );
+      expect(incremental).toContain('deleted file (was omitted from previous');
+      const brief = read(`reviews/BRIEF_${NAME}-r2.md`);
+      expect(brief).toContain('Changes since round 1:');
+      expect(brief).toContain('## Reading budget');
+    } finally {
+      fs.rmSync(repo, { recursive: true, force: true });
+    }
+  });
+
+  test('should report restoration of a tracked file deleted in round 1 on round 2 in a real git repo', () => {
+    const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'review-r2-restore-'));
+    const gitExec = (/** @type {string[]} */ args) => {
+      const res = spawnSync('git', args, { cwd: repo, encoding: 'utf-8' });
+      if (res.status !== 0) {
+        throw new Error(`git ${args.join(' ')} failed: ${res.stderr}`);
+      }
+      return res.stdout.trim();
+    };
+    try {
+      gitExec(['init']);
+      gitExec(['config', 'user.email', 'test@example.com']);
+      gitExec(['config', 'user.name', 'Test']);
+      fs.writeFileSync(path.join(repo, 'keep.js'), 'v1\n');
+      fs.writeFileSync(path.join(repo, 'gone.js'), 'original line\n');
+      gitExec(['add', 'keep.js', 'gone.js']);
+      gitExec(['commit', '-m', 'init']);
+      const base = gitExec(['rev-parse', 'HEAD']);
+
+      newTask(['--verify', 'pnpm test', '--repo', repo]);
+      finishSteps();
+      run(['verify']);
+
+      fs.writeFileSync(path.join(repo, 'keep.js'), 'v2\n');
+      fs.rmSync(path.join(repo, 'gone.js'));
+      run(['review', '--base', base], {
+        runGit: defaultRunGit,
+        runGitStatus: defaultRunGitStatus,
+      });
+      addRows(1, [
+        '| | gone.js | high | Deleted file | missing module | CONFIRMED | needed |',
+      ]);
+      run(['review', 'record']);
+
+      gitExec(['checkout', '--', 'gone.js']);
+      run(['step', 's3', 'done']);
+      const parsed = JSON.parse(
+        run(['review', '--json'], {
+          runGit: defaultRunGit,
+          runGitStatus: defaultRunGitStatus,
+        }).out
+      );
+
+      expect(parsed.round).toBe(2);
+      expect(parsed.scope.files).toEqual(['keep.js']);
+      expect(parsed.incrementalDiff).toBe(
+        `tasks/${NAME}/reviews/DIFF_${NAME}-r1-to-r2.patch`
+      );
+      const incremental = read(`reviews/DIFF_${NAME}-r1-to-r2.patch`);
+      expect(incremental).toContain('diff --git a/gone.js b/gone.js');
+      expect(incremental).toContain('+original line');
+    } finally {
+      fs.rmSync(repo, { recursive: true, force: true });
+    }
   });
 
   test('should review git changes since main when the task has no code', () => {
@@ -1303,7 +2300,7 @@ describe('review', () => {
       files: ['utils/x.js'],
     });
     expect(runGit).toHaveBeenCalledWith(
-      ['diff', '--name-only', 'start123'],
+      ['diff', '--name-only', '--no-renames', '-z', 'start123'],
       root
     );
     expect(state().quality?.base).toBe('start123');
@@ -1319,7 +2316,7 @@ describe('review', () => {
     const parsed = JSON.parse(run(['review', '--json'], { runGit }).out);
     expect(parsed.scope).toMatchObject({ base: 'mid789', since: 'mid789' });
     expect(runGit).toHaveBeenCalledWith(
-      ['diff', '--name-only', 'mid789'],
+      ['diff', '--name-only', '--no-renames', '-z', 'mid789'],
       root
     );
   });
@@ -1372,7 +2369,7 @@ describe('review', () => {
         files: ['a.js', 'tasks/t.js'],
       });
       expect(runGit).toHaveBeenCalledWith(
-        ['diff', '--name-only', 'r-start'],
+        ['diff', '--name-only', '--no-renames', '-z', 'r-start'],
         repo
       );
       const brief = fs.readFileSync(

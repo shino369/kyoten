@@ -8,7 +8,7 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { runAgent } from '../loop/adapters.js';
+import { foreignHarnessForAgy, runAgent } from '../loop/adapters.js';
 import { CALL_AGENTS } from './agent-call.js';
 import {
   applyImport,
@@ -30,7 +30,16 @@ import {
 } from '../task/store.js';
 import { trashPaths } from '../task/trash.js';
 import { ROOT_DIR } from '../workspace-config.js';
-import { readConfig, savingOff, setSaving, writeConfig } from './config.js';
+import {
+  CONSOLIDATE_AGENTS,
+  AGY_MEMORY_FIX,
+  DEFAULT_AUTO_EXTRACT,
+  DEFAULT_AUTO_CONSOLIDATE,
+  readConfig,
+  savingOff,
+  setSaving,
+  writeConfig,
+} from './config.js';
 import {
   applyCompaction,
   auditPersona,
@@ -45,8 +54,10 @@ import {
   consolidateLocked,
   consolidationAgent,
   consolidationDue,
-  foreignSides,
+  consolidationPolicyKey,
+  prepareConsolidation,
   readConsolidated,
+  validateConsolidateAgent,
 } from './consolidate.js';
 import {
   ANNOUNCE_CHARS,
@@ -66,6 +77,7 @@ import {
 } from './extract.js';
 import {
   PERSONA_FILE,
+  guardLine,
   languageHint,
   listPresets,
   PERSONA_KEYS,
@@ -118,6 +130,7 @@ import {
   noteHistory,
   readLog,
   readUsage,
+  restoreNote,
   setPinned,
   updateNote,
 } from './store.js';
@@ -132,20 +145,23 @@ Status
 
 Save and change
   add "<text>" --scope user|machine|repo --type preference|fact|howto|episode
-      [--repo <name|path>] [--tags a,b] [--trigger "<pattern>"]… [--pin] [--force]
+      [--repo <name|path>] [--tags a,b] [--cue "<phrase>"]… [--trigger "<pattern>"]…
+      [--trigger-mode inject|block] [--pin] [--force]
                                 Save a note and print its id. Secrets are refused; a
                                 near-duplicate is merged into the old note. A repo note
                                 defaults to the current repository (the task's --repo, else
                                 this folder). --force saves while saving is off
-  edit <id> ["<text>"] [--tags a,b] [--trigger "…"]… [--type …] [--scope …] [--repo …]
-                                Change a note (--tags and --trigger replace the old lists)
+  edit <id> ["<text>"] [--tags a,b] [--cue "…"]… [--trigger "…"]…
+      [--trigger-mode inject|block] [--type …] [--scope …] [--repo …]
+                                Change a note (--tags, --cue, and --trigger replace the old lists)
   rm <id> -m "why"              Delete a note (it stays in the journal)
   pin <id> · unpin <id>         Pinned notes are in every session's core block
   check <id>                    Mark a note confirmed today (no longer stale)
+  restore <id>                  Bring an archived note back into active recall
 
 Find
-  recall "<query>" [--scope …] [--repo …] [--limit N] [--failure]
-                                Search like the hooks do (--failure: the query is an error)
+  recall "<query>" [--scope …] [--repo …] [--limit N] [--failure] [--archived]
+                                Search like the hooks do (--archived searches archived notes)
   list [--scope …] [--type …] [--repo …] [--pinned] [--stale] [--all]
                                 Browse notes (--all includes deleted ones)
   show <id>                     A note with its source and history
@@ -153,19 +169,23 @@ Find
                                 The journal of changes, oldest first (default: the last 20)
 
 Extraction and consolidation
-  extract [<session>] [--dry-run]
+  extract [<session>] [--dry-run] [--force]
                                 Extract notes from the queued sessions now (the worker
                                 normally does this in the background). <session> extracts
                                 a session that is still open; --dry-run prints what would
-                                be sent to the model and changes nothing
+                                be sent to the model and changes nothing; --force overrides
+                                the selected agent's auto-extraction policy once
   inbox [--reset]               Changes extraction held back for you to review (they read
                                 like instructions); --reset clears the list
-  consolidate [--dry-run] [--force] [--allow-cross-side]
+  consolidate [--agent ${CALL_AGENTS.join('|')}] [--dry-run] [--force] [--allow-cross-side]
                                 Tidy the notes and rewrite the profile now (normally weekly,
                                 in the background; never while saving is off, --force
-                                overrides for a manual run). Notes from another provider
-                                side defer; --allow-cross-side sends them to this
-                                session's provider anyway
+                                overrides for a manual run). Auto-consolidation defaults on
+                                for claude/codex/dsh and off for agy/dscc (pnpm memory set
+                                --auto-consolidate <agent>=on|off). When off, --allow-cross-side
+                                or --force overrides once (--dry-run always previews without
+                                sending). --agent selects the CLI for a manual run (other
+                                harnesses cannot pass --agent agy)
   undo [--dry-run]              Revert the last extraction, consolidation, import, or persona
                                 compaction (notes saved since are kept)
 
@@ -187,9 +207,12 @@ Settings
   personalize --presets         List the available presets
   personalize [--preset <name>] [--call-me …] [--about-me …] [--language …]
       [--persona … | --persona-file <file.md>] [--tone <text|preset>] [--traits a,b]
-      [--extra …] [--reset]
+      [--extra …] [--guard ja|zh|off] [--reset]
                                 Set how agents talk to you in conversations. An empty
-                                value clears a field. --persona-file reads the
+                                value clears a field. --guard turns on the Stop-time
+                                language guard for Japanese or Chinese (Claude Code and
+                                Codex): a reply mostly in another script is sent back
+                                once for a rewrite. --persona-file reads the
                                 persona from markdown (comments and heading marks
                                 dropped; the same 1,500-character limit). Keep the
                                 persona in memory/persona.md instead and pnpm memory init
@@ -207,9 +230,10 @@ Settings
                                 MCP servers
   personalize --for ${PERSONA_KEYS.join('|')} [--show | --reset]
       [--persona … | --persona-file <file.md>] [--compact [--dry-run] | --audit]
-                                One persona for the agents kyoten starts (ds: dsh and dscc;
-                                KYOTEN_AGENT), kept in memory/persona.<agent>.md, with the
-                                same limit, audit, and --agent as the default persona. The
+                                One persona per agent (ds: dsh and dscc; KYOTEN_AGENT,
+                                else the hook's harness), kept in
+                                memory/persona.<agent>.md, with the same limit, audit,
+                                and --agent as the default persona. The
                                 other settings stay the default ones; an agent without a
                                 file uses the default persona. --reset removes the file
                                 (a snapshot and tasks/.trash keep it; pnpm memory undo
@@ -218,8 +242,13 @@ Settings
                                 A new session loads the full settings after --on
   set [--extract-agent ${CALL_AGENTS.join('|')}|default] [--extract-model <model>|default]
       [--budget <characters>|default]
-                                Agent CLI and model for memory jobs (default: the session's
-                                own CLI and model), and core block budget
+      [--auto-consolidate <${CONSOLIDATE_AGENTS.join('|')}>=on|off|default]…
+      [--auto-extract <${CONSOLIDATE_AGENTS.join('|')}>=on|off|default]…
+                                Memory jobs use the session's CLI by default, with Haiku on
+                                Claude/dscc. Also sets the core budget and per-agent policies.
+                                Auto-consolidation defaults off for agy/dscc and on elsewhere.
+                                --auto-extract defaults to off for agy and on elsewhere;
+                                either policy accepts default to reset all five settings
   off [--session] · on [--session]
                                 Pause automatic saving everywhere, or for this session
                                 (incognito); recall still works
@@ -234,7 +263,9 @@ const VALUE_FLAGS = {
   '--repo': 'repo',
   '--type': 'type',
   '--tags': 'tags',
+  '--cue': 'cues',
   '--trigger': 'triggers',
+  '--trigger-mode': 'triggerMode',
   '--limit': 'limit',
   '--grep': 'grep',
   '--message': 'message',
@@ -250,14 +281,22 @@ const VALUE_FLAGS = {
   '--tone': 'tone',
   '--traits': 'traits',
   '--extra': 'extra',
+  '--guard': 'guard',
   '--extract-model': 'extractModel',
   '--extract-agent': 'extractAgent',
   '--budget': 'budget',
+  '--auto-consolidate': 'autoConsolidate',
+  '--auto-extract': 'autoExtract',
   '--include': 'include',
   '--tasks': 'tasks',
   '--out': 'out',
 };
-const REPEATABLE = new Set(['triggers']);
+const REPEATABLE = new Set([
+  'cues',
+  'triggers',
+  'autoConsolidate',
+  'autoExtract',
+]);
 const PERSONALIZATION_TOGGLE_FLAG = /^--(?:on|off)(?:=|$)/;
 const BOOLEAN_FLAGS = {
   '--pin': 'pin',
@@ -266,6 +305,7 @@ const BOOLEAN_FLAGS = {
   '--pinned': 'pinned',
   '--stale': 'stale',
   '--all': 'all',
+  '--archived': 'archived',
   '--reset': 'reset',
   '--show': 'show',
   '--presets': 'presets',
@@ -291,6 +331,7 @@ const FIELD_FLAGS = /** @type {const} */ ([
   'tone',
   'traits',
   'extra',
+  'guard',
 ]);
 
 const LIST_CHARS = 100;
@@ -307,11 +348,14 @@ const FIRST_NOTE =
  *   scope?: string, repo?: string, type?: string, tags?: string, limit?: string,
  *   grep?: string, message?: string, preset?: string, callMe?: string,
  *   aboutMe?: string, language?: string, persona?: string, tone?: string,
- *   traits?: string, extra?: string, extractModel?: string, extractAgent?: string, budget?: string,
+ *   traits?: string, extra?: string, guard?: string, extractModel?: string, extractAgent?: string, budget?: string,
  *   include?: string, tasks?: string, out?: string, personaFile?: string, agent?: string, for?: string,
  *   triggers: string[],
+ *   cues: string[],
+ *   autoConsolidate: string[], autoExtract: string[],
+ *   triggerMode?: string,
  *   pin: boolean, force: boolean, failure: boolean, pinned: boolean,
- *   stale: boolean, all: boolean, reset: boolean, show: boolean,
+ *   stale: boolean, all: boolean, archived: boolean, reset: boolean, show: boolean,
  *   presets: boolean, on?: boolean, off?: boolean, compact: boolean, audit: boolean,
  *   session: boolean, dryRun: boolean,
  *   allowSecrets: boolean, allowCrossSide: boolean, replace: boolean, json: boolean, help: boolean,
@@ -341,12 +385,16 @@ export function parseArgs(argv) {
   const options = {
     positionals: [],
     triggers: [],
+    cues: [],
+    autoConsolidate: [],
+    autoExtract: [],
     pin: false,
     force: false,
     failure: false,
     pinned: false,
     stale: false,
     all: false,
+    archived: false,
     reset: false,
     show: false,
     presets: false,
@@ -379,7 +427,13 @@ export function parseArgs(argv) {
     } else if (Object.hasOwn(BOOLEAN_FLAGS, flag)) {
       const key =
         BOOLEAN_FLAGS[/** @type {keyof typeof BOOLEAN_FLAGS} */ (flag)];
-      if (eq !== -1 && (key === 'on' || key === 'off')) {
+      if (
+        eq !== -1 &&
+        (key === 'on' ||
+          key === 'off' ||
+          key === 'allowCrossSide' ||
+          key === 'force')
+      ) {
         throw new Error(`${flag} does not take a value`);
       }
       record[key] = true;
@@ -473,7 +527,7 @@ function changeConfig(deps, change, { refresh = false } = {}) {
  * @param {import('./personalize.js').Personalization} settings
  */
 const withHint = (settings) =>
-  [renderPersonalization(settings), languageHint(settings)]
+  [renderPersonalization(settings), languageHint(settings), guardLine(settings)]
     .filter(Boolean)
     .join('\n\n');
 
@@ -494,13 +548,24 @@ function output(deps, options, json, text) {
 /** @param {Options} options */
 function checkPersonaOptions(options) {
   if (options.on || options.off) {
-    const { on, off, json: _json, positionals, triggers, ...other } = options;
+    const {
+      on,
+      off,
+      json: _json,
+      positionals,
+      triggers,
+      cues,
+      autoConsolidate: _autoConsolidate,
+      autoExtract: _autoExtract,
+      ...other
+    } = options;
     if (on && off) {
       throw new Error('Use one of --on and --off.');
     }
     if (
       positionals.length !== 1 ||
       triggers.length > 0 ||
+      cues.length > 0 ||
       Object.values(other).some((value) => value !== false)
     ) {
       throw new Error('Use --on or --off by itself, with optional --json.');
@@ -560,6 +625,46 @@ function checkPersonaOptions(options) {
 /** @param {string | null} agent */
 function agentLine(agent) {
   return `Memory agent: ${agent ?? "the session's own CLI"}`;
+}
+
+/** @param {import('./config.js').AutoConsolidateConfig} autoConsolidate */
+function autoPolicyLine(autoConsolidate, label = 'Auto-consolidation') {
+  return `${label}: ${CONSOLIDATE_AGENTS.map(
+    (agent) => `${agent} ${autoConsolidate[agent] ? 'on' : 'off'}`
+  ).join(', ')}`;
+}
+
+/**
+ * Parse repeatable `--auto-consolidate` flags (`default` or `<agent>=on|off|default`).
+ *
+ * @param {string[]} values
+ * @param {import('./config.js').AutoConsolidateConfig} current
+ * @returns {import('./config.js').AutoConsolidateConfig}
+ */
+function parseAutoPolicy(values, current, flag = '--auto-consolidate') {
+  const defaults =
+    flag === '--auto-extract' ? DEFAULT_AUTO_EXTRACT : DEFAULT_AUTO_CONSOLIDATE;
+  const next = { ...current };
+  for (const raw of values) {
+    if (raw === 'default') {
+      Object.assign(next, defaults);
+      continue;
+    }
+    const eq = raw.indexOf('=');
+    const agent = eq === -1 ? '' : raw.slice(0, eq);
+    const mode = eq === -1 ? '' : raw.slice(eq + 1);
+    if (
+      !CONSOLIDATE_AGENTS.includes(/** @type {any} */ (agent)) ||
+      (mode !== 'on' && mode !== 'off' && mode !== 'default')
+    ) {
+      throw new Error(
+        `Invalid ${flag} value ${JSON.stringify(raw)}: use <${CONSOLIDATE_AGENTS.join('|')}>=on|off|default, or default.`
+      );
+    }
+    const key = /** @type {import('./config.js').ConsolidateAgent} */ (agent);
+    next[key] = mode === 'default' ? defaults[key] : mode === 'on';
+  }
+  return next;
 }
 
 /**
@@ -958,6 +1063,8 @@ export const COMMANDS = {
       dryRun: options.dryRun,
     });
     const session = options.positionals[1];
+    extractDeps.force = options.force;
+    extractDeps.forceSession = session;
     let entries = readQueue(dir);
     if (session !== undefined) {
       if (!SESSION_ID_RE.test(session)) {
@@ -996,7 +1103,7 @@ export const COMMANDS = {
       { runs },
       runs.length === 0
         ? 'Nothing to extract: the queue is empty.'
-        : runs.flatMap(formatRun).join('\n')
+        : runs.flatMap((run) => formatRun(run)).join('\n')
     );
     return runs.some((run) => run.status === 'failed') ? 1 : 0;
   },
@@ -1069,6 +1176,12 @@ export const COMMANDS = {
   },
 
   consolidate(options, deps) {
+    if (options.positionals.length > 1) {
+      throw new Error('consolidate does not take positional arguments.');
+    }
+    if (options.agent !== undefined) {
+      validateConsolidateAgent(options.agent, deps.env);
+    }
     if (!fs.existsSync(dirOf(deps))) {
       throw new Error('Memory is not set up. Fix: pnpm memory init');
     }
@@ -1086,6 +1199,7 @@ export const COMMANDS = {
       dryRun: options.dryRun,
       force: options.force,
       allowCrossSide: options.allowCrossSide,
+      ...(options.agent !== undefined ? { agent: options.agent } : {}),
     });
     const run = options.dryRun
       ? consolidate(extractDeps)
@@ -1099,8 +1213,10 @@ export const COMMANDS = {
       );
       return 0;
     }
-    output(deps, options, { run }, formatRun(run).join('\n'));
-    return run.status === 'failed' ? 1 : 0;
+    output(deps, options, { run }, formatRun(run, options).join('\n'));
+    return run.status === 'failed' || run.policy === 'ambiguous-harness'
+      ? 1
+      : 0;
   },
 
   undo(options, deps) {
@@ -1159,7 +1275,8 @@ export const COMMANDS = {
       ),
       pinned: active.filter((note) => note.pinned).length,
       stale: active.filter((note) => isStale(note, now)).length,
-      deleted: notes.length - active.length,
+      deleted: notes.filter((note) => note.status === 'deleted').length,
+      archived: notes.filter((note) => note.status === 'archived').length,
     };
     const core = renderStored(deps.rootDir);
     const warnings = [
@@ -1195,16 +1312,27 @@ export const COMMANDS = {
       inbox: readInbox(dir).length,
     };
     const consolidated = readConsolidated(dir);
+    const consolidateCli = consolidationAgent(core.config, deps.env);
+    const policyKey =
+      consolidateCli === null
+        ? null
+        : consolidationPolicyKey(consolidateCli, deps.env);
+    const autoEnabled =
+      policyKey === null ? null : core.config.autoConsolidate[policyKey];
+    const tosBlockedBy =
+      consolidateCli === 'agy' ? foreignHarnessForAgy(deps.env) : null;
+    const callSide =
+      consolidateCli === null ? null : agentSide(consolidateCli, deps.env);
     const consolidation = {
       last: consolidated?.at ?? null,
       due: consolidationDue(deps.rootDir, { now }),
-      foreign: (() => {
-        const agent = consolidationAgent(core.config, deps.env);
-        const callSide = agentSide(agent, deps.env);
-        return callSide && callSide !== 'normal'
-          ? foreignSides(dirOf(deps), callSide)
-          : [];
-      })(),
+      agent: policyKey,
+      autoEnabled,
+      tosBlockedBy,
+      foreign:
+        autoEnabled === false && callSide && callSide !== 'normal'
+          ? prepareConsolidation(deps.rootDir, callSide, now).foreign
+          : [],
     };
     const lastRun = extraction.running
       ? 'running now'
@@ -1214,7 +1342,7 @@ export const COMMANDS = {
     const summary =
       notes.length === 0
         ? `Memory: no notes yet. Save one: ${FIRST_NOTE}`
-        : `Memory: ${plural(counts.active, 'note')} (${SCOPES.map((scope) => `${scope} ${counts.scopes[scope]}`).join(', ')}); ${counts.pinned} pinned; ${counts.stale} stale; ${counts.deleted} deleted`;
+        : `Memory: ${plural(counts.active, 'note')} (${SCOPES.map((scope) => `${scope} ${counts.scopes[scope]}`).join(', ')}); ${counts.pinned} pinned; ${counts.stale} stale; ${counts.deleted} deleted${counts.archived ? `; ${counts.archived} archived` : ''}`;
     output(
       deps,
       options,
@@ -1227,6 +1355,8 @@ export const COMMANDS = {
         saving,
         extractModel,
         extractAgent,
+        autoConsolidate: core.config.autoConsolidate,
+        autoExtract: core.config.autoExtract,
         extraction,
         consolidation,
         missing,
@@ -1244,9 +1374,23 @@ export const COMMANDS = {
           ...[hint].filter(Boolean),
           `Saving: ${saving}${off ? ' (pnpm memory on)' : ''}`,
           agentLine(extractAgent),
-          `Extraction model: ${extractModel ?? "the main session's model"}`,
+          `Extraction model: ${extractModel ?? 'Haiku on Claude/dscc; session model on other supported harnesses'}`,
+          autoPolicyLine(core.config.autoExtract, 'Auto-extraction'),
+          autoPolicyLine(core.config.autoConsolidate),
+          ...((extractAgent === 'agy' ||
+            (extractAgent === null && policyKey === 'agy')) &&
+          (!core.config.autoExtract.agy || !core.config.autoConsolidate.agy)
+            ? [
+                `Fix: ${AGY_MEMORY_FIX}${!core.config.autoConsolidate.agy ? '; enable consolidation with --auto-consolidate agy=on' : ''}`,
+              ]
+            : []),
+          ...(policyKey &&
+          policyKey !== 'agy' &&
+          !core.config.autoExtract[policyKey]
+            ? [`Fix: pnpm memory set --auto-extract ${policyKey}=on`]
+            : []),
           `Extraction: ${plural(extraction.queued, 'session')} queued; ${lastRun}`,
-          `Consolidation: ${consolidation.last ? `last ${localTime(consolidation.last)}` : 'not yet'}${consolidation.due ? `; due (${consolidation.due})` : ''}${consolidation.foreign.length > 0 ? `; notes from ${consolidation.foreign.join(', ')} need --allow-cross-side` : ''}`,
+          `Consolidation: ${consolidation.last ? `last ${localTime(consolidation.last)}` : 'not yet'}${consolidation.due ? `; due (${consolidation.due})` : ''}${consolidation.agent === null ? '; multiple agent harnesses (choose --agent for manual runs)' : ''}${consolidation.autoEnabled === false ? `; auto-consolidation off for ${consolidation.agent} (pnpm memory set --auto-consolidate ${consolidation.agent}=on or --allow-cross-side)` : ''}${consolidation.tosBlockedBy ? `; agy blocked from ${consolidation.tosBlockedBy} (ToS)` : ''}${consolidation.foreign.length > 0 ? `; notes from ${consolidation.foreign.join(', ')} need --allow-cross-side` : ''}`,
           ...(extraction.inbox > 0
             ? [
                 `Inbox: ${plural(extraction.inbox, 'change')} held for review (pnpm memory inbox)`,
@@ -1309,7 +1453,12 @@ export const COMMANDS = {
         repo: noteRepo(deps, options, options.scope),
         type: options.type,
         tags: splitList(options.tags ?? ''),
+        cues: options.cues.length > 0 ? options.cues : undefined,
         triggers: options.triggers,
+        triggerMode:
+          /** @type {import('./store.js').NoteInput['triggerMode']} */ (
+            options.triggerMode
+          ),
         source: writerSource({ env: deps.env, rootDir: deps.rootDir }),
         pinned: options.pin,
       },
@@ -1332,12 +1481,15 @@ export const COMMANDS = {
     const limit = parseLimit(options.limit, RECALL_LIMIT, MAX_RECALL);
     const dir = dirOf(deps);
     const now = deps.now();
-    const { notes, index } = loadIndex(dir);
+    const { notes, index } = options.archived
+      ? { ...loadNotes(dir), index: undefined }
+      : loadIndex(dir);
     const results = recall(
       scope ? notes.filter((note) => note.scope === scope) : notes,
       query,
       {
         index,
+        archived: options.archived,
         repo:
           options.repo !== undefined
             ? repoArg(deps, options.repo)
@@ -1423,8 +1575,11 @@ export const COMMANDS = {
       `${id} (${headLabels(note, deps.now())})`,
       note.text,
       ...(note.tags.length > 0 ? [`Tags: ${note.tags.join(', ')}`] : []),
+      ...(note.cues?.length ? [`Cues: ${note.cues.join(', ')}`] : []),
       ...(note.triggers.length > 0
-        ? [`Triggers: ${note.triggers.join(', ')}`]
+        ? [
+            `Triggers: ${note.triggers.join(', ')}${note.triggerMode === 'block' ? ' (block)' : ''}`,
+          ]
         : []),
       `Source: ${[
         source.via,
@@ -1485,7 +1640,10 @@ export const COMMANDS = {
     const changes = {};
     if (text) changes.text = text;
     if (options.tags !== undefined) changes.tags = splitList(options.tags);
+    if (options.cues.length > 0) changes.cues = options.cues;
     if (options.triggers.length > 0) changes.triggers = options.triggers;
+    if (options.triggerMode !== undefined)
+      changes.triggerMode = options.triggerMode;
     if (options.type !== undefined) changes.type = options.type;
     if (options.scope !== undefined) {
       changes.scope = options.scope;
@@ -1495,7 +1653,7 @@ export const COMMANDS = {
     }
     if (Object.keys(changes).length === 0) {
       throw new Error(
-        'Nothing to change: give new text, or --tags, --trigger, --type, --scope, --repo.'
+        'Nothing to change: give new text, or --tags, --cue, --trigger, --trigger-mode, --type, --scope, --repo.'
       );
     }
     const note = updateNote(dirOf(deps), id, changes, {
@@ -1507,6 +1665,17 @@ export const COMMANDS = {
       options,
       note,
       `Edited ${id} (${kindLabel(note)}): ${shorten(note.text, ANNOUNCE_CHARS)}`
+    );
+  },
+
+  restore(options, deps) {
+    const id = needId(options, 'restore');
+    const note = restoreNote(dirOf(deps), id, deps.now());
+    return reportChange(
+      deps,
+      options,
+      note,
+      `Active ${id}: ${shorten(note.text, ANNOUNCE_CHARS)}`
     );
   },
 
@@ -1641,7 +1810,10 @@ export const COMMANDS = {
         for (const key of fields) {
           const value = /** @type {string} */ (options[key]);
           if (key === 'traits') settings.traits = splitList(value);
-          else if (key === 'tone') {
+          else if (key === 'guard') {
+            if (value === 'off') delete settings.guard;
+            else settings.guard = value;
+          } else if (key === 'tone') {
             // A preset's name picks that preset's tone.
             settings.tone = presetNames.includes(value)
               ? readPreset(value).tone
@@ -1706,12 +1878,34 @@ export const COMMANDS = {
       }
       updates.budget = budget === 'default' ? null : Number(budget);
     }
-    const { config, warnings } = Object.keys(updates).length
+    const autoConsolidateValues = options.autoConsolidate;
+    const hasUpdates =
+      Object.keys(updates).length > 0 ||
+      autoConsolidateValues.length > 0 ||
+      options.autoExtract.length > 0;
+    const { config, warnings } = hasUpdates
       ? changeConfig(
           deps,
           (current) => ({
             ...current,
             ...updates,
+            ...(options.autoExtract.length > 0
+              ? {
+                  autoExtract: parseAutoPolicy(
+                    options.autoExtract,
+                    current.autoExtract,
+                    '--auto-extract'
+                  ),
+                }
+              : {}),
+            ...(autoConsolidateValues.length > 0
+              ? {
+                  autoConsolidate: parseAutoPolicy(
+                    autoConsolidateValues,
+                    current.autoConsolidate
+                  ),
+                }
+              : {}),
             // Switching agents without naming a new model clears the old
             // agent's model so a model name is not sent to another CLI.
             ...(updates.extractAgent !== undefined &&
@@ -1730,8 +1924,10 @@ export const COMMANDS = {
       withWarnings(
         [
           agentLine(config.extractAgent),
-          `Extraction model: ${config.extractModel ?? "the main session's model"}`,
+          `Extraction model: ${config.extractModel ?? 'Haiku on Claude/dscc; session model on other supported harnesses'}`,
           `Core budget: ${config.budget ?? CORE_BUDGET} characters${config.budget === null ? ' (default)' : ''}`,
+          autoPolicyLine(config.autoConsolidate),
+          autoPolicyLine(config.autoExtract, 'Auto-extraction'),
         ].join('\n'),
         warnings
       )
@@ -1788,15 +1984,27 @@ export function main({ argv = process.argv.slice(2), deps = {} } = {}) {
   if (command !== 'personalize' && (options.on || options.off)) {
     throw new Error('--on and --off are only supported on personalize.');
   }
+  if (command !== 'set' && options.autoExtract.length > 0) {
+    throw new Error('--auto-extract is only supported on set.');
+  }
+  if (command !== 'set' && options.autoConsolidate.length > 0) {
+    throw new Error('--auto-consolidate is only supported on set.');
+  }
   if (
     command !== 'personalize' &&
-    (options.compact ||
-      options.audit ||
-      options.agent !== undefined ||
-      options.for !== undefined)
+    (options.compact || options.audit || options.for !== undefined)
   ) {
     throw new Error(
-      '--compact, --audit, --agent, and --for are only supported on personalize.'
+      '--compact, --audit, and --for are only supported on personalize.'
+    );
+  }
+  if (
+    command !== 'personalize' &&
+    command !== 'consolidate' &&
+    options.agent !== undefined
+  ) {
+    throw new Error(
+      '--agent is only supported on personalize and consolidate.'
     );
   }
   return COMMANDS[command](options, resolved);
