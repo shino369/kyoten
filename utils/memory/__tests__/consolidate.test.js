@@ -25,7 +25,13 @@ import {
 import { appendJournal, readInbox, readJournal, tryLock } from '../queue.js';
 import { PROFILE_FILE, initLocal } from '../render.js';
 import { listSnapshots } from '../snapshot.js';
-import { addNote, loadNotes, memoryDir, setPinned } from '../store.js';
+import {
+  addNote,
+  loadNotes,
+  memoryDir,
+  setPinned,
+  updateNote,
+} from '../store.js';
 
 /** @type {string} */
 let root;
@@ -77,22 +83,42 @@ const deps = (overrides = {}) => ({
   ...overrides,
 });
 
-/** A store with a user note and two notes that say the same thing. */
-function seed() {
+/**
+ * A store with a user note and two notes that say the same thing.
+ * @param {'normal' | 'dscc' | 'agy'} [side] record an extraction that added the notes
+ * @param {string} [agent] override the extractor recorded in the journal
+ */
+function seed(side, agent) {
+  const session = `seed-${side}`;
+  const harness = side === 'agy' ? 'agy' : 'claude';
+  const source = side ? { via: 'extract', session, harness } : undefined;
   const user = add({
     scope: 'user',
     type: 'preference',
     text: 'The user prefers short answers.',
     tags: ['style'],
+    source,
   });
   const a = add({
     text: 'The office proxy blocks GitHub GraphQL requests.',
     tags: ['proxy'],
+    source,
   });
   const b = add({
     text: 'GitHub GraphQL requests are blocked by the office proxy here.',
     tags: ['graphql'],
+    source,
   });
+  if (side) {
+    appendJournal(dir, {
+      at: NOW.toISOString(),
+      status: 'applied',
+      side,
+      agent: agent ?? harness,
+      session,
+      changes: [user, a, b].map(({ id }) => ({ action: 'added', id })),
+    });
+  }
   return { user, a, b };
 }
 
@@ -227,27 +253,77 @@ describe('similarGroups and consolidationInput', () => {
       { now: NOW }
     );
 
-    const { shown, groups } = consolidationInput(loadNotes(dir).notes);
+    const { shown, groups } = consolidationInput(loadNotes(dir).notes, {
+      now: NOW,
+    });
 
     expect(shown.map((note) => note.id)).toEqual([user.id, a.id, b.id]);
     expect(groups).toEqual([[a.id, b.id]]);
   });
 
-  test('should keep within MAX_SHOWN, leaving out groups that do not fit', () => {
+  test('should reserve room for groups even with many user notes', () => {
     for (let i = 0; i < MAX_SHOWN - 1; i++) {
       add({
         scope: 'user',
         type: 'preference',
-        text: `Preference ${i}: ${'word'.repeat(1)}${i}x likes ${i}y.`,
+        text: `preference${i} ownoption${i}.`,
         tags: [`u${i}`],
       });
     }
-    seed();
+    const { a, b } = seed();
 
     const { shown, groups } = consolidationInput(loadNotes(dir).notes);
 
     expect(shown.length).toBeLessThanOrEqual(MAX_SHOWN);
-    expect(groups).toEqual([]);
+    expect(shown.filter((note) => note.scope === 'user')).toHaveLength(30);
+    expect(groups).toEqual([[a.id, b.id]]);
+  });
+
+  test('should page upkeep by note id with legacy and device-scoped ids', () => {
+    const digest = (/** @type {string} */ id, /** @type {number} */ i) =>
+      /** @type {import('../store.js').Note} */ ({
+        id,
+        text: `Task ${id}: done ${i}.`,
+        scope: 'machine',
+        repo: null,
+        type: 'episode',
+        tags: [],
+        triggers: [],
+        source: { via: 'digest', task: `task-${i}` },
+        pinned: false,
+        supersedes: null,
+        created: '2026-01-01',
+        updated: '2026-01-01',
+        checked: '2026-01-01',
+        status: 'active',
+      });
+    const legacy = Array.from({ length: 20 }, (_, i) => digest(`t${i + 1}`, i));
+    const device = Array.from({ length: 20 }, (_, i) =>
+      digest(`t-a3f1-${i + 1}`, i + 20)
+    );
+    const notes = [...device, ...legacy];
+
+    const first = consolidationInput(notes, { now: NOW });
+    expect(first.archiveIds).toHaveLength(30);
+    expect(first.cursor).toBe('t-a3f1-10');
+    expect(first.archiveIds).toContain('t1');
+    expect(first.archiveIds).not.toContain('t-a3f1-11');
+
+    const second = consolidationInput(notes, {
+      now: NOW,
+      cursor: first.cursor,
+    });
+    expect(second.archiveIds).toEqual(
+      Array.from({ length: 10 }, (_, i) => `t-a3f1-${i + 11}`)
+    );
+    expect(second.cursor).toBe('');
+
+    // A cursor saved before v2 ids was the numeric part of a legacy id.
+    const resumed = consolidationInput(notes, { now: NOW, cursor: 15 });
+    expect(resumed.archiveIds).toHaveLength(25);
+    expect(resumed.archiveIds).not.toContain('t15');
+    expect(resumed.archiveIds).toContain('t16');
+    expect(resumed.cursor).toBe('');
   });
 });
 
@@ -319,8 +395,160 @@ describe('cleanProfile', () => {
 });
 
 describe('consolidate', () => {
+  test('should retain the source if a merge cannot update its keeper', () => {
+    const a = add({
+      text: 'The office proxy blocks GitHub GraphQL requests.',
+      triggerMode: 'block',
+      triggers: ['gh api graphql'],
+    });
+    const b = add({
+      text: 'The office proxy blocks GitHub GraphQL requests. Staging uses web-stage.',
+    });
+    const runAgent = agentReturning({
+      ops: [
+        { op: 'DELETE', id: b.id, why: `merged into ${a.id}` },
+        { op: 'UPDATE', id: a.id, text: b.text },
+      ],
+    });
+
+    const run = consolidate(deps({ runAgent }));
+
+    expect(run.changes).toEqual([]);
+    expect(run.invalid).toEqual(
+      expect.arrayContaining([expect.stringContaining('keeper')])
+    );
+    expect(loadNotes(dir).notes.find((note) => note.id === b.id)).toMatchObject(
+      { status: 'active', text: b.text }
+    );
+  });
+  test('should retire a note merged into a device-scoped keeper', () => {
+    const addOn = (/** @type {string} */ text) =>
+      addNote(
+        dir,
+        { scope: 'user', type: 'fact', text },
+        { now: NOW, deviceId: 'a3f19999' }
+      ).note;
+    const keeper = addOn('The office proxy blocks GitHub GraphQL requests.');
+    const source = addOn('Staging deploys go through web-stage on Fridays.');
+    expect(keeper.id).toBe('m-a3f1-1');
+    const runAgent = agentReturning({
+      ops: [
+        {
+          op: 'UPDATE',
+          id: keeper.id,
+          text: 'The office proxy blocks GitHub GraphQL; staging uses web-stage.',
+        },
+        { op: 'DELETE', id: source.id, why: `merged into ${keeper.id}` },
+      ],
+    });
+
+    const run = consolidate(deps({ runAgent }));
+
+    expect(run.invalid).toEqual([]);
+    expect(run.changes).toEqual([
+      expect.objectContaining({ action: 'updated', id: keeper.id }),
+      expect.objectContaining({ action: 'deleted', id: source.id }),
+    ]);
+  });
+
+  test('should put model scope suggestions in the inbox without applying them', () => {
+    add({
+      scope: 'repo',
+      repo: 'projectweb',
+      text: 'Runs a projectweb release.',
+    });
+    const note = add({
+      text: 'The projectweb repository uses a release manifest.',
+    });
+    const runAgent = agentReturning({ ops: [{ op: 'RESCOPE', id: note.id }] });
+
+    expect(consolidate(deps({ runAgent })).quarantined).toBe(1);
+    expect(readInbox(dir)).toMatchObject([
+      {
+        op: 'RESCOPE',
+        id: note.id,
+        changes: { scope: 'repo', repo: 'projectweb' },
+      },
+    ]);
+    expect(
+      loadNotes(dir).notes.find((item) => item.id === note.id)?.scope
+    ).toBe('machine');
+  });
+  test('should archive an eligible digest, retain its text, and create a snapshot', () => {
+    const old = add(
+      {
+        text: 'Delivered the basil recipe.',
+        type: 'episode',
+        source: { via: 'digest' },
+      },
+      new Date(NOW.getTime() - 31 * DAY)
+    );
+    const recent = add({
+      text: 'Delivered the mint recipe.',
+      type: 'episode',
+      source: { via: 'digest' },
+    });
+    const runAgent = agentReturning({
+      ops: [
+        { op: 'ARCHIVE', id: old.id },
+        { op: 'ARCHIVE', id: recent.id },
+      ],
+    });
+
+    expect(consolidate(deps({ runAgent })).changes).toEqual([
+      expect.objectContaining({ action: 'archived', id: old.id }),
+    ]);
+    expect(loadNotes(dir).notes).toEqual([
+      expect.objectContaining({ status: 'archived', text: old.text }),
+      expect.objectContaining({ status: 'active' }),
+    ]);
+    expect(listSnapshots(root)[0].reason).toBe('consolidate');
+  });
+
+  test('should rotate through groups even with over thirty user notes', () => {
+    for (let i = 0; i < 65; i++)
+      add({
+        scope: 'user',
+        type: 'preference',
+        text: `preference${i} ownoption${i}.`,
+      });
+    for (let i = 0; i < 20; i++) {
+      const key = `compoundxyz${i}`;
+      add({
+        scope: 'repo',
+        repo: key,
+        text: `${key} builds use cache where enabled.`,
+        tags: ['build cache'],
+      });
+      add({
+        scope: 'repo',
+        repo: key,
+        text: `${key} builds cache artifacts using enabled settings.`,
+        tags: ['build cache'],
+      });
+    }
+    const first = consolidate(deps({ dryRun: true }));
+    consolidate(deps());
+    const second = consolidate(deps({ dryRun: true }));
+
+    expect(first.prompt).toContain('compoundxyz0');
+    expect(first.prompt).not.toContain('compoundxyz19');
+    expect(second.prompt).toContain('compoundxyz19');
+  });
   test('should merge, retire, and rewrite the profile after a snapshot', () => {
     const { a, b } = seed();
+    updateNote(
+      dir,
+      a.id,
+      { type: 'howto', cues: ['merge PR'], triggers: ['git merge'] },
+      { now: NOW }
+    );
+    updateNote(
+      dir,
+      b.id,
+      { cues: ['pull request'], triggers: ['gh pr'] },
+      { now: NOW }
+    );
     const runAgent = agentReturning({
       profile: ['Prefers short answers.'],
       ops: [
@@ -328,6 +556,9 @@ describe('consolidate', () => {
           op: 'UPDATE',
           id: a.id,
           text: 'The office proxy blocks GitHub GraphQL requests (gh pr create fails).',
+          tags: ['replacement'],
+          cues: ['triage PR'],
+          triggers: ['git status'],
         },
         { op: 'DELETE', id: b.id, why: `merged into ${a.id}` },
         { op: 'ADD', scope: 'user', type: 'fact', text: 'New fact.' },
@@ -362,6 +593,11 @@ describe('consolidate', () => {
     ]);
     const updated = loadNotes(dir).notes.find((note) => note.id === a.id);
     expect(updated?.source.via).not.toBe('consolidate');
+    expect(updated).toMatchObject({
+      tags: ['proxy', 'graphql'],
+      cues: ['merge PR', 'pull request'],
+      triggers: ['git merge', 'gh pr'],
+    });
   });
 
   test('should hold back a pinned delete and keep the old profile when none comes', () => {
@@ -381,7 +617,7 @@ describe('consolidate', () => {
     );
   });
 
-  test('should use the configured model, else the last session model', () => {
+  test('should use the configured Claude model or default to Haiku', () => {
     seed();
     appendJournal(dir, { at: 'x', status: 'applied', model: 'session-model' });
     const runAgent = agentReturning({ profile: [], ops: [] });
@@ -393,7 +629,7 @@ describe('consolidate', () => {
     const models = runAgent.mock.calls.map((call) =>
       /** @type {any} */ (call)[0].command.args.at(-1)
     );
-    expect(models).toEqual(['session-model', 'claude-sonnet-5-5']);
+    expect(models).toEqual(['haiku', 'claude-sonnet-5-5']);
   });
 
   describe('the consolidation agent', () => {
@@ -409,7 +645,7 @@ describe('consolidate', () => {
       const run = consolidate(deps({ runAgent }));
 
       expect(lastCall(runAgent).command.agent).toBe('claude');
-      expect(run).toMatchObject({ agent: 'claude', model: null });
+      expect(run).toMatchObject({ agent: 'claude', model: 'haiku' });
     });
 
     test('should use the session harness when there is no prior journal run', () => {
@@ -430,7 +666,7 @@ describe('consolidate', () => {
 
       const run = consolidate(deps({ runAgent: answering() }));
 
-      expect(run).toMatchObject({ agent: 'claude', model: 'old-model' });
+      expect(run).toMatchObject({ agent: 'claude', model: 'haiku' });
     });
 
     test('should use the session harness, not the last applied run', () => {
@@ -447,8 +683,11 @@ describe('consolidate', () => {
       const run = consolidate(deps({ runAgent }));
 
       expect(lastCall(runAgent).command.agent).toBe('claude');
-      expect(lastCall(runAgent).command.args).not.toContain('--model');
-      expect(run).toMatchObject({ agent: 'claude', model: null });
+      expect(lastCall(runAgent).command.args.slice(-2)).toEqual([
+        '--model',
+        'haiku',
+      ]);
+      expect(run).toMatchObject({ agent: 'claude', model: 'haiku' });
     });
 
     test('should omit any legacy journal model when consolidating on dsh', () => {
@@ -505,11 +744,11 @@ describe('consolidate', () => {
     });
 
     test('should pair extractModel with the configured agent', () => {
-      seed();
-      appendJournal(dir, { status: 'applied', side: 'agy' });
+      seed('agy');
       writeConfig(dir, {
         ...DEFAULT_CONFIG,
         extractAgent: 'agy',
+        autoConsolidate: { ...DEFAULT_CONFIG.autoConsolidate, agy: true },
         extractModel: 'gemini-3.8-flash-low',
       });
 
@@ -556,7 +795,7 @@ describe('consolidate', () => {
       expect(claudeRun).toMatchObject({
         status: 'consolidated',
         agent: 'claude',
-        model: null,
+        model: 'haiku',
       });
 
       // Explicit extractAgent=agy from a foreign harness defers without calling runAgent.
@@ -622,7 +861,7 @@ describe('consolidate', () => {
 
     const run = consolidate(deps({ runAgent, dryRun: true }));
 
-    expect(run).toMatchObject({ status: 'dry-run', model: null });
+    expect(run).toMatchObject({ status: 'dry-run', model: 'haiku' });
     expect(run.prompt).toContain('Groups of similar notes');
     expect(runAgent).not.toHaveBeenCalled();
     expect(readConsolidated(dir)).toBeNull();
@@ -718,8 +957,170 @@ describe('consolidate', () => {
   });
 });
 
-describe('consolidation on dscc', () => {
-  test('should defer the claude call from a dscc worker, leaving it due', () => {
+describe('consolidation policy and sides', () => {
+  const disableAgy = () =>
+    writeConfig(dir, {
+      ...DEFAULT_CONFIG,
+      autoConsolidate: { ...DEFAULT_CONFIG.autoConsolidate, agy: false },
+    });
+
+  test('should report unknown provenance for a note rewritten by an unaudited legacy consolidation when off', () => {
+    const { user } = seed('agy');
+    disableAgy();
+    updateNote(
+      dir,
+      user.id,
+      { text: 'Prefers short warnings with examples.' },
+      { now: NOW, source: { via: 'consolidate' } }
+    );
+    appendJournal(dir, {
+      at: NOW.toISOString(),
+      job: 'consolidation',
+      status: 'consolidated',
+      agent: 'agy',
+      side: 'agy',
+    });
+    const runAgent = agentReturning({ profile: [], ops: [] });
+
+    const run = consolidate(
+      deps({ runAgent, env: { ANTIGRAVITY_CONVERSATION_ID: 'agy-1' } })
+    );
+
+    expect(run).toMatchObject({
+      status: 'deferred',
+      policy: 'disabled',
+      foreign: ['unknown'],
+    });
+    expect(runAgent).not.toHaveBeenCalled();
+  });
+
+  test('should recognize DSH-written notes in a legacy DSCC extraction journal when dscc is off', () => {
+    seed('dscc', 'dsh');
+    const runAgent = agentReturning({ profile: [], ops: [] });
+
+    const run = consolidate(deps({ runAgent, env: { KYOTEN_AGENT: 'dscc' } }));
+
+    expect(run).toMatchObject({
+      status: 'deferred',
+      policy: 'disabled',
+      foreign: ['normal'],
+    });
+    expect(runAgent).not.toHaveBeenCalled();
+  });
+
+  test('should ignore foreign extraction runs that contributed nothing to the prompt', () => {
+    seed('agy');
+    disableAgy();
+    appendJournal(dir, { status: 'applied', side: 'normal', changes: [] });
+    const runAgent = agentReturning({ profile: [], ops: [] });
+
+    const run = consolidate(
+      deps({ runAgent, env: { ANTIGRAVITY_CONVERSATION_ID: 'agy-1' } })
+    );
+
+    expect(run).toMatchObject({ status: 'deferred', policy: 'disabled' });
+    expect(run.foreign).toBeUndefined();
+    expect(runAgent).not.toHaveBeenCalled();
+  });
+
+  test('should report unknown provenance for manual notes after an empty same-side extraction when off', () => {
+    seed();
+    disableAgy();
+    appendJournal(dir, {
+      at: NOW.toISOString(),
+      status: 'applied',
+      side: 'agy',
+      session: 'agy-1',
+      changes: [],
+    });
+    const runAgent = agentReturning({ profile: [], ops: [] });
+
+    const run = consolidate(
+      deps({ runAgent, env: { ANTIGRAVITY_CONVERSATION_ID: 'agy-1' } })
+    );
+
+    expect(run).toMatchObject({
+      status: 'deferred',
+      policy: 'disabled',
+      foreign: ['unknown'],
+    });
+    expect(runAgent).not.toHaveBeenCalled();
+  });
+
+  test('should defer an empty store without recording a checkpoint when dscc is disabled', () => {
+    const run = consolidate(deps({ env: { KYOTEN_AGENT: 'dscc' } }));
+
+    expect(run.status).toBe('deferred');
+    expect(readConsolidated(dir)).toBeNull();
+    expect(readJournal(dir)).toEqual([]);
+  });
+
+  test('should report unknown provenance after a same-side note is manually edited when off', () => {
+    const { user } = seed('agy');
+    disableAgy();
+    updateNote(
+      dir,
+      user.id,
+      { text: 'Prefers warnings at the top.' },
+      { now: NOW }
+    );
+    const runAgent = agentReturning({ profile: [], ops: [] });
+
+    const run = consolidate(
+      deps({ runAgent, env: { ANTIGRAVITY_CONVERSATION_ID: 'agy-1' } })
+    );
+
+    expect(run).toMatchObject({
+      status: 'deferred',
+      policy: 'disabled',
+      foreign: ['unknown'],
+    });
+    expect(runAgent).not.toHaveBeenCalled();
+  });
+
+  test('should preserve foreign provenance after consolidating an unknown note into a known note when off', () => {
+    const { user } = seed('agy');
+    disableAgy();
+    const unknown = add({
+      scope: 'user',
+      type: 'preference',
+      text: 'The user wants summaries to include examples.',
+    });
+    const env = { ANTIGRAVITY_CONVERSATION_ID: 'agy-1' };
+    const merge = agentReturning({
+      profile: [],
+      ops: [
+        {
+          op: 'UPDATE',
+          id: user.id,
+          text: 'Prefers short answers with examples.',
+        },
+        { op: 'DELETE', id: unknown.id, why: `merged into ${user.id}` },
+      ],
+    });
+    const first = consolidate(
+      deps({ env, runAgent: merge, allowCrossSide: true })
+    );
+    const nextAgent = agentReturning({ profile: [], ops: [] });
+
+    const next = consolidate(deps({ env, runAgent: nextAgent }));
+
+    expect(first).toMatchObject({
+      status: 'consolidated',
+      crossSide: ['unknown'],
+    });
+    expect(
+      loadNotes(dir).notes.find(({ id }) => id === unknown.id)?.status
+    ).toBe('deleted');
+    expect(next).toMatchObject({
+      status: 'deferred',
+      policy: 'disabled',
+      foreign: ['unknown'],
+    });
+    expect(nextAgent).not.toHaveBeenCalled();
+  });
+
+  test('should defer the claude call from a dscc worker by default, leaving it due', () => {
     seed();
     const runAgent = agentReturning({ profile: [], ops: [] });
 
@@ -729,6 +1130,7 @@ describe('consolidation on dscc', () => {
       job: 'consolidation',
       status: 'deferred',
       side: 'dscc',
+      policy: 'disabled',
       foreign: ['unknown'],
     });
     expect(runAgent).not.toHaveBeenCalled();
@@ -736,70 +1138,177 @@ describe('consolidation on dscc', () => {
     expect(readJournal(dir)).toEqual([]);
   });
 
-  test('should consolidate on a dscc worker when every run was dscc', () => {
-    seed();
-    appendJournal(dir, { status: 'applied', side: 'dscc' });
+  test('should defer on dscc even when every run was dscc until opted in', () => {
+    seed('dscc');
+    const runAgent = agentReturning({ profile: [], ops: [] });
+
+    const deferred = consolidate(
+      deps({ runAgent, env: { KYOTEN_AGENT: 'dscc' } })
+    );
+    expect(deferred).toMatchObject({
+      status: 'deferred',
+      side: 'dscc',
+      policy: 'disabled',
+    });
+    expect(runAgent).not.toHaveBeenCalled();
+
+    writeConfig(dir, {
+      ...DEFAULT_CONFIG,
+      autoConsolidate: { ...DEFAULT_CONFIG.autoConsolidate, dscc: true },
+    });
+    const run = consolidate(deps({ runAgent, env: { KYOTEN_AGENT: 'dscc' } }));
+    expect(run.status).toBe('consolidated');
+    expect(runAgent).toHaveBeenCalledTimes(1);
+  });
+
+  test('should consolidate mixed notes on dscc once opted in', () => {
+    seed('normal');
+    writeConfig(dir, {
+      ...DEFAULT_CONFIG,
+      autoConsolidate: { ...DEFAULT_CONFIG.autoConsolidate, dscc: true },
+    });
     const runAgent = agentReturning({ profile: [], ops: [] });
 
     const run = consolidate(deps({ runAgent, env: { KYOTEN_AGENT: 'dscc' } }));
 
-    expect(run.status).toBe('consolidated');
-    expect(runAgent).toHaveBeenCalled();
-  });
-
-  test('should defer on a dscc worker when a run was not dscc', () => {
-    seed();
-    appendJournal(dir, { status: 'applied', side: 'dscc' });
-    appendJournal(dir, { status: 'applied' });
-
-    const run = consolidate(deps({ env: { KYOTEN_AGENT: 'dscc' } }));
-
     expect(run).toMatchObject({
-      status: 'deferred',
+      status: 'consolidated',
       side: 'dscc',
-      foreign: ['unknown'],
+      crossSide: ['normal'],
+      crossSideAuto: true,
     });
+    expect(runAgent).toHaveBeenCalledTimes(1);
   });
 
-  test('should defer an agy worker on a run from another side', () => {
-    seed();
-    appendJournal(dir, { status: 'applied', side: 'normal' });
+  test('should consolidate mixed notes on agy when opted in and defer by default', () => {
+    seed('normal');
+    const session = 'dscc-1';
+    const note = add({
+      scope: 'user',
+      type: 'preference',
+      text: 'The user prefers examples in documentation.',
+      source: { via: 'extract', session, harness: 'claude' },
+    });
+    appendJournal(dir, {
+      at: NOW.toISOString(),
+      status: 'applied',
+      side: 'dscc',
+      agent: 'claude',
+      session,
+      changes: [{ action: 'added', id: note.id }],
+    });
+    const runAgent = agentReturning({ profile: [], ops: [] });
+    const agyEnv = {
+      ANTIGRAVITY_CONVERSATION_ID: 'agy-1',
+      KYOTEN_AGENT: 'agy',
+    };
+
+    expect(consolidate(deps({ runAgent, env: agyEnv }))).toMatchObject({
+      status: 'deferred',
+      policyAgent: 'agy',
+    });
+    expect(runAgent).not.toHaveBeenCalled();
+    writeConfig(dir, {
+      ...DEFAULT_CONFIG,
+      autoConsolidate: { ...DEFAULT_CONFIG.autoConsolidate, agy: true },
+    });
+    const run = consolidate(deps({ runAgent, env: agyEnv }));
+    expect(run).toMatchObject({
+      status: 'consolidated',
+      side: 'agy',
+      crossSide: ['normal', 'dscc'],
+      crossSideAuto: true,
+    });
+    expect(runAgent).toHaveBeenCalledTimes(1);
+
+    disableAgy();
+    const deferred = consolidate(deps({ runAgent, env: agyEnv }));
+    expect(deferred).toMatchObject({
+      status: 'deferred',
+      side: 'agy',
+      policy: 'disabled',
+      policyAgent: 'agy',
+    });
+    expect(runAgent).toHaveBeenCalledTimes(1);
+  });
+
+  test('should preview a dry run even when auto-consolidation is off', () => {
+    seed('dscc');
     const runAgent = agentReturning({ profile: [], ops: [] });
 
     const run = consolidate(
-      deps({
-        runAgent,
-        env: { ANTIGRAVITY_CONVERSATION_ID: 'agy-1', KYOTEN_AGENT: 'agy' },
-      })
+      deps({ dryRun: true, runAgent, env: { KYOTEN_AGENT: 'dscc' } })
     );
 
-    expect(run).toMatchObject({
+    expect(run).toMatchObject({ status: 'dry-run', side: 'dscc' });
+    expect(run.crossSide).toBeUndefined();
+    expect(runAgent).not.toHaveBeenCalled();
+  });
+
+  test('should allow disabling auto-consolidation for claude, codex, or dsh', () => {
+    seed();
+    writeConfig(dir, {
+      ...DEFAULT_CONFIG,
+      autoConsolidate: { ...DEFAULT_CONFIG.autoConsolidate, dsh: false },
+    });
+    const runAgent = agentReturning({ profile: [], ops: [] });
+
+    const deferred = consolidate(
+      deps({ runAgent, env: { KYOTEN_CALLER_HARNESS: 'dsh' } })
+    );
+    expect(deferred).toMatchObject({
       status: 'deferred',
-      side: 'agy',
-      foreign: ['normal'],
+      side: 'normal',
+      policy: 'disabled',
+      policyAgent: 'dsh',
     });
     expect(runAgent).not.toHaveBeenCalled();
   });
 
-  test('should consolidate an agy worker when every run was agy', () => {
+  test('should support explicit agent override and block foreign harnesses targeting agy', () => {
     seed();
-    appendJournal(dir, { status: 'applied', side: 'agy' });
     const runAgent = agentReturning({ profile: [], ops: [] });
 
-    const run = consolidate(
-      deps({
-        runAgent,
-        env: { ANTIGRAVITY_CONVERSATION_ID: 'agy-1', KYOTEN_AGENT: 'agy' },
-      })
+    const manualAgy = consolidate(
+      deps({ runAgent, agent: 'agy', env: {}, allowCrossSide: true })
     );
+    expect(manualAgy).toMatchObject({
+      status: 'consolidated',
+      agent: 'agy',
+      side: 'agy',
+    });
 
-    expect(run.status).toBe('consolidated');
-    expect(runAgent).toHaveBeenCalled();
+    expect(() =>
+      consolidate(
+        deps({
+          runAgent,
+          agent: 'agy',
+          env: { CLAUDE_CODE_SESSION_ID: 'c1' },
+        })
+      )
+    ).toThrow(/Google Antigravity Terms of Service/);
+
+    expect(() =>
+      consolidate(
+        deps({
+          runAgent,
+          agent: 'agy',
+          env: { KYOTEN_AGENT: 'dscc' },
+        })
+      )
+    ).toThrow(/Google Antigravity Terms of Service/);
+
+    expect(() =>
+      consolidate(deps({ runAgent, agent: 'gemini', env: {} }))
+    ).toThrow(/Invalid --agent/);
   });
 
   test('should record the agy side for a directly opened Antigravity session', () => {
-    seed();
-    appendJournal(dir, { status: 'applied', side: 'agy' });
+    writeConfig(dir, {
+      ...DEFAULT_CONFIG,
+      autoConsolidate: { ...DEFAULT_CONFIG.autoConsolidate, agy: true },
+    });
+    seed('agy');
     const runAgent = agentReturning({ profile: [], ops: [] });
 
     const run = consolidate(
@@ -811,8 +1320,7 @@ describe('consolidation on dscc', () => {
   });
 
   test('should consolidate across sides with --allow-cross-side and record them', () => {
-    seed();
-    appendJournal(dir, { status: 'applied', side: 'normal' });
+    seed('normal');
     const runAgent = agentReturning({ profile: [], ops: [] });
 
     const run = consolidate(
@@ -828,8 +1336,7 @@ describe('consolidation on dscc', () => {
   });
 
   test('should record the provider side on a cross-side dry run', () => {
-    seed();
-    appendJournal(dir, { status: 'applied', side: 'normal' });
+    seed('normal');
 
     const run = consolidate(
       deps({
@@ -864,11 +1371,15 @@ describe('consolidation on dscc', () => {
 
     const run = consolidate(deps());
 
-    expect(run).toMatchObject({ model: null, side: 'normal' });
+    expect(run).toMatchObject({ model: 'haiku', side: 'normal' });
   });
 
-  test('should reuse a dscc run model on a dscc worker', () => {
-    seed();
+  test('should use Haiku on a dscc worker when opted in', () => {
+    seed('dscc');
+    writeConfig(dir, {
+      ...DEFAULT_CONFIG,
+      autoConsolidate: { ...DEFAULT_CONFIG.autoConsolidate, dscc: true },
+    });
     appendJournal(dir, {
       status: 'applied',
       agent: 'claude',
@@ -878,7 +1389,7 @@ describe('consolidation on dscc', () => {
 
     const run = consolidate(deps({ env: { KYOTEN_AGENT: 'dscc' } }));
 
-    expect(run).toMatchObject({ model: 'deepseek-v4', side: 'dscc' });
+    expect(run).toMatchObject({ model: 'haiku', side: 'dscc' });
   });
 
   test('should still run a dsh consolidation on a dscc worker, but defer agy', () => {
@@ -897,8 +1408,22 @@ describe('consolidation on dscc', () => {
     });
   });
 
-  test('should fall back to KYOTEN_CALLER_HARNESS for detached workers without session env vars', () => {
+  test('should record the recipient side for an explicit dsh run from dscc', () => {
     seed();
+
+    const run = consolidate(
+      deps({ agent: 'dsh', env: { KYOTEN_AGENT: 'dscc' } })
+    );
+
+    expect(run).toMatchObject({ agent: 'dsh', side: 'normal' });
+  });
+
+  test('should fall back to KYOTEN_CALLER_HARNESS for detached workers without session env vars', () => {
+    writeConfig(dir, {
+      ...DEFAULT_CONFIG,
+      autoConsolidate: { ...DEFAULT_CONFIG.autoConsolidate, agy: true },
+    });
+    seed('agy');
     const runAgent = vi.fn(({ command }) => {
       if (command.args.includes('mcp')) {
         return {
@@ -935,18 +1460,93 @@ describe('consolidation on dscc', () => {
       side: 'normal',
     });
 
-    appendJournal(dir, { status: 'applied', side: 'normal' });
-    const agyDeferred = consolidate(
-      deps({ env: { KYOTEN_CALLER_HARNESS: 'agy' } })
+    const agyRun = consolidate(
+      deps({
+        runAgent: agentReturning({ profile: [], ops: [] }),
+        env: { KYOTEN_CALLER_HARNESS: 'agy' },
+      })
     );
-    expect(agyDeferred).toMatchObject({
-      status: 'deferred',
+    expect(agyRun).toMatchObject({
+      status: 'consolidated',
+      agent: 'agy',
       side: 'agy',
-      foreign: ['normal'],
     });
   });
 
+  test('should prefer KYOTEN_CALLER_HARNESS and dscc over inherited outer session IDs', () => {
+    seed();
+    const runAgent = agentReturning({ profile: [], ops: [] });
+
+    // claude launched inside an agy shell: KYOTEN_CALLER_HARNESS='claude' must win over ANTIGRAVITY_CONVERSATION_ID
+    const nestedClaude = consolidate(
+      deps({
+        runAgent,
+        env: {
+          ANTIGRAVITY_CONVERSATION_ID: 'outer-agy',
+          CLAUDE_CODE_SESSION_ID: 'inner-claude',
+          KYOTEN_CALLER_HARNESS: 'claude',
+        },
+      })
+    );
+    expect(nestedClaude).toMatchObject({
+      status: 'consolidated',
+      agent: 'claude',
+      side: 'normal',
+    });
+
+    // dscc launched inside a codex shell must stay on dscc even when both session markers are present
+    const nestedDscc = consolidate(
+      deps({
+        runAgent,
+        env: {
+          CODEX_THREAD_ID: 'outer-codex',
+          CLAUDE_CODE_SESSION_ID: 'inner-claude',
+          KYOTEN_AGENT: 'dscc',
+        },
+      })
+    );
+    expect(nestedDscc).toMatchObject({
+      status: 'deferred',
+      side: 'dscc',
+      policy: 'disabled',
+    });
+  });
+
+  test('should let --force override a disabled worker on mixed notes and record crossSideVia', () => {
+    seed('normal');
+    const runAgent = agentReturning({ profile: [], ops: [] });
+
+    const forced = consolidate(
+      deps({
+        runAgent,
+        force: true,
+        env: { KYOTEN_AGENT: 'dscc' },
+      })
+    );
+    expect(forced).toMatchObject({
+      status: 'consolidated',
+      side: 'dscc',
+      crossSide: ['normal'],
+      crossSideVia: '--force',
+    });
+    expect(runAgent).toHaveBeenCalledTimes(1);
+  });
+
+  test('should let --force override a disabled worker for its own side', () => {
+    seed('dscc');
+
+    const run = consolidate(
+      deps({ force: true, env: { KYOTEN_AGENT: 'dscc' } })
+    );
+
+    expect(run).toMatchObject({ status: 'consolidated', side: 'dscc' });
+  });
+
   test('should record the provider side on skipped off and nothing runs', () => {
+    writeConfig(dir, {
+      ...DEFAULT_CONFIG,
+      autoConsolidate: { ...DEFAULT_CONFIG.autoConsolidate, agy: true },
+    });
     const nothingRun = consolidate(
       deps({ env: { ANTIGRAVITY_CONVERSATION_ID: 'agy-1' } })
     );
@@ -999,8 +1599,11 @@ describe('consolidateLocked', () => {
   });
 
   test('should record the agent side when a directly opened agy consolidation fails', () => {
-    seed();
-    appendJournal(dir, { status: 'applied', side: 'agy' });
+    writeConfig(dir, {
+      ...DEFAULT_CONFIG,
+      autoConsolidate: { ...DEFAULT_CONFIG.autoConsolidate, agy: true },
+    });
+    seed('agy');
     const runAgent = agentReturning('', { code: 1, output: 'boom' });
 
     const run = consolidateLocked(
@@ -1009,6 +1612,23 @@ describe('consolidateLocked', () => {
         env: { ANTIGRAVITY_CONVERSATION_ID: 'agy-1' },
       })
     );
+
+    expect(run).toMatchObject({ status: 'failed', side: 'agy' });
+    expect(readJournal(dir).at(-1)).toMatchObject({
+      status: 'failed',
+      side: 'agy',
+    });
+  });
+
+  test('should record the explicit --agent side when a manual consolidation fails', () => {
+    writeConfig(dir, {
+      ...DEFAULT_CONFIG,
+      autoConsolidate: { ...DEFAULT_CONFIG.autoConsolidate, agy: true },
+    });
+    seed('agy');
+    const runAgent = agentReturning('', { code: 1, output: 'boom' });
+
+    const run = consolidateLocked(deps({ runAgent, agent: 'agy', env: {} }));
 
     expect(run).toMatchObject({ status: 'failed', side: 'agy' });
     expect(readJournal(dir).at(-1)).toMatchObject({

@@ -98,6 +98,7 @@ export function processHookInput(
       }),
       session: normalized.session_id ?? null,
       pendingAgents,
+      harness,
     });
   } catch {
     return harness === 'agy' ? agyAllow : null;

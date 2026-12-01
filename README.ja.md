@@ -95,7 +95,6 @@ pnpm check
 ```text
 .
 ├── .agents/
-│   ├── agents/              # Generated Antigravity role prompts (pnpm harness sync)
 │   ├── hooks.json           # Generated Antigravity hooks config
 │   └── skills/              # Skills: project-owned (tracked) + external (git-ignored)
 ├── .claude/
@@ -127,12 +126,12 @@ pnpm check
 
 ## 🤖 対応ハーネスとオーケストレーション
 
-| ハーネス                     | 指示ファイル                                             | スキルと連携機能                                                                            |
-| ---------------------------- | -------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
-| **Claude Code**              | `CLAUDE.md` → `@AGENTS.md`                               | `.claude/skills/` リンク、`.claude/settings.json`、フック、サブエージェント                 |
-| **Codex**                    | `AGENTS.md`                                              | `.agents/skills/`（ネイティブ対応）、`.codex/hooks.json`、`.codex/rules/`、`.codex/agents/` |
-| **Antigravity CLI (`agy`)**  | `AGENTS.md`（24,000 バイト以下）                         | `.agents/skills/`（ネイティブ対応）、`.agents/hooks.json`（6 イベント）、`.agents/agents/`  |
-| **DeepSeek Harness (`dsh`)** | `AGENTS.md`（`--patch .dsh/workspace.patch.yml` で起動） | `.agents/skills/`、`.dsh/hooks.json`、Claude フックブリッジ _（一部検証済み）_              |
+| ハーネス                     | 指示ファイル                                             | スキルと連携機能                                                                                  |
+| ---------------------------- | -------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| **Claude Code**              | `CLAUDE.md` → `@AGENTS.md`                               | `.claude/skills/` リンク、`.claude/settings.json`、フック、サブエージェント                       |
+| **Codex**                    | `AGENTS.md`                                              | `.agents/skills/`（ネイティブ対応）、`.codex/hooks.json`、`.codex/rules/`、`.codex/agents/`       |
+| **Antigravity CLI (`agy`)**  | `AGENTS.md`（24,000 バイト以下）                         | `.agents/skills/`（ネイティブ対応）、`.agents/hooks.json`（6 イベント）、組み込みサブエージェント |
+| **DeepSeek Harness (`dsh`)** | `AGENTS.md`（`--patch .dsh/workspace.patch.yml` で起動） | `.agents/skills/`、`.dsh/hooks.json`、Claude フックブリッジ _（一部検証済み）_                    |
 
 正規のソースファイルから各ハーネス設定を再生成するには `pnpm harness sync` を、設定が一致しているか確認するには `pnpm harness check` を実行します。`.githooks/` 内の git フックはすべてのハーネスに対してフォーマット、リント、Conventional Commits を強制し、`pnpm task status` は `SessionStart` が注入するものと同じ再開ブリーフを出力します。
 
@@ -186,6 +185,7 @@ pnpm memory add "The user prefers design first, then review." --scope user --typ
 pnpm memory recall "how do I merge this PR"   # preview what the hooks would inject
 pnpm memory personalize --presets   # set how agents talk to you (chat only, never code/commits)
 pnpm memory personalize --language "Japanese"   # keep your reply language even when writing in English
+pnpm memory personalize --guard ja              # send a reply that slipped out of Japanese back once (ja|zh|off)
 pnpm memory personalize --persona-file persona.md   # load a longer markdown persona
 # or edit memory/persona.md directly: pnpm memory init (and workspace:setup) apply your edits
 pnpm memory personalize --off       # pause saved response personalization
@@ -312,7 +312,7 @@ pnpm skills:link                                        # (re)link .agents/skill
 
 ### ロールプロンプト (`.claude/agents/`)
 
-正規のロールプロンプトは `.claude/agents/*.md` に配置され、`pnpm harness sync` によって `.codex/agents/*.toml` および `.agents/agents/*.md` へ同期されます：
+正規のロールプロンプトは `.claude/agents/*.md` に配置され、`pnpm harness sync` によって `.codex/agents/*.toml` へ同期されます（Antigravity CLI と DSH は組み込みサブエージェントから参照します）：
 
 | エージェント            | 役割                                                                              |
 | ----------------------- | --------------------------------------------------------------------------------- |

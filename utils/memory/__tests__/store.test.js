@@ -15,6 +15,7 @@ import {
   STALE_DAYS,
   USAGE_FILE,
   addNote,
+  archiveNote,
   checkNote,
   compareHlc,
   compareNoteIds,
@@ -33,6 +34,7 @@ import {
   readUsage,
   recordHits,
   replay,
+  restoreNote,
   setPinned,
   updateNote,
 } from '../store.js';
@@ -294,6 +296,21 @@ describe('memory store', () => {
         { supersedes: 7 },
         /supersedes field must be a note id/,
       ],
+      [
+        'a blocking trigger that is only a wildcard',
+        { triggers: ['*'], triggerMode: 'block' },
+        /blocking trigger needs a run of at least 4 characters/,
+      ],
+      [
+        'a blocking trigger too short to name a command',
+        { triggers: ['gh pr', 'l * s'], triggerMode: 'block' },
+        /blocking trigger needs a run of at least 4 characters besides spaces between \*s: "l \* s"/,
+      ],
+      [
+        'a blocking trigger whose letters are spread out by wildcards',
+        { triggers: ['*e*e*e*e*'], triggerMode: 'block' },
+        /run of at least 4 characters/,
+      ],
     ])('should refuse %s', (_label, over, message) => {
       const value = over === null ? null : input(/** @type {any} */ (over));
 
@@ -364,6 +381,57 @@ describe('memory store', () => {
       expect(merged.action).toBe('merged');
       expect(merged.note.type).toBe('fact');
       expect(merged.note.triggers).toEqual(['gh pr', 'graphql']);
+    });
+
+    test.each(
+      /** @type {Array<['inject' | 'block', 'inject' | 'block']>} */ ([
+        ['inject', 'block'],
+        ['block', 'inject'],
+      ])
+    )(
+      'should refuse to turn a %s note into %s through a near-duplicate',
+      (from, to) => {
+        const first = addNote(
+          dir,
+          input({ triggers: ['gh pr'], triggerMode: from })
+        );
+
+        const error = caught(() =>
+          addNote(
+            dir,
+            input({
+              text: PROXY_EDIT,
+              triggers: ['gh pr', 'graphql'],
+              triggerMode: to,
+            })
+          )
+        );
+
+        expect(error.code).toBe('invalid');
+        expect(error.message).toMatch(
+          `pnpm memory edit m1 --trigger-mode ${to} --trigger "gh pr" --trigger "graphql"`
+        );
+        expect(loadNotes(dir).notes[0]).toEqual(first.note);
+      }
+    );
+
+    test("should keep a blocking note's triggers when a near-duplicate brings others", () => {
+      addNote(dir, input({ triggers: ['gh pr'], triggerMode: 'block' }));
+
+      const merged = addNote(
+        dir,
+        input({
+          text: PROXY_EDIT,
+          triggers: ['git push'],
+          triggerMode: 'block',
+        })
+      );
+
+      expect(merged.note).toMatchObject({
+        text: PROXY_EDIT,
+        triggers: ['gh pr'],
+        triggerMode: 'block',
+      });
     });
 
     test('should pin the existing note when the duplicate asks for it', () => {
@@ -643,7 +711,7 @@ describe('memory store', () => {
       const built = loadNotes(dir);
       const cached = loadNotes(dir);
 
-      expect(built.stamp).toMatch(/^\d+:[\d.]+$/);
+      expect(built.stamp).toMatch(/^\d+:\d+:[\d.]+$/);
       expect(cached.stamp).toBe(built.stamp);
     });
 
@@ -747,6 +815,38 @@ describe('memory store', () => {
       op: 'add',
       at,
       note: { id, ...input(), ...over },
+    });
+
+    test('should preserve legacy blocking notes and updates from the journal', () => {
+      const legacy = { triggers: ['pwd'], triggerMode: 'block' };
+      const ops = [
+        add('m1', legacy),
+        add('m2'),
+        { op: 'update', id: 'm2', at, set: { text: PROXY_EDIT, ...legacy } },
+      ];
+      fs.mkdirSync(dir);
+      fs.writeFileSync(
+        path.join(dir, LOG_FILE),
+        ops.map((op) => JSON.stringify(op)).join('\n') + '\n'
+      );
+
+      const { notes, problems } = loadNotes(dir);
+
+      expect(problems).toEqual([]);
+      expect(notes).toMatchObject([
+        { id: 'm1', text: PROXY, ...legacy },
+        { id: 'm2', text: PROXY_EDIT, ...legacy },
+      ]);
+      expect(updateNote(dir, 'm1', { tags: ['proxy'] })).toMatchObject({
+        tags: ['proxy'],
+        ...legacy,
+      });
+      expect(() => updateNote(dir, 'm1', { triggers: ['*'] })).toThrow(
+        /blocking trigger needs/
+      );
+      expect(
+        updateNote(dir, 'm1', { triggers: ['git status'] }).triggers
+      ).toEqual(['git status']);
     });
 
     test('should apply ops in order', () => {
@@ -1136,6 +1236,99 @@ describe('memory store', () => {
         checked: '2026-11-24',
         status: 'active',
       });
+    });
+
+    test('should apply the newest archive or restore and newer cue and trigger-mode edits', () => {
+      const addOp = {
+        op: 'add',
+        opId: 'dev1-1',
+        at: '2026-11-20T10:00:00.000Z',
+        note: {
+          id: 'm-a3f1-1',
+          text: 'A fact both machines edit.',
+          scope: 'user',
+          repo: null,
+          type: 'fact',
+          tags: ['alpha'],
+          triggers: [],
+          source: { via: 'sync' },
+          pinned: false,
+          supersedes: null,
+        },
+      };
+      const archiveOp = {
+        op: 'archive',
+        opId: 'dev1-2',
+        id: 'm-a3f1-1',
+        at: '2026-11-21T10:00:00.000Z',
+      };
+      const restoreOp = {
+        op: 'restore',
+        opId: 'dev2-2',
+        id: 'm-a3f1-1',
+        at: '2026-11-22T10:00:00.000Z',
+      };
+      const newerCuesOp = {
+        op: 'update',
+        opId: 'dev2-3',
+        id: 'm-a3f1-1',
+        at: '2026-11-24T10:00:00.000Z',
+        set: { cues: ['newer cue'] },
+      };
+      const olderCuesOp = {
+        op: 'update',
+        opId: 'dev1-3',
+        id: 'm-a3f1-1',
+        at: '2026-11-23T10:00:00.000Z',
+        set: { cues: ['older cue'] },
+      };
+
+      // The restore arrives first; the older archive must not undo it.
+      const restored = replay([
+        restoreOp,
+        newerCuesOp,
+        addOp,
+        olderCuesOp,
+        archiveOp,
+      ]);
+      expect(restored.problems).toEqual([]);
+      expect(restored.notes[0]).toMatchObject({
+        status: 'active',
+        cues: ['newer cue'],
+        updated: '2026-11-24',
+        checked: '2026-11-24',
+      });
+      expect(restored.notes[0].archived).toBeUndefined();
+
+      const laterArchive = {
+        ...archiveOp,
+        opId: 'dev1-9',
+        at: '2026-11-25T10:00:00.000Z',
+      };
+      const archived = replay([addOp, laterArchive, restoreOp]);
+      expect(archived.notes[0]).toMatchObject({
+        status: 'archived',
+        archived: '2026-11-25',
+      });
+    });
+
+    test('should stamp an hlc on archive and restore once the log has one', () => {
+      const added = addNote(dir, input(), { deviceId: 'a3f19999' }).note;
+      const now = new Date('2027-06-01T00:00:00Z');
+      archiveNote(dir, added.id, now);
+      restoreNote(dir, added.id, new Date('2027-06-02T00:00:00Z'));
+      const ops = readLog(dir).ops;
+      const [archiveOp, restoreOp] = ops.slice(-2);
+      expect(archiveOp).toMatchObject({ op: 'archive', id: added.id });
+      expect(parseHlc(archiveOp.hlc)).not.toBeNull();
+      expect(parseHlc(restoreOp.hlc)).not.toBeNull();
+      expect(
+        compareHlc(
+          /** @type {string} */ (archiveOp.hlc),
+          /** @type {string} */ (restoreOp.hlc)
+        )
+      ).toBeLessThan(0);
+      expect(loadNotes(dir).notes[0].status).toBe('active');
     });
 
     test('should merge synced ops idempotently and refuse machine scope or secrets', () => {

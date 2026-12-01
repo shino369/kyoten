@@ -41,6 +41,7 @@ import {
   LOG_FILE,
   USAGE_FILE,
   addNote,
+  archiveNote,
   deleteNote,
   loadNotes,
   memoryDir,
@@ -432,7 +433,7 @@ describe('extract', () => {
 
     expect(code).toBe(0);
     expect(out).toMatch(
-      /^Would send sess-9 to the extraction model \(the agent's default model\):/
+      /^Would send sess-9 to the extraction model \(haiku\):/
     );
     expect(out).toContain('[user] Always answer me in English');
     expect(runAgent).not.toHaveBeenCalled();
@@ -781,13 +782,14 @@ describe('consolidate and undo', () => {
     expect(fs.existsSync(path.join(dir, 'profile.md'))).toBe(true);
   });
 
-  test('should send cross-side notes only with --allow-cross-side', () => {
+  test('should defer dscc by default and run with --allow-cross-side or opt-in', () => {
     const runAgent = agent({ profile: [], ops: [] });
     const env = { ...ENV, KYOTEN_AGENT: 'dscc' };
 
     const deferred = run(['consolidate'], { runAgent, env });
+    expect(deferred.out).toContain('auto-consolidation is off for dscc');
     expect(deferred.out).toContain(
-      'Fix: pnpm memory consolidate --allow-cross-side'
+      'Fix: pnpm memory set --auto-consolidate dscc=on (or one-shot: pnpm memory consolidate --allow-cross-side)'
     );
     expect(runAgent).not.toHaveBeenCalled();
 
@@ -796,7 +798,102 @@ describe('consolidate and undo', () => {
       env,
     });
     expect(allowed.out).toContain('because --allow-cross-side was given');
-    expect(runAgent).toHaveBeenCalled();
+    expect(runAgent).toHaveBeenCalledTimes(1);
+  });
+
+  test('should keep the explicit agent in the suggested one-shot retry', () => {
+    writeConfig(dir, {
+      ...DEFAULT_CONFIG,
+      autoConsolidate: { ...DEFAULT_CONFIG.autoConsolidate, agy: false },
+    });
+    const runAgent = agent({ profile: [], ops: [] });
+
+    const deferred = run(['consolidate', '--agent', 'agy'], {
+      runAgent,
+      env: {},
+    });
+
+    expect(deferred.out).toContain(
+      'pnpm memory consolidate --agent agy --allow-cross-side'
+    );
+    expect(runAgent).not.toHaveBeenCalled();
+  });
+
+  test('should require an explicit agent for manual runs with conflicting harness IDs', () => {
+    const runAgent = agent({ profile: [], ops: [] });
+    const env = { CODEX_THREAD_ID: 'outer', CLAUDE_CODE_SESSION_ID: 'inner' };
+
+    const deferred = run(['consolidate'], { runAgent, env });
+
+    expect(deferred.code).toBe(1);
+    expect(deferred.out).toMatch(/multiple agent harnesses.*\nFix: .*--agent/);
+    expect(runAgent).not.toHaveBeenCalled();
+  });
+
+  test('should allow --dry-run preview even when auto-consolidation is off', () => {
+    writeConfig(dir, {
+      ...DEFAULT_CONFIG,
+      autoConsolidate: { ...DEFAULT_CONFIG.autoConsolidate, agy: false },
+    });
+    const runAgent = agent({ profile: [], ops: [] });
+
+    const preview = run(['consolidate', '--agent', 'agy', '--dry-run'], {
+      runAgent,
+      env: {},
+    });
+
+    expect(preview.code).toBe(0);
+    expect(preview.out).toMatch(/^Would send the consolidation/);
+    expect(runAgent).not.toHaveBeenCalled();
+  });
+
+  test.each([['--allow-cross-side=false'], ['--allow-cross-side', 'false']])(
+    'should reject an explicit false value for cross-side consent (%j)',
+    (...args) => {
+      const runAgent = agent({ profile: [], ops: [] });
+
+      expect(() =>
+        run(['consolidate', '--agent', 'agy', ...args], { runAgent, env: {} })
+      ).toThrow();
+      expect(runAgent).not.toHaveBeenCalled();
+    }
+  );
+
+  test('should reject set-only consolidation flags before sending notes', () => {
+    const runAgent = agent({ profile: [], ops: [] });
+
+    expect(() =>
+      run(['consolidate', '--auto-consolidate', 'claude=off'], { runAgent })
+    ).toThrow(/--auto-consolidate is only supported on set/);
+    expect(runAgent).not.toHaveBeenCalled();
+  });
+
+  test('should allow manual consolidate --agent agy from a plain terminal and block other harnesses', () => {
+    const runAgent = agent({ profile: [], ops: [] });
+
+    const manual = run(['consolidate', '--agent', 'agy', '--force'], {
+      runAgent,
+      env: {},
+    });
+    expect(manual.code).toBe(0);
+    expect(runAgent).toHaveBeenCalledTimes(1);
+    expect(runAgent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        command: expect.objectContaining({ agent: 'agy' }),
+      })
+    );
+
+    for (const foreignEnv of [
+      { CLAUDE_CODE_SESSION_ID: 'c1' },
+      { CODEX_THREAD_ID: 'x1' },
+      { DSH_SESSION_ID: 'd1' },
+      { KYOTEN_AGENT: 'dscc' },
+    ]) {
+      expect(() =>
+        run(['consolidate', '--agent', 'agy'], { runAgent, env: foreignEnv })
+      ).toThrow(/Google Antigravity Terms of Service/);
+    }
+    expect(runAgent).toHaveBeenCalledTimes(1);
   });
 
   test('should print JSON, and exit 1 when consolidation failed', () => {
@@ -864,23 +961,27 @@ describe('consolidate and undo', () => {
     expect(json.consolidation).toEqual({
       last: NOW.toISOString(),
       due: null,
+      agent: 'claude',
+      autoEnabled: true,
+      tosBlockedBy: null,
       foreign: [],
     });
   });
 
-  test('should name the provider sides that need --allow-cross-side', () => {
+  test('should show when auto-consolidation is off for dscc in status', () => {
     appendJournal(dir, { status: 'applied', side: 'normal' });
 
     const out = run(['status'], {
       env: { ...ENV, KYOTEN_AGENT: 'dscc' },
     }).out;
 
+    expect(out).toMatch(/^Consolidation: .*auto-consolidation off for dscc/m);
     expect(out).toMatch(
-      /^Consolidation: .*notes from normal need --allow-cross-side$/m
+      /^Auto-consolidation: claude on, codex on, dsh on, agy off, dscc off$/m
     );
   });
 
-  test('should follow the agent that will run when naming the sides', () => {
+  test('should follow the agent that will run when reporting consolidation policy', () => {
     appendJournal(dir, { status: 'applied', side: 'normal' });
     writeConfig(dir, { ...DEFAULT_CONFIG, extractAgent: 'dsh' });
 
@@ -888,29 +989,37 @@ describe('consolidate and undo', () => {
       env: { ...ENV, KYOTEN_AGENT: 'dscc' },
     });
 
+    expect(json.consolidation.agent).toBe('dsh');
+    expect(json.consolidation.autoEnabled).toBe(true);
     expect(json.consolidation.foreign).toEqual([]);
   });
 
-  test('should name the sides for a directly opened Antigravity session', () => {
+  test('should report auto-consolidation disabled for Antigravity by default even with mixed notes', () => {
     appendJournal(dir, { status: 'applied', side: 'normal' });
 
-    const out = run(['status'], {
+    const json = runJson(['status'], {
       env: { ...ENV, ANTIGRAVITY_CONVERSATION_ID: 'agy-1' },
-    }).out;
+    });
 
-    expect(out).toMatch(
-      /^Consolidation: .*notes from normal need --allow-cross-side$/m
-    );
+    expect(json.consolidation.agent).toBe('agy');
+    expect(json.consolidation.autoEnabled).toBe(false);
+    expect(json.consolidation.foreign).toEqual(['unknown']);
   });
 
-  test('should name the sides when KYOTEN_CALLER_HARNESS identifies agy', () => {
+  test('should report when KYOTEN_CALLER_HARNESS identifies agy and agy is disabled', () => {
     appendJournal(dir, { status: 'applied', side: 'normal' });
+    writeConfig(dir, {
+      ...DEFAULT_CONFIG,
+      autoConsolidate: { ...DEFAULT_CONFIG.autoConsolidate, agy: false },
+    });
 
     const json = runJson(['status'], {
       env: { ...ENV, KYOTEN_CALLER_HARNESS: 'agy' },
     });
 
-    expect(json.consolidation.foreign).toEqual(['normal']);
+    expect(json.consolidation.agent).toBe('agy');
+    expect(json.consolidation.autoEnabled).toBe(false);
+    expect(json.consolidation.foreign).toEqual(['unknown']);
   });
 
   test('should say when consolidation is due', () => {
@@ -1141,7 +1250,7 @@ describe('personalize --compact and --audit', () => {
     run(['personalize', '--persona', 'Stored persona.']);
 
     expect(() => run(['personalize', '--audit'], { runAgent })).toThrow(
-      /Fix: use --agent codex\nFix: use --agent dsh\nFix: use --agent agy$/
+      /Fix: use --agent codex\nFix: use --agent dsh\nFix: use --agent agy\nFix: use --agent dscc$/
     );
   });
 
@@ -1464,6 +1573,25 @@ describe('personalize --compact and --audit', () => {
 });
 
 describe('status', () => {
+  test('should report foreign provenance for an archived task digest when auto-consolidation is off', () => {
+    save({
+      type: 'episode',
+      text: 'Completed setup of the sample workspace.',
+      source: { via: 'digest', task: 'sample' },
+    });
+    writeConfig(dir, {
+      ...DEFAULT_CONFIG,
+      autoConsolidate: { ...DEFAULT_CONFIG.autoConsolidate, agy: false },
+    });
+
+    const status = runJson(['status'], {
+      env: { ANTIGRAVITY_CONVERSATION_ID: 'agy-1' },
+      now: () => new Date('2027-01-01T00:00:00Z'),
+    });
+
+    expect(status.consolidation.foreign).toEqual(['unknown']);
+  });
+
   test('should be the default command', () => {
     expect(run([]).out).toBe(run(['status']).out);
   });
@@ -1537,7 +1665,27 @@ describe('status', () => {
       /^Personalization: on \(no settings, see pnpm memory personalize --presets\)$/m
     );
     expect(out).toMatch(/^Saving: on$/m);
-    expect(out).toMatch(/^Extraction model: the main session's model$/m);
+    expect(out).toMatch(
+      /^Extraction model: Haiku on Claude\/dscc; session model on other supported harnesses$/m
+    );
+    expect(out).not.toContain('--extract-agent dscc');
+  });
+
+  test('should show the agy Fix hint only when agy is targeted or active', () => {
+    const agyOut = run(['status'], {
+      env: { ANTIGRAVITY_CONVERSATION_ID: 'agy-1' },
+    }).out;
+    expect(agyOut).toContain('Fix: pnpm memory set --extract-agent dscc');
+
+    writeConfig(dir, { ...DEFAULT_CONFIG, extractAgent: 'dscc' });
+    expect(
+      run(['status'], { env: { ANTIGRAVITY_CONVERSATION_ID: 'agy-1' } }).out
+    ).not.toContain('--extract-agent dscc');
+
+    writeConfig(dir, { ...DEFAULT_CONFIG, extractAgent: null });
+    expect(
+      run(['status'], { env: { CLAUDE_CODE_SESSION_ID: 'claude-1' } }).out
+    ).not.toContain('--extract-agent dscc');
   });
 
   test('should show a session that is off', () => {
@@ -2349,6 +2497,43 @@ describe('history', () => {
 });
 
 describe('edit', () => {
+  test('should search the archive separately and restore a note to regular recall', () => {
+    const { note } = addNote(
+      dir,
+      {
+        text: 'The catalog keeps tofu specimens.',
+        scope: 'user',
+        type: 'fact',
+        tags: ['tofu'],
+      },
+      { now: new Date('2025-01-01') }
+    );
+    archiveNote(dir, note.id, NOW);
+
+    expect(runJson(['recall', 'tofu'])).toEqual([]);
+    expect(runJson(['recall', 'tofu', '--archived'])).toMatchObject([
+      { id: note.id, note: { status: 'archived' } },
+    ]);
+    expect(run(['show', note.id]).out).toContain('archived');
+    run(['restore', note.id]);
+    expect(runJson(['recall', 'tofu'])).toMatchObject([
+      { id: note.id, note: { status: 'active' } },
+    ]);
+  });
+  test('should store repeatable cues and recall a cue shared by common notes', () => {
+    const note = save({ text: 'Changes ship through the REST endpoint.' });
+    save({
+      text: 'PR discussion and PR labels are on the board.',
+      tags: ['PR'],
+    });
+
+    run(['edit', note.id, '--cue', 'create a PR', '--cue', 'PR']);
+
+    expect(run(['recall', 'create a PR']).out.split('\n')[0]).toContain(
+      note.id
+    );
+    expect(run(['show', note.id]).out).toContain('Cues: create a PR, PR');
+  });
   test('should change the text and announce it', () => {
     save();
 
@@ -2417,7 +2602,7 @@ describe('edit', () => {
     save();
 
     expect(() => run(['edit', 'm1'])).toThrow(
-      'Nothing to change: give new text, or --tags, --trigger, --type, --scope, --repo.'
+      'Nothing to change: give new text, or --tags, --cue, --trigger, --trigger-mode, --type, --scope, --repo.'
     );
   });
 
@@ -2513,6 +2698,38 @@ describe('pin, unpin, check', () => {
 });
 
 describe('personalize', () => {
+  test('should save the guard language with --guard and keep the other settings', () => {
+    run(['personalize', '--language', '日本語']);
+
+    expect(run(['personalize', '--guard', 'ja']).code).toBe(0);
+    expect(runJson(['personalize']).settings).toEqual({
+      language: '日本語',
+      guard: 'ja',
+    });
+    expect(run(['personalize']).out).toMatch(/Language guard: ja/);
+    expect(read(AGENTS_LOCAL_FILE)).not.toMatch(/guard/i);
+  });
+
+  test('should clear the guard language with --guard off', () => {
+    run(['personalize', '--language', '日本語', '--guard', 'zh']);
+
+    run(['personalize', '--guard', 'off']);
+
+    expect(runJson(['personalize']).settings).toEqual({ language: '日本語' });
+  });
+
+  test('should hint at --guard when a Language is set without it', () => {
+    expect(run(['personalize', '--language', '日本語']).out).toMatch(
+      /Language guard: off .*--guard ja\|zh/
+    );
+  });
+
+  test('should refuse a guard language it does not support', () => {
+    expect(() => run(['personalize', '--guard', 'ko'])).toThrow(
+      /guard takes ja or zh/
+    );
+  });
+
   test('should pause and restore the applied settings without editing the saved persona', () => {
     run(['init']);
     const file = path.join('memory', PERSONA_FILE);
@@ -2771,11 +2988,78 @@ describe('personalize', () => {
 });
 
 describe('set', () => {
+  test('should persist only extraction policy overrides and reset them', () => {
+    const result = run([
+      'set',
+      '--extract-agent',
+      'dscc',
+      '--auto-extract',
+      'agy=on',
+      '--auto-extract',
+      'codex=off',
+    ]);
+    expect(result.out).toMatch(
+      /^Auto-extraction: claude on, codex off, dsh on, agy on, dscc on$/m
+    );
+    expect(
+      JSON.parse(fs.readFileSync(path.join(dir, 'config.json'), 'utf8'))
+    ).toMatchObject({
+      extractAgent: 'dscc',
+      autoExtract: { agy: true, codex: false },
+    });
+    run(['set', '--auto-extract', 'agy=default']);
+    expect(readConfig(dir).autoExtract).toMatchObject({
+      agy: false,
+      codex: false,
+    });
+    run(['set', '--auto-extract', 'default']);
+    expect(readConfig(dir).autoExtract).toEqual(DEFAULT_CONFIG.autoExtract);
+  });
   test('should show the settings without flags', () => {
     expect(run(['set']).out).toBe(
-      "Memory agent: the session's own CLI\nExtraction model: the main session's model\nCore budget: 3000 characters (default)"
+      "Memory agent: the session's own CLI\nExtraction model: Haiku on Claude/dscc; session model on other supported harnesses\nCore budget: 3000 characters (default)\nAuto-consolidation: claude on, codex on, dsh on, agy off, dscc off\nAuto-extraction: claude on, codex on, dsh on, agy off, dscc on"
     );
   });
+
+  test('should toggle per-agent auto-consolidation and restore defaults', () => {
+    const enabled = run([
+      'set',
+      '--auto-consolidate',
+      'dscc=on',
+      '--auto-consolidate',
+      'agy=on',
+    ]);
+    expect(enabled.out).toMatch(
+      /^Auto-consolidation: claude on, codex on, dsh on, agy on, dscc on$/m
+    );
+    expect(readConfig(dir).autoConsolidate).toEqual({
+      claude: true,
+      codex: true,
+      dsh: true,
+      agy: true,
+      dscc: true,
+    });
+
+    run(['set', '--auto-consolidate', 'agy=default']);
+    expect(readConfig(dir).autoConsolidate).toMatchObject({
+      agy: false,
+      dscc: true,
+    });
+
+    run(['set', '--auto-consolidate', 'default']);
+    expect(readConfig(dir).autoConsolidate).toEqual(
+      DEFAULT_CONFIG.autoConsolidate
+    );
+  });
+
+  test.each(['dscc', 'gemini=on', 'dscc=maybe', '=on'])(
+    'should refuse invalid --auto-consolidate value %s',
+    (bad) => {
+      expect(() => run(['set', '--auto-consolidate', bad])).toThrow(
+        /Invalid --auto-consolidate value/
+      );
+    }
+  );
 
   test('should set the extraction model', () => {
     expect(run(['set', '--extract-model', 'claude-haiku-5-5']).out).toMatch(
@@ -3150,9 +3434,12 @@ describe('personalize --for (per-agent personas)', () => {
     expect(() => run(['personalize', ...args])).toThrow(message);
   });
 
-  test('should refuse --for on other commands', () => {
+  test('should refuse --for and --agent on unsupported commands', () => {
     expect(() => run(['list', '--for', 'ds'])).toThrow(
-      /--compact, --audit, --agent, and --for are only supported on personalize/
+      /--compact, --audit, and --for are only supported on personalize/
+    );
+    expect(() => run(['list', '--agent', 'codex'])).toThrow(
+      /--agent is only supported on personalize and consolidate/
     );
   });
 

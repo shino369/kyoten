@@ -20,8 +20,8 @@ export const SESSION_SOURCES = 'startup|resume|clear|compact';
 /** Antigravity file-edit tool names across model families. */
 export const AGY_EDIT_MATCHER =
   'edit_file|write_file|write_to_file|replace_file_content|multi_replace_file_content|sed_file|notebook_edit';
-/** Antigravity tools the guard hook checks (shell, read, edit). */
-export const AGY_GUARD_MATCHER = `run_command|read_file|view_file|${AGY_EDIT_MATCHER}`;
+/** Antigravity tools the guard hook checks (shell, read, edit, subagent). */
+export const AGY_GUARD_MATCHER = `run_command|read_file|view_file|invoke_subagent|${AGY_EDIT_MATCHER}`;
 const AGY_TOOL_EVENTS = new Set(['PreToolUse', 'PostToolUse']);
 
 /**
@@ -115,6 +115,15 @@ export const HOOKS = [
     codex: [{ event: 'Stop' }],
     dsh: [{ event: 'Stop' }],
     agy: [{ event: 'Stop' }],
+  },
+  {
+    id: 'language-guard',
+    script: 'utils/memory/language_guard.js',
+    timeout: 5,
+    // Needs last_assistant_message in the Stop input: Claude Code (also
+    // dscc) and Codex send it; the DSH bridge and Antigravity do not.
+    claude: [{ event: 'Stop' }],
+    codex: [{ event: 'Stop' }],
   },
   {
     id: 'task-loop-reset',

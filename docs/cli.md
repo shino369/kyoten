@@ -24,16 +24,18 @@ Run `pnpm docs:cli` to refresh this reference from the workspace CLI help. Run `
 ## `pnpm agent`
 
 ```text
-Usage: pnpm agent ask --agent claude|codex|dsh [options] "<prompt>" | -
+Usage: pnpm agent ask --agent claude|codex|dsh|dscc [options] "<prompt>" | -
 
 Runs one headless turn of another coding agent in this repository and prints
 its answer: a second opinion, a review, or a delegated question. Which agents
 are installed here: pnpm tools list
 Note: agy is intentionally excluded (Google Antigravity ToS forbids calling agy
 from other agent harnesses; agy may call other agents, never the reverse).
+dscc runs the claude CLI against the DeepSeek profile (Fix if missing:
+kyoten dscc --set-key), so no Anthropic login is needed.
 
 Options
-  --agent <name>       claude | codex | dsh (required)
+  --agent <name>       claude | codex | dsh | dscc (required)
   --write              Let the agent edit files (default: read-only). Prefer a
                        git worktree; in the main checkout it edits your tree
   --timeout-min <n>    Stop the agent after n minutes (default 10)
@@ -55,6 +57,7 @@ Exit code: the agent's exit code (1 when it was stopped by the timeout).
 Usage:
   pnpm harness sync    write the Codex/DSH/Antigravity files generated from utils/harness/hooks.js
   pnpm harness check   fail when a generated file or .claude/settings.json hooks differ from it
+  pnpm harness level [default|high]  show or set this checkout's native subagent level
   pnpm harness help    show this help (the default)
 ```
 
@@ -64,7 +67,7 @@ Usage:
 Usage: kyoten [--home <dir>] [--no-add-dir] [<agent>] [agent args…]
        kyoten [--home <dir>] <command> [options]
 
-kyoten 0.2.2 — start a coding agent in your kyoten workspace (the home)
+kyoten 0.2.6 — start a coding agent in your kyoten workspace (the home)
 
 Agents (the first word, default claude; --<agent> works too)
   claude    Claude Code
@@ -140,8 +143,14 @@ Options
                               fresh agents), fix confirmed must-fix/high
                               findings, at most 2 rounds (AGENTS.md §4.5);
                               needs every step done before the first round
-  --reviewer <name>           Agent for the reviewer and the triage (default:
-                              --agent; a different one gives a second opinion)
+  --reviewer <name>           Reviewer (claude|codex|dsh|agy|dscc; default: --agent)
+  --triage <name>             Triage agent (default: reviewer; none leaves findings open)
+  --reviewer-model <model>    Override the reviewer's model
+  --triage-model <model>      Override the triage model
+  --reviewer-effort <effort>  low|medium|high|xhigh|max (Codex or Antigravity)
+  --triage-effort <effort>    low|medium|high|xhigh|max (Codex or Antigravity)
+  --oneshot-review            Use self-contained, zero-tool prompts (default)
+  --no-oneshot-review         Allow review agents to read review files
   --max <n>                   Agent iterations at most (default 5; with
                               --review, per build or fix phase)
   --stall <n>                 Stop after n iterations in a row with no progress
@@ -173,20 +182,23 @@ Status
 
 Save and change
   add "<text>" --scope user|machine|repo --type preference|fact|howto|episode
-      [--repo <name|path>] [--tags a,b] [--trigger "<pattern>"]… [--pin] [--force]
+      [--repo <name|path>] [--tags a,b] [--cue "<phrase>"]… [--trigger "<pattern>"]…
+      [--trigger-mode inject|block] [--pin] [--force]
                                 Save a note and print its id. Secrets are refused; a
                                 near-duplicate is merged into the old note. A repo note
                                 defaults to the current repository (the task's --repo, else
                                 this folder). --force saves while saving is off
-  edit <id> ["<text>"] [--tags a,b] [--trigger "…"]… [--type …] [--scope …] [--repo …]
-                                Change a note (--tags and --trigger replace the old lists)
+  edit <id> ["<text>"] [--tags a,b] [--cue "…"]… [--trigger "…"]…
+      [--trigger-mode inject|block] [--type …] [--scope …] [--repo …]
+                                Change a note (--tags, --cue, and --trigger replace the old lists)
   rm <id> -m "why"              Delete a note (it stays in the journal)
   pin <id> · unpin <id>         Pinned notes are in every session's core block
   check <id>                    Mark a note confirmed today (no longer stale)
+  restore <id>                  Bring an archived note back into active recall
 
 Find
-  recall "<query>" [--scope …] [--repo …] [--limit N] [--failure]
-                                Search like the hooks do (--failure: the query is an error)
+  recall "<query>" [--scope …] [--repo …] [--limit N] [--failure] [--archived]
+                                Search like the hooks do (--archived searches archived notes)
   list [--scope …] [--type …] [--repo …] [--pinned] [--stale] [--all]
                                 Browse notes (--all includes deleted ones)
   show <id>                     A note with its source and history
@@ -194,19 +206,23 @@ Find
                                 The journal of changes, oldest first (default: the last 20)
 
 Extraction and consolidation
-  extract [<session>] [--dry-run]
+  extract [<session>] [--dry-run] [--force]
                                 Extract notes from the queued sessions now (the worker
                                 normally does this in the background). <session> extracts
                                 a session that is still open; --dry-run prints what would
-                                be sent to the model and changes nothing
+                                be sent to the model and changes nothing; --force overrides
+                                the selected agent's auto-extraction policy once
   inbox [--reset]               Changes extraction held back for you to review (they read
                                 like instructions); --reset clears the list
-  consolidate [--dry-run] [--force] [--allow-cross-side]
+  consolidate [--agent claude|codex|dsh|agy|dscc] [--dry-run] [--force] [--allow-cross-side]
                                 Tidy the notes and rewrite the profile now (normally weekly,
                                 in the background; never while saving is off, --force
-                                overrides for a manual run). Notes from another provider
-                                side defer; --allow-cross-side sends them to this
-                                session's provider anyway
+                                overrides for a manual run). Auto-consolidation defaults on
+                                for claude/codex/dsh and off for agy/dscc (pnpm memory set
+                                --auto-consolidate <agent>=on|off). When off, --allow-cross-side
+                                or --force overrides once (--dry-run always previews without
+                                sending). --agent selects the CLI for a manual run (other
+                                harnesses cannot pass --agent agy)
   undo [--dry-run]              Revert the last extraction, consolidation, import, or persona
                                 compaction (notes saved since are kept)
 
@@ -228,18 +244,21 @@ Settings
   personalize --presets         List the available presets
   personalize [--preset <name>] [--call-me …] [--about-me …] [--language …]
       [--persona … | --persona-file <file.md>] [--tone <text|preset>] [--traits a,b]
-      [--extra …] [--reset]
+      [--extra …] [--guard ja|zh|off] [--reset]
                                 Set how agents talk to you in conversations. An empty
-                                value clears a field. --persona-file reads the
+                                value clears a field. --guard turns on the Stop-time
+                                language guard for Japanese or Chinese (Claude Code and
+                                Codex): a reply mostly in another script is sent back
+                                once for a rewrite. --persona-file reads the
                                 persona from markdown (comments and heading marks
                                 dropped; the same 1,500-character limit). Keep the
                                 persona in memory/persona.md instead and pnpm memory init
                                 (or workspace:setup) applies your edits; persona changes
                                 here and by import rewrite it
   personalize [--persona … | --persona-file <file.md>] --compact [--dry-run]
-      [--agent claude|codex|dsh|agy] Shorten the persona to fit, then audit it in a fresh context.
+      [--agent claude|codex|dsh|agy|dscc] Shorten the persona to fit, then audit it in a fresh context.
                                 --dry-run writes only memory/persona.candidate.md
-  personalize [--persona … | --persona-file <file.md>] --audit [--agent claude|codex|dsh|agy]
+  personalize [--persona … | --persona-file <file.md>] --audit [--agent claude|codex|dsh|agy|dscc]
                                 Check the persona without changing it. Both commands default
                                 to the memory agent (pnpm memory set --extract-agent), else
                                 the session's own CLI, else Claude, and use
@@ -248,19 +267,25 @@ Settings
                                 MCP servers
   personalize --for claude|codex|ds|agy [--show | --reset]
       [--persona … | --persona-file <file.md>] [--compact [--dry-run] | --audit]
-                                One persona for the agents kyoten starts (ds: dsh and dscc;
-                                KYOTEN_AGENT), kept in memory/persona.<agent>.md, with the
-                                same limit, audit, and --agent as the default persona. The
+                                One persona per agent (ds: dsh and dscc; KYOTEN_AGENT,
+                                else the hook's harness), kept in
+                                memory/persona.<agent>.md, with the same limit, audit,
+                                and --agent as the default persona. The
                                 other settings stay the default ones; an agent without a
                                 file uses the default persona. --reset removes the file
                                 (a snapshot and tasks/.trash keep it; pnpm memory undo
                                 restores it). Pausing personalization (--off) wins
   personalize --off | --on      Pause or resume applying saved personalization across sessions.
                                 A new session loads the full settings after --on
-  set [--extract-agent claude|codex|dsh|agy|default] [--extract-model <model>|default]
+  set [--extract-agent claude|codex|dsh|agy|dscc|default] [--extract-model <model>|default]
       [--budget <characters>|default]
-                                Agent CLI and model for memory jobs (default: the session's
-                                own CLI and model), and core block budget
+      [--auto-consolidate <claude|codex|dsh|agy|dscc>=on|off|default]…
+      [--auto-extract <claude|codex|dsh|agy|dscc>=on|off|default]…
+                                Memory jobs use the session's CLI by default, with Haiku on
+                                Claude/dscc. Also sets the core budget and per-agent policies.
+                                Auto-consolidation defaults off for agy/dscc and on elsewhere.
+                                --auto-extract defaults to off for agy and on elsewhere;
+                                either policy accepts default to reset all five settings
   off [--session] · on [--session]
                                 Pause automatic saving everywhere, or for this session
                                 (incognito); recall still works
@@ -434,12 +459,21 @@ Work
                                 iteration cap is reached (default 5).
   review [--base <ref> | --folder] [--force]
                                 Code tasks: open the next review round (max 2) and write the
-                                brief + findings file for clean-context reviewers. Scope: the
+                                brief, findings file, and pre-computed diff patch for
+                                clean-context reviewers (round 2 also an incremental patch
+                                since round 1). Scope: the
                                 task's code (no git), else git changes since --base (default:
                                 the default branch as fetched, e.g. origin/main, else main;
                                 for work committed on it, the commit the task started from;
                                 an explicit --base is used as given). --folder: the task
                                 folder's code, this round and the next
+  review run [--base <ref> | --folder] [--force]
+      [--reviewer dscc|dsh|claude|codex|agy] [--reviewer-model <model>]
+      [--reviewer-effort low|medium|high|xhigh|max] [--triage dscc|dsh|claude|codex|agy|none]
+      [--triage-model <model>] [--triage-effort low|medium|high|xhigh|max]
+      [--mode oneshot|read] [--timeout-min <n>] [--no-record]
+                                Run a clean-context review (oneshot by default), skip triage
+                                for zero findings, and record the results
   review record [file]          Read the triaged findings table; CONFIRMED must-fix/high
                                 findings become fix: steps
   rm <path>…                    Delete files or folders inside this workspace or the task's
@@ -494,7 +528,7 @@ Options
   --json      Machine-readable output
   --help, -h  Show this help (also pnpm tools help)
 
-Call another agent: pnpm agent ask --agent claude|codex|dsh "…". Never put
+Call another agent: pnpm agent ask --agent claude|codex|dsh|dscc "…". Never put
 secrets in the registry; --env records env var names only.
 ```
 

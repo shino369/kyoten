@@ -882,8 +882,39 @@ describe('formatChange and formatRun', () => {
       })
     ).toEqual([
       'Consolidated memory:',
-      "  Sent notes from normal, unknown to this session's provider (dscc) because --allow-cross-side was given.",
+      '  Sent notes from normal, unknown to the selected provider (dscc) because --allow-cross-side was given.',
     ]);
+    expect(
+      formatRun({
+        job: 'consolidation',
+        status: 'consolidated',
+        side: 'dscc',
+        crossSide: ['normal'],
+        crossSideVia: '--force',
+        changes: [],
+        profile: 0,
+        quarantined: 0,
+        refused: 0,
+        invalid: [],
+      })
+    ).toEqual([
+      'Consolidated memory:',
+      '  Sent notes from normal to the selected provider (dscc) because --force was given.',
+    ]);
+    expect(
+      formatRun({
+        job: 'consolidation',
+        status: 'consolidated',
+        side: 'agy',
+        crossSide: ['normal'],
+        crossSideAuto: true,
+        changes: [],
+        profile: 0,
+        quarantined: 0,
+        refused: 0,
+        invalid: [],
+      })
+    ).toEqual(['Consolidated memory: nothing to change.']);
   });
 
   test('should report a consolidation that failed or had nothing to do', () => {
@@ -911,7 +942,7 @@ describe('formatChange and formatRun', () => {
         prompt: 'P',
       })[0]
     ).toBe(
-      "--allow-cross-side: notes from normal would go to this session's provider (dscc)."
+      '--allow-cross-side: notes from normal would go to the selected provider (dscc).'
     );
   });
 
@@ -976,11 +1007,60 @@ describe('extractCommand', () => {
   test('should refuse an agent without memory-job support', () => {
     expect(() =>
       extractCommand({ agent: 'gemini', model: null, rootDir: root })
-    ).toThrow(/claude, codex, dsh, agy \(got gemini\)/);
+    ).toThrow(/claude, codex, dsh, agy, dscc \(got gemini\)/);
   });
 });
 
 describe('extractEntry', () => {
+  test('should compare a proposed add with the closest note outside the extraction prompt', () => {
+    richSession();
+    const text =
+      'The release builder stores compressed bundles on a shared volume.';
+    addNote(dir, { scope: 'machine', type: 'fact', text }, { now: NOW });
+    const runAgent = agentReturning({ duplicates: [0] }).mockImplementationOnce(
+      agentReturning({
+        ops: [
+          {
+            op: 'ADD',
+            scope: 'machine',
+            type: 'fact',
+            text: 'The builder keeps compressed bundles for releases on the shared volume.',
+          },
+        ],
+      })
+    );
+
+    const run = extractEntry(queued(), deps({ runAgent }));
+
+    expect(runAgent).toHaveBeenCalledTimes(2);
+    expect(/** @type {any} */ (runAgent.mock.calls[1])[0].prompt).toContain(
+      text
+    );
+    expect(run.changes).toEqual([]);
+    expect(loadNotes(dir).notes).toHaveLength(1);
+  });
+
+  test('should flag a machine note naming the current repo without changing its scope', () => {
+    richSession();
+    const runAgent = agentReturning({
+      ops: [
+        {
+          op: 'ADD',
+          scope: 'machine',
+          type: 'fact',
+          text: 'The web repo compiles assets from a release manifest.',
+        },
+      ],
+    });
+
+    const run = extractEntry(queued(), deps({ runAgent }));
+
+    expect(run.quarantined).toBe(1);
+    expect(readInbox(dir)).toMatchObject([
+      { op: 'RESCOPE', changes: { scope: 'repo', repo: 'web' } },
+    ]);
+    expect(loadNotes(dir).notes[0].scope).toBe('machine');
+  });
   test('should send the condensed session and apply the answer', () => {
     richSession();
     const runAgent = agentReturning({ ops: [ADD_PNPM] });
@@ -990,7 +1070,7 @@ describe('extractEntry', () => {
     expect(run).toMatchObject({
       status: 'applied',
       session: SESSION,
-      model: 'us.anthropic.claude-opus-5-5',
+      model: 'haiku',
       from: 0,
       to: fs.statSync(transcript).size,
       changes: [
@@ -1008,10 +1088,7 @@ describe('extractEntry', () => {
     expect(call.timeoutMs).toBe(EXTRACT_TIMEOUT_MS);
     expect(call.cwd.startsWith(root)).toBe(true);
     expect(fs.existsSync(call.cwd)).toBe(false);
-    expect(call.command.args.slice(-2)).toEqual([
-      '--model',
-      'us.anthropic.claude-opus-5-5',
-    ]);
+    expect(call.command.args.slice(-2)).toEqual(['--model', 'haiku']);
   });
 
   test('should record the run, the offset, and re-render the core block', () => {
@@ -1151,7 +1228,7 @@ describe('extractEntry', () => {
       const call = lastCall(runAgent);
       expect(call.command.bin).toBe('codex');
       expect(call.prompt).toContain('[user] From now on use pnpm');
-      expect(call.command.args.slice(-2)).toEqual(['--model', 'gpt-5.5']);
+      expect(call.command.args.slice(-3)).toEqual(['--model', 'gpt-5.5', '-']);
     });
 
     test('should record claude as the agent of a Claude session', () => {
@@ -1161,11 +1238,15 @@ describe('extractEntry', () => {
 
       expect(run).toMatchObject({
         agent: 'claude',
-        model: 'us.anthropic.claude-opus-5-5',
+        model: 'haiku',
       });
     });
 
     test('should record the provider side on skipped missing, off, and trivial runs', () => {
+      writeConfig(dir, {
+        ...DEFAULT_CONFIG,
+        autoExtract: { ...DEFAULT_CONFIG.autoExtract, agy: true },
+      });
       const missingRun = extractEntry(
         queued({ harness: 'agy', kyotenAgent: null }),
         deps()
@@ -1225,6 +1306,7 @@ describe('extractEntry', () => {
         richSession();
         writeConfig(dir, {
           ...DEFAULT_CONFIG,
+          autoExtract: { ...DEFAULT_CONFIG.autoExtract, agy: true },
           extractAgent: /** @type {any} */ (agent),
         });
         const runAgent = answering();
@@ -1236,6 +1318,74 @@ describe('extractEntry', () => {
         expect(lastCall(runAgent).command.args).not.toContain('--model');
       }
     );
+
+    test('should keep agy sessions queued by default and allow a forced run from agy', () => {
+      writeTranscript([
+        {
+          type: 'USER_INPUT',
+          content: 'Explain how to run workspace checks. '.repeat(24),
+        },
+        {
+          type: 'PLANNER_RESPONSE',
+          content: 'The workspace checks run with pnpm check.',
+        },
+      ]);
+      const entry = queued({ harness: 'agy', kyotenAgent: 'agy' });
+      enqueue(dir, entry);
+      const runAgent = answering();
+      const env = { KYOTEN_CALLER_HARNESS: 'agy' };
+
+      expect(extractEntry(entry, deps({ runAgent, env }))).toMatchObject({
+        status: 'deferred',
+        policy: 'disabled',
+        policyAgent: 'agy',
+        side: 'agy',
+      });
+      expect(runAgent).not.toHaveBeenCalled();
+      expect(readQueue(dir)).toHaveLength(1);
+      expect(
+        extractEntry(entry, deps({ runAgent, env, force: true }))
+      ).toMatchObject({
+        status: 'applied',
+        agent: 'agy',
+      });
+      expect(runAgent).toHaveBeenCalledTimes(1);
+      expect(readQueue(dir)).toHaveLength(0);
+    });
+
+    test('should route an explicitly configured dscc extraction to the dscc profile with haiku', () => {
+      richSession();
+      const profile = path.join(path.dirname(dir), 'test-profile');
+      fs.writeFileSync(
+        profile,
+        'ANTHROPIC_BASE_URL=https://api.deepseek.com/anthropic\nANTHROPIC_AUTH_TOKEN=fixture-access-secret\n'
+      );
+      const entry = queued({ kyotenAgent: 'dscc' });
+      enqueue(dir, entry);
+      writeConfig(dir, { ...DEFAULT_CONFIG, extractAgent: 'dscc' });
+      const runAgent = answering();
+
+      const run = extractEntry(
+        entry,
+        deps({ runAgent, env: { DSCC_PROFILE: profile } })
+      );
+
+      expect(run).toMatchObject({
+        status: 'applied',
+        agent: 'dscc',
+        model: 'haiku',
+        side: 'dscc',
+      });
+      expect(readQueue(dir)).toHaveLength(0);
+      expect(lastCall(runAgent)).toMatchObject({
+        command: { agent: 'claude' },
+        env: { KYOTEN_AGENT: 'dscc' },
+      });
+      expect(lastCall(runAgent).command.args.slice(-2)).toEqual([
+        '--model',
+        'haiku',
+      ]);
+    });
 
     test('should defer agy extraction when triggered from another agent harness, while allowing agy -> others', () => {
       richSession();
@@ -1287,9 +1437,10 @@ describe('extractEntry', () => {
       const run = extractEntry(queued(), deps({ runAgent }));
 
       expect(run).toMatchObject({ agent: 'codex', model: 'gpt-5.5-mini' });
-      expect(lastCall(runAgent).command.args.slice(-2)).toEqual([
+      expect(lastCall(runAgent).command.args.slice(-3)).toEqual([
         '--model',
         'gpt-5.5-mini',
+        '-',
       ]);
     });
 
@@ -1312,7 +1463,7 @@ describe('extractEntry', () => {
       });
     });
 
-    test('should pass no model to claude for a Codex session', () => {
+    test('should use the Claude default model for a Codex session', () => {
       writeCodexSession();
       writeConfig(dir, { ...DEFAULT_CONFIG, extractAgent: 'claude' });
 
@@ -1321,7 +1472,7 @@ describe('extractEntry', () => {
         deps({ runAgent: answering() })
       );
 
-      expect(run).toMatchObject({ agent: 'claude', model: null });
+      expect(run).toMatchObject({ agent: 'claude', model: 'haiku' });
     });
 
     test('should name a replacement agent when the CLI is missing', () => {
@@ -1333,7 +1484,7 @@ describe('extractEntry', () => {
       expect(() =>
         extractEntry(queued({ harness: 'codex' }), deps({ runAgent }))
       ).toThrow(
-        /Fix: pnpm memory set --extract-agent claude\nFix: pnpm memory set --extract-agent dsh\nFix: pnpm memory set --extract-agent agy$/
+        /Fix: pnpm memory set --extract-agent claude\nFix: pnpm memory set --extract-agent dsh\nFix: pnpm memory set --extract-agent agy\nFix: pnpm memory set --extract-agent dscc$/
       );
     });
 
@@ -1367,7 +1518,7 @@ describe('extractEntry', () => {
       expect(() =>
         extractEntry(queued({ harness: 'codex' }), deps({ runAgent }))
       ).toThrow(
-        /Cannot verify Codex persona isolation[\s\S]*Fix: pnpm memory set --extract-agent claude\nFix: pnpm memory set --extract-agent dsh\nFix: pnpm memory set --extract-agent agy$/
+        /Cannot verify Codex persona isolation[\s\S]*Fix: pnpm memory set --extract-agent claude\nFix: pnpm memory set --extract-agent dsh\nFix: pnpm memory set --extract-agent agy\nFix: pnpm memory set --extract-agent dscc$/
       );
     });
 
@@ -1404,7 +1555,7 @@ describe('extractEntry', () => {
     expect(run.changes[0]).toMatchObject({ scope: 'repo', repo: 'web' });
   });
 
-  test('should work without any known folder or model', () => {
+  test('should use Haiku without any known folder or model', () => {
     writeTranscript([
       {
         type: 'user',
@@ -1418,7 +1569,7 @@ describe('extractEntry', () => {
 
     const call = /** @type {any} */ (runAgent.mock.calls[0])[0];
     expect(call.prompt).toContain('outside a repository');
-    expect(run.model).toBeNull();
+    expect(run.model).toBe('haiku');
   });
 
   test('should send the inbox the ops it held back, and count refusals', () => {
@@ -1543,7 +1694,7 @@ describe('extractEntry', () => {
 
     expect(run).toMatchObject({
       status: 'dry-run',
-      model: 'us.anthropic.claude-opus-5-5',
+      model: 'haiku',
     });
     expect(run.prompt).toContain('[user] From now on use pnpm');
     expect(runAgent).not.toHaveBeenCalled();
@@ -1640,7 +1791,11 @@ describe('provider sides', () => {
 
   test('should record the side of the agent that ran, not the session', () => {
     richSession();
-    writeConfig(dir, { ...DEFAULT_CONFIG, extractAgent: 'agy' });
+    writeConfig(dir, {
+      ...DEFAULT_CONFIG,
+      extractAgent: 'agy',
+      autoExtract: { ...DEFAULT_CONFIG.autoExtract, agy: true },
+    });
 
     const run = extractEntry(
       queued(),
@@ -1649,6 +1804,22 @@ describe('provider sides', () => {
 
     expect(run).toMatchObject({ status: 'applied', side: 'agy' });
     expect(readJournal(dir).map((entry) => entry.side)).toEqual(['agy']);
+  });
+
+  test('should record the DSH provider side even when the transcript is from DSCC', () => {
+    richSession();
+    writeConfig(dir, { ...DEFAULT_CONFIG, extractAgent: 'dsh' });
+
+    const run = extractEntry(
+      queued({ kyotenAgent: 'dscc' }),
+      deps({ env: DSCC, runAgent: agentReturning({ ops: [] }) })
+    );
+
+    expect(run).toMatchObject({
+      status: 'applied',
+      agent: 'dsh',
+      side: 'normal',
+    });
   });
 
   test('should extract an old entry without a side on a normal worker', () => {
@@ -1730,11 +1901,13 @@ describe('provider sides', () => {
         job: 'consolidation',
         session: 'consolidation',
         side: 'dscc',
+        policy: 'disabled',
+        policyAgent: 'dscc',
         foreign: ['normal', 'unknown'],
       })
     ).toEqual([
-      "Deferred the consolidation: notes from normal, unknown would go to this session's provider (dscc).",
-      'Fix: pnpm memory consolidate --allow-cross-side',
+      'Deferred the consolidation: auto-consolidation is off for dscc (notes include normal, unknown).',
+      'Fix: pnpm memory set --auto-consolidate dscc=on (or one-shot: pnpm memory consolidate --allow-cross-side)',
     ]);
     expect(
       formatRun({
@@ -1742,10 +1915,23 @@ describe('provider sides', () => {
         job: 'consolidation',
         session: 'consolidation',
         side: 'agy',
-        foreign: ['normal'],
+        policy: 'disabled',
+        policyAgent: 'agy',
       })
     ).toEqual([
-      "Deferred the consolidation: notes from normal would go to this session's provider (agy).",
+      'Deferred the consolidation: auto-consolidation is off for agy.',
+      'Fix: pnpm memory set --auto-consolidate agy=on (or one-shot: pnpm memory consolidate --allow-cross-side)',
+    ]);
+    expect(
+      formatRun({
+        status: 'deferred',
+        job: 'consolidation',
+        session: 'consolidation',
+        side: 'dscc',
+        foreign: ['normal', 'unknown'],
+      })
+    ).toEqual([
+      'Deferred the consolidation: notes from normal, unknown would go to the selected provider (dscc).',
       'Fix: pnpm memory consolidate --allow-cross-side',
     ]);
   });
@@ -2017,5 +2203,24 @@ describe('announcement', () => {
     expect(text).toContain('- 2 changes held for review');
     expect(text).toContain('gave up on 2 sessions');
     expect(text).not.toContain('Saved to memory');
+  });
+
+  test('should announce a failed consolidation once without injecting agent error output', () => {
+    journal({
+      at: '2026-11-20T12:00:00.000Z',
+      job: 'consolidation',
+      session: 'consolidation',
+      status: 'failed',
+      error:
+        'the consolidation agent exited with code 1: no auth\nFix: pnpm memory set --extract-agent dsh',
+    });
+
+    const text = announcement(dir) ?? '';
+
+    expect(text).toContain('Consolidation failed');
+    expect(text).toContain('memory/extract/journal.jsonl');
+    expect(text).not.toContain('no auth');
+    expect(text).not.toContain('--extract-agent dsh');
+    expect(announcement(dir)).toBeNull();
   });
 });

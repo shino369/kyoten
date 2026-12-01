@@ -25,6 +25,8 @@ export const TASK_SUBDIRS = [
   'translated',
   'tmp',
 ];
+/** Tool-owned subdirectories whose artifacts may hold secrets or review data. */
+export const PRIVATE_SUBDIRS = ['reviews', 'tmp'];
 
 /**
  * @typedef {import('./state.js').TaskState} TaskState
@@ -84,18 +86,19 @@ function isWindowsBusy(error, platform) {
  *
  * @param {string} file
  * @param {string | Buffer} content
- * @param {{ platform?: NodeJS.Platform, retryMs?: number }} [options]
+ * @param {{ platform?: NodeJS.Platform, retryMs?: number, beforeReplace?: () => void }} [options]
  */
 export function writeFileAtomic(
   file,
   content,
-  { platform = process.platform, retryMs = 2000 } = {}
+  { platform = process.platform, retryMs = 2000, beforeReplace } = {}
 ) {
   const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
   const deadline = Date.now() + retryMs;
   try {
     fs.writeFileSync(tmp, content, 'utf-8');
     for (;;) {
+      beforeReplace?.();
       try {
         fs.renameSync(tmp, file);
         return;
@@ -209,11 +212,24 @@ export function listTaskNames(rootDir) {
  * @returns {'codex' | 'dsh' | 'agy' | 'claude' | null}
  */
 export function sessionHarness(env) {
-  if (env.CODEX_THREAD_ID || env.CODEX_SESSION_ID) return 'codex';
-  if (env.DSH_SESSION_ID) return 'dsh';
-  if (env.ANTIGRAVITY_CONVERSATION_ID) return 'agy';
-  if (env.CLAUDE_CODE_SESSION_ID || env.CLAUDECODE === '1') return 'claude';
-  return null;
+  return sessionHarnesses(env)[0] ?? null;
+}
+
+/**
+ * All harnesses with session markers, in the usual precedence order.
+ *
+ * @param {NodeJS.ProcessEnv} env
+ * @returns {('codex' | 'dsh' | 'agy' | 'claude')[]}
+ */
+export function sessionHarnesses(env) {
+  /** @type {('codex' | 'dsh' | 'agy' | 'claude')[]} */
+  const harnesses = [];
+  if (env.CODEX_THREAD_ID || env.CODEX_SESSION_ID) harnesses.push('codex');
+  if (env.DSH_SESSION_ID) harnesses.push('dsh');
+  if (env.ANTIGRAVITY_CONVERSATION_ID) harnesses.push('agy');
+  if (env.CLAUDE_CODE_SESSION_ID || env.CLAUDECODE === '1')
+    harnesses.push('claude');
+  return harnesses;
 }
 
 /**
@@ -255,9 +271,13 @@ export function writeActive(rootDir, name) {
  */
 
 export const SESSIONS_DIR = '.sessions';
+/** @param {string} rootDir */
+export const sessionContextDir = (rootDir) =>
+  path.join(tasksRoot(rootDir), SESSIONS_DIR, '.context');
+
 /** Session ids become file names: letters, digits, dot, dash, underscore. */
 export const SESSION_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
-/** Bindings untouched this long are removed (SessionStart prunes them). */
+/** Session records untouched this long are removed (SessionStart prunes them). */
 export const SESSION_MAX_AGE_MS = 14 * 24 * 60 * 60 * 1000;
 
 /**
@@ -394,7 +414,7 @@ export function touchSession(rootDir, session, now = new Date()) {
 }
 
 /**
- * Remove bindings not written or touched for `maxAgeMs`.
+ * Remove bindings and context state not written or touched for `maxAgeMs`.
  *
  * @param {string} rootDir
  * @param {{ now?: number, maxAgeMs?: number }} [options]
@@ -404,15 +424,24 @@ export function pruneSessions(
   rootDir,
   { now = Date.now(), maxAgeMs = SESSION_MAX_AGE_MS } = {}
 ) {
-  const dir = path.join(tasksRoot(rootDir), SESSIONS_DIR);
-  if (!fs.existsSync(dir)) return 0;
+  const bindings = path.join(tasksRoot(rootDir), SESSIONS_DIR);
+  if (!fs.lstatSync(bindings, { throwIfNoEntry: false })?.isDirectory())
+    return 0;
+  const dirs = [bindings];
+  const context = sessionContextDir(rootDir);
+  if (fs.lstatSync(context, { throwIfNoEntry: false })?.isDirectory()) {
+    dirs.push(context);
+  }
   let removed = 0;
-  for (const entry of fs.readdirSync(dir)) {
-    if (!entry.endsWith('.json')) continue;
-    const file = path.join(dir, entry);
-    if (now - fs.statSync(file).mtimeMs > maxAgeMs) {
-      fs.rmSync(file, { force: true });
-      removed++;
+  for (const dir of dirs) {
+    for (const entry of fs.readdirSync(dir)) {
+      if (!entry.endsWith('.json')) continue;
+      const file = path.join(dir, entry);
+      const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+      if (stat?.isFile() && now - stat.mtimeMs > maxAgeMs) {
+        fs.rmSync(file, { force: true });
+        removed++;
+      }
     }
   }
   return removed;
@@ -594,6 +623,21 @@ export function appendNotes(dir, entry, separate) {
 }
 
 /**
+ * Create `dir` (and its parents) as a private directory: `0o700`, so another
+ * local user cannot read review artifacts or agent records. `mkdirSync`'s mode
+ * is masked by the umask, so POSIX gets an explicit `chmod`.
+ *
+ * @param {string} dir
+ * @param {NodeJS.Platform} [platform]  injectable for tests
+ * @returns {string} `dir`
+ */
+export function ensurePrivateDir(dir, platform = process.platform) {
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  if (platform !== 'win32') fs.chmodSync(dir, 0o700);
+  return dir;
+}
+
+/**
  * Scaffold a task directory from templates/task/.
  *
  * @param {{ rootDir: string, name: string, state: TaskState, acceptance: string, date: string, templatesDir?: string }} options
@@ -630,7 +674,10 @@ export function scaffoldTask({
   const notes = render(NOTES_FILE);
 
   fs.mkdirSync(dir, { recursive: true });
-  for (const sub of TASK_SUBDIRS) fs.mkdirSync(path.join(dir, sub));
+  for (const sub of TASK_SUBDIRS) {
+    if (PRIVATE_SUBDIRS.includes(sub)) ensurePrivateDir(path.join(dir, sub));
+    else fs.mkdirSync(path.join(dir, sub));
+  }
   fs.writeFileSync(path.join(dir, PLAN_FILE), plan, 'utf-8');
   fs.writeFileSync(path.join(dir, NOTES_FILE), notes, 'utf-8');
   saveState(dir, state);
