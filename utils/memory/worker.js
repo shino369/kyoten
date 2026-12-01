@@ -32,13 +32,25 @@ export function work(deps) {
   if (consolidationDue(deps.rootDir, { now: deps.now() })) {
     let stillDue = true;
     if (syncMode === 'full') {
+      let pullOk = true;
       try {
-        if (deps.syncPull) deps.syncPull();
-        else runAutoPull(deps.rootDir, { now: deps.now });
+        const pullRes = deps.syncPull
+          ? deps.syncPull()
+          : runAutoPull(deps.rootDir, { now: deps.now });
+        if (
+          pullRes &&
+          typeof pullRes === 'object' &&
+          'ok' in pullRes &&
+          pullRes.ok === false
+        ) {
+          pullOk = false;
+        }
       } catch {
-        // Pull failure must never crash the detached worker; continue best-effort.
+        pullOk = false;
       }
-      stillDue = Boolean(consolidationDue(deps.rootDir, { now: deps.now() }));
+      // Enforce "pull first" (design §4.6): skip automatic consolidation if pull failed.
+      stillDue =
+        pullOk && Boolean(consolidationDue(deps.rootDir, { now: deps.now() }));
     }
     if (stillDue) {
       consolidated = consolidateLocked(deps);

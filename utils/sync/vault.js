@@ -73,7 +73,8 @@ export const MAX_HLC_SKEW_MS = 24 * 60 * 60 * 1000;
 
 const DEVICES_FILE = 'devices.json';
 const DEVICES_SIG_FILE = 'devices.json.sig';
-const CONSOLIDATION_FILE = 'consolidation.json';
+const CONSOLIDATION_DIR = 'consolidation';
+const LEGACY_CONSOLIDATION_FILE = 'consolidation.json';
 const OPS_DIR = 'ops';
 const BATCH_FILE_RE = /^(\d+)\.enc\.json$/;
 const LEGACY_ID_RE = /^([mt])([1-9]\d*)$/;
@@ -282,15 +283,17 @@ export function isFirstPushConfirmed(rootDir) {
 }
 
 /**
- * Verify a signed `consolidation.json` record from the vault against `registry`.
- * Must be signed by an enrolled, non-revoked `full` device and not far in the future.
+ * Verify a signed consolidation record from the vault against `registry`.
+ * Must be signed by an enrolled, non-revoked `full` device, match `expectedDeviceId`
+ * when read from `consolidation/<deviceId>.json`, and not be far in the future.
  *
  * @param {unknown} raw
  * @param {DeviceRegistry} registry
  * @param {Date} now
+ * @param {string} [expectedDeviceId]
  * @returns {SharedConsolidation | null}
  */
-function verifyConsolidationRecord(raw, registry, now) {
+function verifyConsolidationRecord(raw, registry, now, expectedDeviceId) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const rec = /** @type {Record<string, unknown>} */ (raw);
   if (
@@ -300,6 +303,9 @@ function verifyConsolidationRecord(raw, registry, now) {
     typeof rec.deviceName !== 'string' ||
     typeof rec.signature !== 'string'
   ) {
+    return null;
+  }
+  if (expectedDeviceId !== undefined && rec.deviceId !== expectedDeviceId) {
     return null;
   }
   const ms = Date.parse(rec.at);
@@ -320,6 +326,68 @@ function verifyConsolidationRecord(raw, registry, now) {
     deviceId: author.deviceId,
     deviceName: author.name,
   };
+}
+
+/**
+ * Scan and verify all per-device `consolidation/<deviceId>.json` records in
+ * the vault (plus legacy `consolidation.json` if present) and return the newest.
+ *
+ * @param {string} vDir
+ * @param {DeviceRegistry} registry
+ * @param {Date} now
+ * @returns {{ latest: SharedConsolidation | null, refused: number, warnings: string[] }}
+ */
+function readVaultConsolidation(vDir, registry, now) {
+  /** @type {SharedConsolidation | null} */
+  let latest = null;
+  let refused = 0;
+  /** @type {string[]} */
+  const warnings = [];
+
+  const consDir = path.join(vDir, CONSOLIDATION_DIR);
+  if (fs.existsSync(consDir)) {
+    const entries = fs
+      .readdirSync(consDir, { withFileTypes: true })
+      .filter((e) => e.isFile() && e.name.endsWith('.json'))
+      .map((e) => e.name)
+      .sort();
+    for (const fileName of entries) {
+      const fileDeviceId = fileName.slice(0, -'.json'.length);
+      const verified = verifyConsolidationRecord(
+        readJsonOrNull(path.join(consDir, fileName)),
+        registry,
+        now,
+        fileDeviceId
+      );
+      if (!verified) {
+        refused += 1;
+        warnings.push(
+          `Refused invalid or unauthorized consolidation/${fileName} record in vault.`
+        );
+      } else {
+        latest = newerConsolidation(latest, verified);
+      }
+    }
+  }
+
+  const legacyPath = path.join(vDir, LEGACY_CONSOLIDATION_FILE);
+  if (fs.existsSync(legacyPath)) {
+    const verified = verifyConsolidationRecord(
+      readJsonOrNull(legacyPath),
+      registry,
+      now
+    );
+    if (!verified) {
+      refused += 1;
+      warnings.push(
+        `Refused invalid or unauthorized ${LEGACY_CONSOLIDATION_FILE} record in vault.`
+      );
+    } else {
+      latest = newerConsolidation(latest, verified);
+    }
+  }
+
+  return { latest, refused, warnings };
 }
 
 /**
@@ -1978,11 +2046,7 @@ export function pushSync(
 
   const candidateConsAt =
     consolidationAt ?? cursors.pendingConsolidationAt ?? null;
-  const existingVaultCons = verifyConsolidationRecord(
-    readJsonOrNull(path.join(vDir, CONSOLIDATION_FILE)),
-    registry,
-    now
-  );
+  const existingVaultCons = readVaultConsolidation(vDir, registry, now).latest;
   /** @type {SharedConsolidation | null} */
   let nextConsRecord = null;
   if (
@@ -2059,7 +2123,7 @@ export function pushSync(
         deviceId: nextConsRecord.deviceId,
         deviceName: nextConsRecord.deviceName,
       };
-      writeJson(path.join(vDir, CONSOLIDATION_FILE), {
+      writeJson(path.join(vDir, CONSOLIDATION_DIR, `${config.deviceId}.json`), {
         ...body,
         signature: signObject(body, identity.ed25519PrivateKey),
       });
@@ -2173,24 +2237,14 @@ export function pullSync(
 
   /** @type {SharedConsolidation | null} */
   let nextSharedConsolidation = cursors.sharedConsolidation ?? null;
-  const consPath = path.join(vDir, CONSOLIDATION_FILE);
-  if (fs.existsSync(consPath)) {
-    const verifiedCons = verifyConsolidationRecord(
-      readJsonOrNull(consPath),
-      registry,
-      now
+  const vaultCons = readVaultConsolidation(vDir, registry, now);
+  refused += vaultCons.refused;
+  preWarnings.push(...vaultCons.warnings);
+  if (vaultCons.latest) {
+    nextSharedConsolidation = newerConsolidation(
+      nextSharedConsolidation,
+      vaultCons.latest
     );
-    if (!verifiedCons) {
-      refused += 1;
-      preWarnings.push(
-        'Refused invalid or unauthorized consolidation.json record in vault.'
-      );
-    } else if (
-      !nextSharedConsolidation ||
-      Date.parse(verifiedCons.at) > Date.parse(nextSharedConsolidation.at)
-    ) {
-      nextSharedConsolidation = verifiedCons;
-    }
   }
 
   // Anti-truncation check: confirm every previously pulled peer stream still retains

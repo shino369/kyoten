@@ -101,6 +101,13 @@ export function logAutoEvent(rootDir, { action, ok, message, at }) {
   const dir = syncDir(rootDir);
   fs.mkdirSync(dir, { recursive: true });
   fs.appendFileSync(logPath(rootDir), `${JSON.stringify(entry)}\n`, 'utf-8');
+  if (ok) {
+    const prev = readAutoStatus(rootDir);
+    if (prev && !prev.ok && !prev.shown) {
+      // Preserve an unshown failure notice until the next SessionStart surfaces it.
+      return;
+    }
+  }
   writeFileAtomic(statusPath(rootDir), `${JSON.stringify(entry, null, 2)}\n`);
 }
 

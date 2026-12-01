@@ -183,4 +183,31 @@ describe('sync auto triggers', () => {
       shown: false,
     });
   });
+
+  test('logAutoEvent preserves an unshown failure notice when a later auto sync succeeds', () => {
+    seedSync('full');
+    logAutoEvent(root, {
+      action: 'push',
+      ok: false,
+      message: 'Auto push failed: transient outage',
+      at: '2026-12-01T00:00:00.000Z',
+    });
+    logAutoEvent(root, {
+      action: 'pull',
+      ok: true,
+      message: 'Pulled 0 op(s) across 0 batch(es).',
+      at: '2026-12-01T00:05:00.000Z',
+    });
+
+    // Failure notice was never shown yet, so SessionStart still surfaces it once
+    expect(consumeSyncNotice(root)).toBe(
+      '[Sync] Auto push failed: transient outage'
+    );
+    expect(consumeSyncNotice(root)).toBeNull();
+    const logLines = fs
+      .readFileSync(path.join(syncDir(root), AUTO_LOG_FILE), 'utf-8')
+      .trim()
+      .split('\n');
+    expect(logLines).toHaveLength(2);
+  });
 });

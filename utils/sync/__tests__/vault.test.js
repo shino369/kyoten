@@ -2093,9 +2093,13 @@ describe('sync vault', { timeout: 30_000 }, () => {
     pullSync(work, { now });
     expect(readSharedConsolidation(work)?.at).toBe(consAt);
 
-    // Tampered signature in consolidation.json is refused without overwriting cached timestamp
+    // Tampered signature in consolidation/<deviceId>.json is refused without overwriting cached timestamp
     mutateBareVault(vault, (dir) => {
-      const file = path.join(dir, 'consolidation.json');
+      const file = path.join(
+        dir,
+        'consolidation',
+        `${homeInit.config.deviceId}.json`
+      );
       const rec = JSON.parse(fs.readFileSync(file, 'utf-8'));
       rec.at = '2026-12-01T12:30:00.000Z';
       fs.writeFileSync(file, JSON.stringify(rec, null, 2));
@@ -2104,7 +2108,7 @@ describe('sync vault', { timeout: 30_000 }, () => {
     expect(tamperedPull.refused).toBeGreaterThanOrEqual(1);
     expect(readSharedConsolidation(laptop)?.at).toBe(consAt);
 
-    // Receive-enrolled device signing consolidation.json is refused
+    // Receive-enrolled device writing consolidation/<workId>.json is refused
     const workId = JSON.parse(
       fs.readFileSync(path.join(syncDir(work), 'identity.json'), 'utf-8')
     );
@@ -2115,8 +2119,14 @@ describe('sync vault', { timeout: 30_000 }, () => {
       deviceName: 'work-mac',
     };
     mutateBareVault(vault, (dir) => {
+      const target = path.join(
+        dir,
+        'consolidation',
+        `${workInit.config.deviceId}.json`
+      );
+      fs.mkdirSync(path.dirname(target), { recursive: true });
       fs.writeFileSync(
-        path.join(dir, 'consolidation.json'),
+        target,
         JSON.stringify(
           {
             ...badBody,
@@ -2131,6 +2141,93 @@ describe('sync vault', { timeout: 30_000 }, () => {
     const badPull = pullSync(laptop, { now });
     expect(badPull.refused).toBeGreaterThanOrEqual(1);
     expect(readSharedConsolidation(laptop)?.at).toBe(consAt);
+  }, 40_000);
+
+  test('should allow concurrent consolidation pushes from two full devices without git conflicts and pick the newest record', () => {
+    const vault = makeBareVault();
+    const home = makeWorkspace('ccons-home');
+    const laptop = makeWorkspace('ccons-laptop');
+    const work = makeWorkspace('ccons-work');
+
+    const homeInit = initSync(home, {
+      vault,
+      name: 'home-pc',
+      bootstrap: true,
+      mdmHint: false,
+    });
+    const laptopInit = initSync(laptop, {
+      vault,
+      name: 'laptop',
+      mode: 'full',
+      rootFingerprint: homeInit.rootFingerprint,
+      mdmHint: false,
+    });
+    const workInit = initSync(work, {
+      vault,
+      name: 'work-mac',
+      mode: 'receive',
+      rootFingerprint: homeInit.rootFingerprint,
+      mdmHint: false,
+    });
+    enrollDevice(home, { pubkey: laptopInit.publicDevice, mode: 'full' });
+    enrollDevice(home, { pubkey: workInit.publicDevice, mode: 'receive' });
+
+    // Sync laptop to same base commit
+    pullSync(laptop);
+
+    const t1 = '2026-12-01T12:00:00.000Z';
+    const t2 = '2026-12-01T12:05:00.000Z';
+    const now = new Date('2026-12-01T12:10:00.000Z');
+
+    // Home pushes concurrently while laptop is committing (simulating overlapping push window)
+    let homePushed = false;
+    const overlappingRun = (
+      /** @type {string} */ cmd,
+      /** @type {string[]} */ args,
+      /** @type {any} */ opts
+    ) => {
+      const res = spawnSync(cmd, args, opts);
+      if (!homePushed && args.includes('commit')) {
+        homePushed = true;
+        expect(pushSync(home, { now, consolidationAt: t1 }).pushed).toBe(true);
+      }
+      return res;
+    };
+    const laptopPush = pushSync(laptop, {
+      now,
+      consolidationAt: t2,
+      run: overlappingRun,
+    });
+    expect(homePushed).toBe(true);
+    expect(laptopPush.pushed).toBe(true);
+
+    // Work pulls both per-device files and picks the newest timestamp (laptop's t2)
+    const workPull = pullSync(work, { now });
+    expect(workPull.sharedConsolidation).toEqual({
+      at: t2,
+      deviceId: laptopInit.config.deviceId,
+      deviceName: 'laptop',
+    });
+    expect(
+      fs.existsSync(
+        path.join(
+          syncDir(work),
+          'vault',
+          'consolidation',
+          `${homeInit.config.deviceId}.json`
+        )
+      )
+    ).toBe(true);
+    expect(
+      fs.existsSync(
+        path.join(
+          syncDir(work),
+          'vault',
+          'consolidation',
+          `${laptopInit.config.deviceId}.json`
+        )
+      )
+    ).toBe(true);
   }, 40_000);
 
   test('should enforce repo allowlist on task digests for both structured source.repo and legacy Repo: text', () => {

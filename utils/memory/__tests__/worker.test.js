@@ -171,3 +171,50 @@ test('should run automatic sync push after extraction in full sync mode', () => 
   expect(work(deps({ syncPush }))).toEqual([]);
   expect(syncPush).toHaveBeenCalledTimes(1);
 });
+
+test('should skip automatic weekly consolidation in full sync mode when pre-consolidation pull fails', () => {
+  for (let i = 0; i < MIN_CHANGES; i++) {
+    addNote(
+      memoryDir(root),
+      {
+        scope: 'user',
+        type: 'preference',
+        text: `Preference ${i}: likes item${i}.`,
+      },
+      { now: NOW }
+    );
+  }
+  const syncRoot = path.join(memoryDir(root), 'sync');
+  fs.mkdirSync(syncRoot, { recursive: true });
+  fs.writeFileSync(
+    path.join(syncRoot, 'config.json'),
+    JSON.stringify({ version: 1, deviceId: 'aaaa1111', mode: 'full' })
+  );
+
+  const runAgent = vi.fn();
+  const syncPush = vi.fn();
+
+  // Case 1: pull throws (offline)
+  const thrown = work(
+    deps({
+      runAgent,
+      syncPull: vi.fn(() => {
+        throw new Error('offline');
+      }),
+      syncPush,
+    })
+  );
+  expect(thrown).toEqual([]);
+  expect(runAgent).not.toHaveBeenCalled();
+
+  // Case 2: pull returns { ok: false } (runAutoPull failure)
+  const failed = work(
+    deps({
+      runAgent,
+      syncPull: vi.fn(() => ({ ran: true, ok: false, error: 'offline' })),
+      syncPush,
+    })
+  );
+  expect(failed).toEqual([]);
+  expect(runAgent).not.toHaveBeenCalled();
+});

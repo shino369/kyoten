@@ -23,7 +23,7 @@ Your private git repository acts as a dumb store:
 
 - `devices.json` + `devices.json.sig`: device registry signed by the vault root Ed25519 key (device ids, names, Ed25519/X25519 public keys, enrolled mode `full` or `receive`, revocation timestamps, and registry epoch).
 - `ops/<deviceId>/<seq>.enc.json`: one append-only stream per device. Each batch is encrypted to every enrolled, non-revoked device (ephemeral X25519 + HKDF-SHA256 + ChaCha20-Poly1305), signed by its author's Ed25519 key, and hash-chained (`seq`, `prevHash`).
-- `consolidation.json`: small signed record of the last consolidation timestamp across machines.
+- `consolidation/<deviceId>.json`: small per-device signed record of the last consolidation timestamp across machines (per-device files avoid merge conflicts).
 
 ## Quick Start
 
@@ -91,7 +91,7 @@ pnpm sync repos rm kyoten
 
 ## Consolidation Across Machines
 
-- The last consolidation time is stored in the signed `consolidation.json` record in the vault rather than tracked independently per machine.
+- The last consolidation time is stored in signed per-device `consolidation/<deviceId>.json` records in the vault rather than tracked independently per machine.
 - On an automatic weekly run (`full` machines only), the worker pulls first, runs consolidation only if the last run anywhere is more than a week old, and pushes the updated notes and signed record right away.
 - `receive` machines never run automatic consolidation. Running `pnpm memory consolidate` manually there warns that the result stays local.
 - Manual `pnpm memory consolidate` always runs, printing a warning when a recent consolidation already ran locally or on another machine.
