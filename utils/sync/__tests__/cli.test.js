@@ -292,7 +292,16 @@ describe('sync cli', { timeout: 30_000 }, () => {
     const vault = makeBareVault();
     const ws = path.join(tmp, 'url-ws');
     fs.mkdirSync(memoryDir(ws), { recursive: true });
-    cli(ws, ['init', '--vault', vault, '--name', 'home', '--bootstrap']);
+    cli(ws, [
+      'init',
+      '--vault',
+      vault,
+      '--name',
+      'home',
+      '--mode',
+      'full',
+      '--bootstrap',
+    ]);
     const cfgPath = path.join(syncDir(ws), 'config.json');
     const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf-8'));
     cfg.vault = 'https://alice:super-secret-token@github.com/alice/vault.git';

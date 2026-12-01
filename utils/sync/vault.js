@@ -78,6 +78,7 @@ const LEGACY_CONSOLIDATION_FILE = 'consolidation.json';
 const OPS_DIR = 'ops';
 const VAULT_LOCK_DIR = 'vault-op';
 const VAULT_LOCK_TIMEOUT_MS = 30_000;
+const VAULT_LOCK_STALE_MS = 10 * 60_000;
 export const VAULT_LOCKED_RE = /^Sync is locked by another process/;
 const BATCH_FILE_RE = /^(\d+)\.enc\.json$/;
 const LEGACY_ID_RE = /^([mt])([1-9]\d*)$/;
@@ -219,7 +220,11 @@ function withVaultLock(
 ) {
   const lockDir = path.join(syncDir(rootDir), VAULT_LOCK_DIR);
   fs.mkdirSync(lockDir, { recursive: true });
-  return withLock(lockDir, fn, { label: 'Sync', timeoutMs });
+  return withLock(lockDir, fn, {
+    label: 'Sync',
+    timeoutMs,
+    staleMs: VAULT_LOCK_STALE_MS,
+  });
 }
 
 /**
