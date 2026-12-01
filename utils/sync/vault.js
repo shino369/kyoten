@@ -58,8 +58,10 @@ import {
   generateRootKeyPair,
   keyFingerprint,
   sha256Hex,
+  signObject,
   signRegistry,
   verifyBatchEnvelope,
+  verifyObject,
   verifyRegistry,
 } from './crypto.js';
 
@@ -71,6 +73,7 @@ export const MAX_HLC_SKEW_MS = 24 * 60 * 60 * 1000;
 
 const DEVICES_FILE = 'devices.json';
 const DEVICES_SIG_FILE = 'devices.json.sig';
+const CONSOLIDATION_FILE = 'consolidation.json';
 const OPS_DIR = 'ops';
 const BATCH_FILE_RE = /^(\d+)\.enc\.json$/;
 const LEGACY_ID_RE = /^([mt])([1-9]\d*)$/;
@@ -101,12 +104,15 @@ const V2_ID_RE = /^([mt])-([0-9a-f]{4,8})-([1-9]\d*)$/;
  *
  * @typedef {{ seq: number, lastHash: string }} StreamCursor
  * @typedef {{ epoch: number, hash: string }} RegistryWatermark
+ * @typedef {{ at: string, deviceId: string, deviceName: string }} SharedConsolidation
  *
  * @typedef {object} SyncCursors
  * @property {number} pushedLogOps
  * @property {string[]} [pushedOpIds]
  * @property {string | null} lastHlc
  * @property {RegistryWatermark | null} [registry]
+ * @property {SharedConsolidation | null} [sharedConsolidation]
+ * @property {string | null} [pendingConsolidationAt]
  * @property {Record<string, string>} pushedArtifacts
  * @property {StreamCursor} pushed
  * @property {Record<string, StreamCursor>} pulled
@@ -161,6 +167,88 @@ export function readSyncMode(rootDir) {
     return null;
   }
   return cfg.mode;
+}
+
+/**
+ * Read the locally cached shared consolidation record (from the vault) without
+ * touching git or the network. Returns null if sync is not initialized or no
+ * shared consolidation has been seen yet.
+ *
+ * @param {string} rootDir
+ * @returns {SharedConsolidation | null}
+ */
+export function readSharedConsolidation(rootDir) {
+  const data = /** @type {SyncCursors | null} */ (
+    readJsonOrNull(cursorsFile(rootDir))
+  );
+  const sc = data?.sharedConsolidation;
+  if (
+    sc &&
+    typeof sc === 'object' &&
+    typeof sc.at === 'string' &&
+    Number.isFinite(Date.parse(sc.at)) &&
+    typeof sc.deviceId === 'string' &&
+    typeof sc.deviceName === 'string'
+  ) {
+    return { at: sc.at, deviceId: sc.deviceId, deviceName: sc.deviceName };
+  }
+  return null;
+}
+
+/**
+ * Mark a local consolidation timestamp to be published as a signed record on
+ * the next `pushSync`. Best-effort no-op if sync is not initialized.
+ *
+ * @param {string} rootDir
+ * @param {string} at ISO timestamp
+ */
+export function recordPendingConsolidation(rootDir, at) {
+  if (!fs.existsSync(configFile(rootDir)) || !Number.isFinite(Date.parse(at))) {
+    return;
+  }
+  const cursors = readCursors(rootDir);
+  writeJson(cursorsFile(rootDir), { ...cursors, pendingConsolidationAt: at });
+}
+
+/**
+ * Verify a signed `consolidation.json` record from the vault against `registry`.
+ * Must be signed by an enrolled, non-revoked `full` device and not far in the future.
+ *
+ * @param {unknown} raw
+ * @param {DeviceRegistry} registry
+ * @param {Date} now
+ * @returns {SharedConsolidation | null}
+ */
+function verifyConsolidationRecord(raw, registry, now) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const rec = /** @type {Record<string, unknown>} */ (raw);
+  if (
+    rec.version !== 1 ||
+    typeof rec.at !== 'string' ||
+    typeof rec.deviceId !== 'string' ||
+    typeof rec.deviceName !== 'string' ||
+    typeof rec.signature !== 'string'
+  ) {
+    return null;
+  }
+  const ms = Date.parse(rec.at);
+  if (!Number.isFinite(ms) || ms > now.getTime() + MAX_HLC_SKEW_MS) {
+    return null;
+  }
+  const author = registry.devices.find((d) => d.deviceId === rec.deviceId);
+  if (!author || author.revokedAt || author.mode !== 'full') return null;
+  const body = {
+    version: 1,
+    at: rec.at,
+    deviceId: rec.deviceId,
+    deviceName: rec.deviceName,
+  };
+  if (!verifyObject(body, rec.signature, author.ed25519PublicKey)) return null;
+  return {
+    at: rec.at,
+    deviceId: author.deviceId,
+    deviceName: author.name,
+  };
 }
 
 /**
@@ -459,6 +547,19 @@ function readCursors(rootDir) {
       data.registry.hash.length === 64
         ? { epoch: data.registry.epoch, hash: data.registry.hash }
         : null;
+    const sc =
+      data.sharedConsolidation &&
+      typeof data.sharedConsolidation === 'object' &&
+      typeof data.sharedConsolidation.at === 'string' &&
+      Number.isFinite(Date.parse(data.sharedConsolidation.at)) &&
+      typeof data.sharedConsolidation.deviceId === 'string' &&
+      typeof data.sharedConsolidation.deviceName === 'string'
+        ? {
+            at: data.sharedConsolidation.at,
+            deviceId: data.sharedConsolidation.deviceId,
+            deviceName: data.sharedConsolidation.deviceName,
+          }
+        : null;
     return {
       pushedLogOps: Number.isInteger(data.pushedLogOps) ? data.pushedLogOps : 0,
       pushedOpIds: Array.isArray(data.pushedOpIds)
@@ -469,6 +570,12 @@ function readCursors(rootDir) {
           ? data.lastHlc
           : null,
       registry: reg,
+      sharedConsolidation: sc,
+      pendingConsolidationAt:
+        typeof data.pendingConsolidationAt === 'string' &&
+        Number.isFinite(Date.parse(data.pendingConsolidationAt))
+          ? data.pendingConsolidationAt
+          : null,
       pushedArtifacts: data.pushedArtifacts ?? {},
       pushed: normalizeStreamCursor(data.pushed),
       pulled: data.pulled ?? {},
@@ -479,6 +586,8 @@ function readCursors(rootDir) {
     pushedOpIds: [],
     lastHlc: null,
     registry: null,
+    sharedConsolidation: null,
+    pendingConsolidationAt: null,
     pushedArtifacts: {},
     pushed: { seq: 0, lastHash: GENESIS_HASH },
     pulled: {},
@@ -1657,11 +1766,11 @@ function collectOutgoing(rootDir, config, cursors, now = new Date()) {
  * Refuses in `off` or `receive` mode.
  *
  * @param {string} rootDir
- * @param {{ dryRun?: boolean, now?: Date, run?: Spawn }} [options]
+ * @param {{ dryRun?: boolean, now?: Date, run?: Spawn, consolidationAt?: string }} [options]
  */
 export function pushSync(
   rootDir,
-  { dryRun = false, now = new Date(), run = crossSpawn() } = {}
+  { dryRun = false, now = new Date(), run = crossSpawn(), consolidationAt } = {}
 ) {
   const config = readSyncConfig(rootDir);
   if (config.mode === 'off') {
@@ -1706,57 +1815,116 @@ export function pushSync(
     payload.personas !== undefined ||
     payload.instructions !== undefined;
 
-  if (!hasChanges) {
+  const candidateConsAt =
+    consolidationAt ?? cursors.pendingConsolidationAt ?? null;
+  const existingVaultCons = verifyConsolidationRecord(
+    readJsonOrNull(path.join(vDir, CONSOLIDATION_FILE)),
+    registry,
+    now
+  );
+  /** @type {SharedConsolidation | null} */
+  let nextConsRecord = null;
+  if (
+    typeof candidateConsAt === 'string' &&
+    Number.isFinite(Date.parse(candidateConsAt)) &&
+    (!existingVaultCons ||
+      Date.parse(candidateConsAt) > Date.parse(existingVaultCons.at))
+  ) {
+    nextConsRecord = {
+      at: candidateConsAt,
+      deviceId: config.deviceId,
+      deviceName: me.name,
+    };
+  }
+
+  if (!hasChanges && !nextConsRecord) {
     return {
       dryRun,
       deviceId: config.deviceId,
       pushed: false,
       batch: null,
+      consolidation: null,
     };
   }
 
-  const recipients = registry.devices.filter((d) => !d.revokedAt);
-  const prev = cursors.pushed;
-  const seq = prev.seq + 1;
-  const header = {
-    version: 1,
-    deviceId: config.deviceId,
-    epoch: registry.epoch,
-    seq,
-    prevHash: prev.lastHash,
-    createdAt: now.toISOString(),
-  };
-  const envelope = encryptBatch({
-    payload,
-    header,
-    recipients: recipients.map((r) => ({
-      deviceId: r.deviceId,
-      x25519PublicKey: r.x25519PublicKey,
-    })),
-    authorPrivateKey: identity.ed25519PrivateKey,
-  });
+  let batchSummary = null;
+  let nextPushedCursor = cursors.pushed;
+  if (hasChanges) {
+    const recipients = registry.devices.filter((d) => !d.revokedAt);
+    const prev = cursors.pushed;
+    const seq = prev.seq + 1;
+    const header = {
+      version: 1,
+      deviceId: config.deviceId,
+      epoch: registry.epoch,
+      seq,
+      prevHash: prev.lastHash,
+      createdAt: now.toISOString(),
+    };
+    const envelope = encryptBatch({
+      payload,
+      header,
+      recipients: recipients.map((r) => ({
+        deviceId: r.deviceId,
+        x25519PublicKey: r.x25519PublicKey,
+      })),
+      authorPrivateKey: identity.ed25519PrivateKey,
+    });
+    if (!dryRun) {
+      const file = path.join(
+        vDir,
+        OPS_DIR,
+        config.deviceId,
+        `${String(seq).padStart(6, '0')}.enc.json`
+      );
+      writeJson(file, envelope);
+    }
+    nextPushedCursor = { seq, lastHash: envelope.batchHash };
+    batchSummary = {
+      seq,
+      ops: payload.ops.length,
+      hasPersonalization: payload.personalization !== undefined,
+      personas: Object.keys(payload.personas ?? {}),
+      hasInstructions: payload.instructions !== undefined,
+      recipients: recipients.map((r) => r.deviceId),
+    };
+  }
 
   if (!dryRun) {
-    const file = path.join(
-      vDir,
-      OPS_DIR,
-      config.deviceId,
-      `${String(seq).padStart(6, '0')}.enc.json`
-    );
-    writeJson(file, envelope);
+    if (nextConsRecord) {
+      const body = {
+        version: 1,
+        at: nextConsRecord.at,
+        deviceId: nextConsRecord.deviceId,
+        deviceName: nextConsRecord.deviceName,
+      };
+      writeJson(path.join(vDir, CONSOLIDATION_FILE), {
+        ...body,
+        signature: signObject(body, identity.ed25519PrivateKey),
+      });
+    }
     gitCommitAndPush(
       run,
       vDir,
-      `chore(sync): push batch ${seq} from ${config.deviceId}`
+      batchSummary
+        ? `chore(sync): push batch ${batchSummary.seq} from ${config.deviceId}`
+        : `chore(sync): record consolidation from ${config.deviceId}`
     );
+    const effectiveShared =
+      nextConsRecord ??
+      existingVaultCons ??
+      cursors.sharedConsolidation ??
+      null;
     writeJson(cursorsFile(rootDir), {
       ...cursors,
       registry: registryState,
+      sharedConsolidation: effectiveShared,
+      pendingConsolidationAt: null,
       pushedLogOps: nextLogOps,
       pushedOpIds: nextPushedOpIds,
       lastHlc: nextLastHlc,
       pushedArtifacts: nextArtifacts,
-      pushed: { seq, lastHash: envelope.batchHash },
+      pushed: nextPushedCursor,
     });
   }
 
@@ -1764,14 +1932,8 @@ export function pushSync(
     dryRun,
     deviceId: config.deviceId,
     pushed: !dryRun,
-    batch: {
-      seq,
-      ops: payload.ops.length,
-      hasPersonalization: payload.personalization !== undefined,
-      personas: Object.keys(payload.personas ?? {}),
-      hasInstructions: payload.instructions !== undefined,
-      recipients: recipients.map((r) => r.deviceId),
-    },
+    batch: batchSummary,
+    consolidation: nextConsRecord,
   };
 }
 
@@ -1832,6 +1994,28 @@ export function pullSync(
   let skippedBatches = 0;
   /** @type {string[]} */
   const preWarnings = [];
+
+  /** @type {SharedConsolidation | null} */
+  let nextSharedConsolidation = cursors.sharedConsolidation ?? null;
+  const consPath = path.join(vDir, CONSOLIDATION_FILE);
+  if (fs.existsSync(consPath)) {
+    const verifiedCons = verifyConsolidationRecord(
+      readJsonOrNull(consPath),
+      registry,
+      now
+    );
+    if (!verifiedCons) {
+      refused += 1;
+      preWarnings.push(
+        'Refused invalid or unauthorized consolidation.json record in vault.'
+      );
+    } else if (
+      !nextSharedConsolidation ||
+      Date.parse(verifiedCons.at) > Date.parse(nextSharedConsolidation.at)
+    ) {
+      nextSharedConsolidation = verifiedCons;
+    }
+  }
 
   // Anti-truncation check: confirm every previously pulled peer stream still retains
   // its saved head sequence and matching authenticated batchHash in the vault.
@@ -2167,6 +2351,7 @@ export function pullSync(
       personalizationUpdated: willPersonalize,
       personasUpdated: personaKeys,
       instructionsUpdated: willInstructions,
+      sharedConsolidation: nextSharedConsolidation,
       snapshot: null,
       warnings: preWarnings,
     };
@@ -2237,6 +2422,7 @@ export function pullSync(
   writeJson(cursorsFile(rootDir), {
     ...cursors,
     registry: registryState,
+    sharedConsolidation: nextSharedConsolidation,
     lastHlc: nextLastHlc,
     pushedArtifacts: nextPushedArtifacts,
     pulled: nextPulled,
@@ -2254,6 +2440,7 @@ export function pullSync(
     personalizationUpdated: willPersonalize,
     personasUpdated: personaKeys,
     instructionsUpdated: willInstructions,
+    sharedConsolidation: nextSharedConsolidation,
     snapshot,
     warnings,
   };

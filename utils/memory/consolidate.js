@@ -52,6 +52,7 @@ import {
   readUsage,
   replay,
 } from './store.js';
+import { readSharedConsolidation, readSyncMode } from '../sync/vault.js';
 import { jaccard, termSet } from './tokenize.js';
 
 export const CONSOLIDATED_FILE = 'consolidated.json';
@@ -116,6 +117,32 @@ function writeConsolidated(dir, state) {
 }
 
 /**
+ * The latest known consolidation run across this machine and the sync vault
+ * (purely local file reads — never spawns git or touches the network).
+ *
+ * @param {string} rootDir
+ * @returns {{ at: string | null, source: 'local' | 'remote' | null, machine: string | null }}
+ */
+export function lastConsolidationInfo(rootDir) {
+  const dir = memoryDir(rootDir);
+  const localAt = readConsolidated(dir)?.at ?? null;
+  const shared = readSharedConsolidation(rootDir);
+  const localMs = typeof localAt === 'string' ? Date.parse(localAt) : NaN;
+  const sharedMs = shared ? Date.parse(shared.at) : NaN;
+  if (
+    shared &&
+    Number.isFinite(sharedMs) &&
+    (!Number.isFinite(localMs) || sharedMs > localMs)
+  ) {
+    return { at: shared.at, source: 'remote', machine: shared.deviceName };
+  }
+  if (Number.isFinite(localMs) && typeof localAt === 'string') {
+    return { at: localAt, source: 'local', machine: null };
+  }
+  return { at: null, source: null, machine: null };
+}
+
+/**
  * Why a consolidation is due now, or null.
  *
  * @param {string} rootDir
@@ -125,7 +152,10 @@ function writeConsolidated(dir, state) {
 export function consolidationDue(rootDir, { now = new Date() } = {}) {
   const dir = memoryDir(rootDir);
   if (!fs.existsSync(dir)) return null;
+  // A receive-only sync machine never runs automatic consolidation.
+  if (readSyncMode(rootDir) === 'receive') return null;
   const state = readConsolidated(dir);
+  const latestAt = lastConsolidationInfo(rootDir).at ?? undefined;
   /** @param {string | undefined} iso */
   const since = (iso) =>
     typeof iso === 'string' ? now.getTime() - Date.parse(iso) : Infinity;
@@ -139,10 +169,10 @@ export function consolidationDue(rootDir, { now = new Date() } = {}) {
     return null;
   }
   const changes = countOps(dir) - (state?.ops ?? 0);
-  if (since(state?.at) >= WEEK_MS && (changes >= MIN_CHANGES || state?.cursor))
+  if (since(latestAt) >= WEEK_MS && (changes >= MIN_CHANGES || state?.cursor))
     return 'weekly';
   if (
-    since(state?.at) >= DAY_MS &&
+    since(latestAt) >= DAY_MS &&
     renderStored(rootDir).warnings.some((w) => w.startsWith(BUDGET_WARNING))
   ) {
     return 'over budget';

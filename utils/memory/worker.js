@@ -5,18 +5,54 @@
  * due (consolidate.js), each under the worker lock, and exits.
  */
 import { runIfMain } from '../module-runner.js';
+import { pullSync, pushSync, readSyncMode } from '../sync/vault.js';
 import { consolidateLocked, consolidationDue } from './consolidate.js';
 import { defaultExtractDeps, runWorker } from './extract.js';
 
 /**
- * @param {import('./extract.js').ExtractDeps} deps
+ * @typedef {import('./extract.js').ExtractDeps & {
+ *   syncPull?: () => unknown,
+ *   syncPush?: (opts?: { consolidationAt?: string }) => unknown,
+ * }} WorkerDeps
+ */
+
+/**
+ * @param {WorkerDeps} deps
  * @returns {import('./extract.js').Run[] | null} null while another worker runs
  */
 export function work(deps) {
   const runs = runWorker(deps);
   if (runs === null) return null;
   if (!consolidationDue(deps.rootDir, { now: deps.now() })) return runs;
-  return [...runs, consolidateLocked(deps)].filter((run) => run !== null);
+  const syncMode = readSyncMode(deps.rootDir);
+  if (syncMode === 'full') {
+    try {
+      if (deps.syncPull) deps.syncPull();
+      else pullSync(deps.rootDir, { now: deps.now() });
+    } catch {
+      // Pull failure must never crash the detached worker; continue best-effort.
+    }
+    if (!consolidationDue(deps.rootDir, { now: deps.now() })) return runs;
+  }
+  const consolidated = consolidateLocked(deps);
+  if (
+    syncMode === 'full' &&
+    consolidated &&
+    (consolidated.status === 'consolidated' ||
+      consolidated.status === 'nothing')
+  ) {
+    try {
+      const opts =
+        typeof consolidated.at === 'string'
+          ? { consolidationAt: consolidated.at }
+          : undefined;
+      if (deps.syncPush) deps.syncPush(opts);
+      else pushSync(deps.rootDir, { now: deps.now(), ...opts });
+    } catch {
+      // Push failure is retried later; never crash the worker.
+    }
+  }
+  return [...runs, consolidated].filter((run) => run !== null);
 }
 
 /* c8 ignore start - the detached entry point; work is tested */

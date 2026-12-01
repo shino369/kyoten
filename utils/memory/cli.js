@@ -50,15 +50,18 @@ import {
   writeCandidate,
 } from './compact.js';
 import {
+  WEEK_MS,
   consolidate,
   consolidateLocked,
   consolidationAgent,
   consolidationDue,
   consolidationPolicyKey,
+  lastConsolidationInfo,
   prepareConsolidation,
   readConsolidated,
   validateConsolidateAgent,
 } from './consolidate.js';
+import { readSyncMode, recordPendingConsolidation } from '../sync/vault.js';
 import {
   ANNOUNCE_CHARS,
   announceSave,
@@ -1214,6 +1217,26 @@ export const COMMANDS = {
         `Saving to memory is off ${off === 'global' ? 'everywhere' : 'for this session'}, so the notes were not sent to a model.\nFix: pnpm memory on — or add --force if the user asked to consolidate now`
       );
     }
+    const syncMode = readSyncMode(deps.rootDir);
+    const last = lastConsolidationInfo(deps.rootDir);
+    const now = deps.now();
+    /** @type {string[]} */
+    const warnings = [];
+    if (syncMode === 'receive') {
+      warnings.push(
+        'Warning: This machine is in receive-only sync mode; consolidation changes will stay on this machine.'
+      );
+    }
+    if (last.at && now.getTime() - Date.parse(last.at) < WEEK_MS) {
+      const days = Math.max(
+        0,
+        Math.floor((now.getTime() - Date.parse(last.at)) / 86_400_000)
+      );
+      const where = last.machine ? ` on ${last.machine}` : '';
+      warnings.push(
+        `Warning: Last consolidation ran ${localTime(last.at)}${where} (${days} day(s) ago); running anyway.`
+      );
+    }
     const extractDeps = defaultExtractDeps({
       rootDir: deps.rootDir,
       env: deps.env,
@@ -1236,7 +1259,20 @@ export const COMMANDS = {
       );
       return 0;
     }
-    output(deps, options, { run }, formatRun(run, options).join('\n'));
+    if (
+      !options.dryRun &&
+      syncMode === 'full' &&
+      (run.status === 'consolidated' || run.status === 'nothing') &&
+      typeof run.at === 'string'
+    ) {
+      recordPendingConsolidation(deps.rootDir, run.at);
+    }
+    output(
+      deps,
+      options,
+      warnings.length > 0 ? { run, warnings } : { run },
+      [...warnings, ...formatRun(run, options)].join('\n')
+    );
     return run.status === 'failed' || run.policy === 'ambiguous-harness'
       ? 1
       : 0;

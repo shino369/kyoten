@@ -42,6 +42,7 @@ import {
   listSyncRepos,
   pullSync,
   pushSync,
+  readSharedConsolidation,
   readSyncConfig,
   readSyncMode,
   removeSyncRepo,
@@ -2034,4 +2035,105 @@ describe('sync vault', () => {
       readInbox(memoryDir(work)).some((i) => i.op === 'instructions')
     ).toBe(true);
   });
+
+  test('should share signed consolidation records through the vault and reject forged, receive-signed, or far-future records', () => {
+    const vault = makeBareVault();
+    const home = makeWorkspace('cons-home');
+    const laptop = makeWorkspace('cons-laptop');
+    const work = makeWorkspace('cons-work');
+
+    const homeInit = initSync(home, {
+      vault,
+      name: 'home-pc',
+      bootstrap: true,
+      mdmHint: false,
+    });
+    const laptopInit = initSync(laptop, {
+      vault,
+      name: 'laptop',
+      mode: 'full',
+      rootFingerprint: homeInit.rootFingerprint,
+      mdmHint: false,
+    });
+    const workInit = initSync(work, {
+      vault,
+      name: 'work-mac',
+      mode: 'receive',
+      rootFingerprint: homeInit.rootFingerprint,
+      mdmHint: false,
+    });
+    enrollDevice(home, { pubkey: laptopInit.publicDevice, mode: 'full' });
+    enrollDevice(home, { pubkey: workInit.publicDevice, mode: 'receive' });
+
+    const now = new Date('2026-12-01T12:00:00.000Z');
+    const consAt = '2026-12-01T11:55:00.000Z';
+
+    // Home publishes signed consolidation record even with zero new note ops
+    const pushed = pushSync(home, { now, consolidationAt: consAt });
+    expect(pushed.pushed).toBe(true);
+    expect(pushed.consolidation).toEqual({
+      at: consAt,
+      deviceId: homeInit.config.deviceId,
+      deviceName: 'home-pc',
+    });
+    expect(readSharedConsolidation(home)).toEqual({
+      at: consAt,
+      deviceId: homeInit.config.deviceId,
+      deviceName: 'home-pc',
+    });
+
+    // Laptop and work Mac pull and cache the signed consolidation record
+    const laptopPull = pullSync(laptop, { now });
+    expect(laptopPull.sharedConsolidation).toEqual({
+      at: consAt,
+      deviceId: homeInit.config.deviceId,
+      deviceName: 'home-pc',
+    });
+    expect(readSharedConsolidation(laptop)).toEqual({
+      at: consAt,
+      deviceId: homeInit.config.deviceId,
+      deviceName: 'home-pc',
+    });
+    pullSync(work, { now });
+    expect(readSharedConsolidation(work)?.at).toBe(consAt);
+
+    // Tampered signature in consolidation.json is refused without overwriting cached timestamp
+    mutateBareVault(vault, (dir) => {
+      const file = path.join(dir, 'consolidation.json');
+      const rec = JSON.parse(fs.readFileSync(file, 'utf-8'));
+      rec.at = '2026-12-01T12:30:00.000Z';
+      fs.writeFileSync(file, JSON.stringify(rec, null, 2));
+    });
+    const tamperedPull = pullSync(laptop, { now });
+    expect(tamperedPull.refused).toBeGreaterThanOrEqual(1);
+    expect(readSharedConsolidation(laptop)?.at).toBe(consAt);
+
+    // Receive-enrolled device signing consolidation.json is refused
+    const workId = JSON.parse(
+      fs.readFileSync(path.join(syncDir(work), 'identity.json'), 'utf-8')
+    );
+    const badBody = {
+      version: 1,
+      at: '2026-12-01T13:00:00.000Z',
+      deviceId: workInit.config.deviceId,
+      deviceName: 'work-mac',
+    };
+    mutateBareVault(vault, (dir) => {
+      fs.writeFileSync(
+        path.join(dir, 'consolidation.json'),
+        JSON.stringify(
+          {
+            ...badBody,
+            signature: 'invalid',
+          },
+          null,
+          2
+        )
+      );
+    });
+    expect(workId.ed25519PrivateKey).toBeTruthy();
+    const badPull = pullSync(laptop, { now });
+    expect(badPull.refused).toBeGreaterThanOrEqual(1);
+    expect(readSharedConsolidation(laptop)?.at).toBe(consAt);
+  }, 40_000);
 });

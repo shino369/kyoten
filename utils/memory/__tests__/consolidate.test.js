@@ -1704,4 +1704,50 @@ describe('consolidateLocked', () => {
       'nothing'
     );
   });
+
+  test('should skip automatic consolidation in receive sync mode and honor shared consolidation timestamps', () => {
+    for (let i = 0; i < MIN_CHANGES; i++) {
+      add({ scope: 'user', type: 'preference', text: `Pref ${i} item${i}.` });
+    }
+    const syncRoot = path.join(dir, 'sync');
+    fs.mkdirSync(syncRoot, { recursive: true });
+    // Receive-only machine never runs automatic consolidation
+    fs.writeFileSync(
+      path.join(syncRoot, 'config.json'),
+      JSON.stringify({ version: 1, deviceId: 'aaaa1111', mode: 'receive' })
+    );
+    expect(consolidationDue(root, { now: NOW })).toBeNull();
+
+    // Full machine respects sharedConsolidation timestamp from another machine
+    fs.writeFileSync(
+      path.join(syncRoot, 'config.json'),
+      JSON.stringify({ version: 1, deviceId: 'aaaa1111', mode: 'full' })
+    );
+    const twoDaysAgo = new Date(NOW.getTime() - 2 * DAY).toISOString();
+    fs.writeFileSync(
+      path.join(syncRoot, 'cursors.json'),
+      JSON.stringify({
+        sharedConsolidation: {
+          at: twoDaysAgo,
+          deviceId: 'bbbb2222',
+          deviceName: 'home-pc',
+        },
+      })
+    );
+    expect(consolidationDue(root, { now: NOW })).toBeNull();
+
+    // Once the shared consolidation timestamp is more than a week old, it is due again
+    const eightDaysAgo = new Date(NOW.getTime() - 8 * DAY).toISOString();
+    fs.writeFileSync(
+      path.join(syncRoot, 'cursors.json'),
+      JSON.stringify({
+        sharedConsolidation: {
+          at: eightDaysAgo,
+          deviceId: 'bbbb2222',
+          deviceName: 'home-pc',
+        },
+      })
+    );
+    expect(consolidationDue(root, { now: NOW })).toBe('weekly');
+  });
 });

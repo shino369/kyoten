@@ -91,3 +91,68 @@ test('should leave the consolidation due when a dscc worker defers it', () => {
   ]);
   expect(consolidationDue(root, { now: NOW })).toBe('weekly');
 });
+
+test('should pull before weekly consolidation in full sync mode, skip if already consolidated elsewhere, and push signed record when run', () => {
+  for (let i = 0; i < MIN_CHANGES; i++) {
+    addNote(
+      memoryDir(root),
+      {
+        scope: 'user',
+        type: 'preference',
+        text: `Preference ${i}: likes item${i}.`,
+      },
+      { now: NOW }
+    );
+  }
+  const syncRoot = path.join(memoryDir(root), 'sync');
+  fs.mkdirSync(syncRoot, { recursive: true });
+  fs.writeFileSync(
+    path.join(syncRoot, 'config.json'),
+    JSON.stringify({ version: 1, deviceId: 'aaaa1111', mode: 'full' })
+  );
+
+  // Case 1: pull brings a recent shared consolidation record -> skip local consolidation
+  const syncPullRecent = vi.fn(() => {
+    fs.writeFileSync(
+      path.join(syncRoot, 'cursors.json'),
+      JSON.stringify({
+        sharedConsolidation: {
+          at: new Date(NOW.getTime() - 3600_000).toISOString(),
+          deviceId: 'bbbb2222',
+          deviceName: 'home-pc',
+        },
+      })
+    );
+  });
+  const syncPushSkipped = vi.fn();
+  const skippedRuns = work(
+    deps({ syncPull: syncPullRecent, syncPush: syncPushSkipped })
+  );
+  expect(syncPullRecent).toHaveBeenCalledTimes(1);
+  expect(skippedRuns).toEqual([]);
+  expect(syncPushSkipped).not.toHaveBeenCalled();
+
+  // Case 2: local cache is stale (> 7 days) and pull still shows > 7 days ago -> runs consolidation and pushes at once
+  fs.rmSync(path.join(syncRoot, 'cursors.json'));
+  const syncPullOld = vi.fn(() => {
+    fs.writeFileSync(
+      path.join(syncRoot, 'cursors.json'),
+      JSON.stringify({
+        sharedConsolidation: {
+          at: new Date(NOW.getTime() - 9 * 86_400_000).toISOString(),
+          deviceId: 'bbbb2222',
+          deviceName: 'home-pc',
+        },
+      })
+    );
+  });
+  const syncPushRan = vi.fn();
+  const ran = work(deps({ syncPull: syncPullOld, syncPush: syncPushRan }));
+  expect(syncPullOld).toHaveBeenCalledTimes(1);
+  expect(ran).toEqual([
+    expect.objectContaining({ job: 'consolidation', status: 'consolidated' }),
+  ]);
+  expect(syncPushRan).toHaveBeenCalledWith(
+    expect.objectContaining({ consolidationAt: NOW.toISOString() })
+  );
+});
