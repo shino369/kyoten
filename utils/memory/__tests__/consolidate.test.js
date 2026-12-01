@@ -23,7 +23,7 @@ import {
   similarGroups,
 } from '../consolidate.js';
 import { appendJournal, readInbox, readJournal, tryLock } from '../queue.js';
-import { PROFILE_FILE, initLocal } from '../render.js';
+import { PROFILE_FILE, initLocal, renderStored } from '../render.js';
 import { listSnapshots } from '../snapshot.js';
 import {
   addNote,
@@ -503,9 +503,7 @@ describe('consolidate', () => {
     expect(fs.readFileSync(path.join(dir, PROFILE_FILE), 'utf-8')).toBe(
       '- Prefers short answers.\n'
     );
-    expect(
-      fs.readFileSync(path.join(root, 'AGENTS.local.md'), 'utf-8')
-    ).toContain('Prefers short answers.');
+    expect(renderStored(root).block).toContain('Prefers short answers.');
     expect(listSnapshots(root)[0].reason).toBe('consolidate');
     expect(readConsolidated(dir)).toEqual({
       at: NOW.toISOString(),

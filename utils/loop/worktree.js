@@ -2,8 +2,9 @@
  * Worktree isolation for `pnpm loop`: unattended runs never touch the main
  * checkout. From a linked worktree the loop runs in place; from the main
  * checkout it creates (or reuses) `../<repo>-wt/<task>` on branch
- * `loop/<task>`, copies the git-ignored task directory into it (not the personal
- * AGENTS.local.md and CLAUDE.local.md, so headless agents start clean), and
+ * `loop/<task>`, copies the git-ignored task directory into it (memory stays
+ * in the main checkout, and the memory hook is silent for headless agents, so
+ * they start clean), and
  * installs dependencies there. Nothing is ever deleted.
  */
 import { spawnSync } from 'child_process';
@@ -94,8 +95,8 @@ export const loopBranch = (task) => `loop/${task}`;
  */
 
 /**
- * Refuse a worktree that still holds personal memory files (left over from an
- * older checkout): Claude Code and DSH load them natively despite
+ * Refuse a worktree that still holds legacy memory files (AGENTS.local.md or
+ * CLAUDE.local.md from an older kyoten): Claude Code and DSH load them natively despite
  * MEMORY_EXTRACT=1, breaking the clean-context guarantee.
  *
  * @param {string} dir

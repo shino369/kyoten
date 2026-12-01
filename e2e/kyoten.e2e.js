@@ -544,7 +544,7 @@ test('a per-agent persona reaches only the SessionStart hook of its own harness'
     path.join(other, 'node_modules'),
     'junction'
   );
-  // The local files Claude Code loads natively, so the hook adds the override.
+  // memory/ and memory/instructions.md; the hook renders the core block.
   must('pnpm', ['memory', 'init'], { cwd: other });
   must(
     'pnpm',
@@ -588,14 +588,12 @@ test('a per-agent persona reaches only the SessionStart hook of its own harness'
   const inherited = hook('codex', { KYOTEN_AGENT: 'claude' });
 
   for (const output of [own, direct]) {
-    expect(output).toContain(
-      '[Persona] This claude session has its own persona'
-    );
+    expect(output).toContain('## Memory');
     expect(output).toContain('Speak like a pirate');
   }
   for (const output of [codex, inherited]) {
-    expect(output).toContain('<!-- memory:start -->');
-    expect(output).not.toContain('has its own persona');
+    expect(output).toContain('## Memory');
     expect(output).not.toContain('Speak like a pirate');
   }
+  expect(fs.existsSync(path.join(other, 'AGENTS.local.md'))).toBe(false);
 });

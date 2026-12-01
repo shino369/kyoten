@@ -245,8 +245,8 @@ harness folders (`.claude/`, `.codex/`, `.agents/`, `.dsh/`), `utils/`, `docs/` 
 `docs/images/`), `templates/`, `tools/catalog.json`, the project's own skills, and `package.json`
 with its lockfile. Third-party skills are not in it: `pnpm workspace:setup` installs the defaults
 from `skills-lock.json` (plus any opt-in skills you added locally with `kyoten run skills:add`).
-Your personal state (`tasks/`, `memory/`, `AGENTS.local.md`, `CLAUDE.local.md`, `logs/`,
-`tools/local.json`, `skills-lock.local.json`) is ignored by git, so neither the snapshot nor an
+Your personal state (`tasks/`, `memory/`, `logs/`, `tools/local.json`,
+`skills-lock.local.json`) is ignored by git, so neither the snapshot nor an
 update touches it.
 
 **Customizing.** Edit the home and commit on `main` (a rule in `AGENTS.md`, a skill, a hook
@@ -312,8 +312,7 @@ like a secret) is skipped, and that agent falls back to the default persona with
   `.mcp.json`; at any depth `node_modules/`, `secrets/`, `*.local.*`, `.npmrc`, `*.env` and `.env*`,
   `credentials.json`, `*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.crt`, `id_rsa*`, and `id_ed25519*`. It
   checks names, not contents. Templates such as
-  `.env.example` and `dscc.env.example` are allowed, as is the one tracked
-  `templates/memory/AGENTS.local.md`.
+  `.env.example` and `dscc.env.example` are allowed.
 - kyoten's own git commands (init, update, backup, restore, reset) run without the caller's
   `GIT_*` environment variables, so a git hook or IDE terminal cannot point them at another
   repository. The agent CLIs and kyoten's pnpm calls (setup, workspace check, memory export and

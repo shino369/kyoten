@@ -149,7 +149,7 @@ pnpm loop my-task --agent codex --review --reviewer claude   # + independent rev
 pnpm swarm my-task --agent claude --workers 2           # parallel workers, one worktree per step
 ```
 
-每個非互動子處理程序在執行時都會設定 `MEMORY_EXTRACT=1`（使記憶 Hooks 不主動輸出，且工作階段不會進入擷取佇列），而 `pnpm loop` 與 `pnpm swarm` 的 worktree 會排除 `AGENTS.local.md` 與 `CLAUDE.local.md`，確保審查與修正一律從乾淨脈絡開始。
+每個非互動子處理程序在執行時都會設定 `MEMORY_EXTRACT=1`（使記憶 Hooks 不主動輸出，且工作階段不會進入擷取佇列），且沒有任何機制會原生載入記憶，確保審查與修正一律從乾淨脈絡開始。
 
 ## 📝 任務管理與審查循環
 
@@ -177,7 +177,7 @@ tasks/some-task-260101/
 
 ## 🧠 本機個人記憶與個人化設定
 
-讓代理跨工作階段與代理環境記住長期偏好、本機變通做法與儲存庫事實——僅存於你的本機（`memory/`、`AGENTS.local.md` 與 `CLAUDE.local.md` 皆由 Git 忽略，絕不會推送出去）：
+讓代理跨工作階段與代理環境記住長期偏好、本機變通做法與儲存庫事實——僅存於你的本機（`memory/` 由 Git 忽略，絕不會推送出去）。記憶 Hook 會在每個代理環境的工作階段開始時，注入你的指示、一種代理語氣（persona）與記憶：
 
 ```bash
 pnpm memory init                    # once (pnpm workspace:setup runs it)

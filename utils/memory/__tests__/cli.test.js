@@ -35,7 +35,13 @@ import {
 import { INDEX_CACHE_FILE } from '../recall.js';
 import { mainCheckout } from '../repo.js';
 import { ROOT_DIR } from '../../workspace-config.js';
-import { AGENTS_LOCAL_FILE, CLAUDE_LOCAL_FILE } from '../render.js';
+import {
+  AGENTS_LOCAL_FILE,
+  CLAUDE_LOCAL_FILE,
+  INSTRUCTIONS_FILE,
+  INSTRUCTIONS_TEMPLATE,
+  renderStored,
+} from '../render.js';
 import {
   CACHE_DIR,
   LOG_FILE,
@@ -117,6 +123,9 @@ const runJson = (argv, deps = {}) =>
 const notes = () => loadNotes(dir).notes;
 const read = (/** @type {string} */ file) =>
   fs.readFileSync(path.join(root, file), 'utf-8');
+
+/** The core block the memory hook injects at session start. */
+const coreBlock = () => renderStored(root).block;
 
 /**
  * @param {Partial<import('../store.js').NoteInput>} [over]
@@ -331,7 +340,7 @@ describe('extract', () => {
       'Extracted sess-9:\n  Saved to memory: m1 (user, preference) The user wants answers in English, even to Japanese messages.'
     );
     expect(readQueue(dir)).toEqual([]);
-    expect(read(AGENTS_LOCAL_FILE)).toBeDefined();
+    expect(coreBlock()).toBeDefined();
   });
 
   test('should say why a session was deferred, and keep it queued', () => {
@@ -1051,7 +1060,7 @@ describe('personalize --persona-file', () => {
       persona: 'Persona\nA calm senior engineer.\n- Explains trade-offs',
       tone: 'calm',
     });
-    expect(read(AGENTS_LOCAL_FILE)).toContain(
+    expect(coreBlock()).toContain(
       '- Persona: Persona\n  A calm senior engineer.\n  - Explains trade-offs'
     );
   });
@@ -1273,7 +1282,7 @@ describe('personalize --compact and --audit', () => {
   test('should use memory/persona.md before the stored persona and only write a dry-run candidate', () => {
     const runAgent = fakeAgent();
     run(['personalize', '--persona', 'Stored persona.']);
-    const original = read(AGENTS_LOCAL_FILE);
+    const original = coreBlock();
     fs.writeFileSync(path.join(dir, PERSONA_FILE), long);
 
     const { code, out } = run(['personalize', '--compact', '--dry-run'], {
@@ -1286,7 +1295,7 @@ describe('personalize --compact and --audit', () => {
     );
     expect(runAgent.mock.calls[0][0].prompt).toContain(long);
     expect(readPersonalization(dir).persona).toBe('Stored persona.');
-    expect(read(AGENTS_LOCAL_FILE)).toBe(original);
+    expect(coreBlock()).toBe(original);
     expect(fs.readFileSync(path.join(dir, CANDIDATE_FILE), 'utf-8')).toContain(
       short
     );
@@ -1323,10 +1332,10 @@ describe('personalize --compact and --audit', () => {
       settings: { persona: short },
     });
     expect(read(path.join('memory', PERSONA_FILE))).toContain(short);
-    expect(read(AGENTS_LOCAL_FILE)).not.toContain(short);
+    expect(coreBlock()).not.toContain(short);
 
     run(['personalize', '--on']);
-    expect(read(AGENTS_LOCAL_FILE)).toContain(short);
+    expect(coreBlock()).toContain(short);
   });
 
   test('should write only a candidate when the audit blocks compaction', () => {
@@ -1350,7 +1359,7 @@ describe('personalize --compact and --audit', () => {
 
     expect(code).toBe(0);
     expect(out).toContain(
-      'Written: memory/persona.md, memory/personalization.json, AGENTS.local.md'
+      'Written: memory/persona.md, memory/personalization.json'
     );
     expect(fs.readFileSync(path.join(dir, PERSONA_FILE), 'utf-8')).toContain(
       short
@@ -1598,7 +1607,7 @@ describe('status', () => {
     expect(code).toBe(0);
     expect(out).toMatch(/^Memory: no notes yet\./);
     expect(out).toMatch(
-      /Not set up: memory\/, AGENTS\.local\.md, CLAUDE\.local\.md\. Fix: pnpm memory init/
+      /Not set up: memory\/, memory\/instructions\.md\. Fix: pnpm memory init/
     );
   });
 
@@ -1620,9 +1629,38 @@ describe('status', () => {
       'Memory: 3 notes (user 1, machine 1, repo 1); 1 pinned; 1 stale; 1 deleted'
     );
     expect(out).toMatch(
-      /^Core block: \d+\/3000 characters \(AGENTS\.local\.md\)$/m
+      /^Core block: memory \d+\/3000 characters; \d+ with instructions and persona \(injected at session start; pnpm memory core\)$/m
     );
     expect(out).not.toMatch(/Not set up/);
+    expect(out).not.toMatch(/^Legacy:/m);
+  });
+
+  test('should say when a legacy AGENTS.local.md still loads memory', () => {
+    run(['init']);
+    fs.writeFileSync(
+      path.join(root, AGENTS_LOCAL_FILE),
+      '## Instructions\n\n<!-- memory:start -->\nold\n<!-- memory:end -->\n'
+    );
+
+    const { out } = run(['status']);
+
+    expect(out).toMatch(
+      /^Legacy: AGENTS\.local\.md or CLAUDE\.local\.md loads memory a second time\. Fix: pnpm memory init$/m
+    );
+  });
+
+  test('should say when only CLAUDE.local.md imports the legacy file', () => {
+    run(['init']);
+    fs.writeFileSync(path.join(root, CLAUDE_LOCAL_FILE), '@AGENTS.local.md\n');
+
+    expect(run(['status']).out).toMatch(/^Legacy: /m);
+  });
+
+  test("should not call a CLAUDE.local.md of the user's own lines legacy", () => {
+    run(['init']);
+    fs.writeFileSync(path.join(root, CLAUDE_LOCAL_FILE), 'Mine.\n');
+
+    expect(run(['status']).out).not.toMatch(/^Legacy:/m);
   });
 
   test('should show personalization, saving, and the extraction model', () => {
@@ -1738,19 +1776,179 @@ describe('status', () => {
       saving: 'on',
       extractModel: null,
       extractAgent: null,
-      missing: ['AGENTS.local.md', 'CLAUDE.local.md'],
+      missing: ['memory/instructions.md'],
       warnings: [],
     });
     expect(status.core.chars).toBeGreaterThan(0);
   });
 });
 
+describe('core', () => {
+  test('should print the block the hook injects, with the default persona', () => {
+    run(['init']);
+    run([
+      'personalize',
+      '--persona',
+      'Default voice.',
+      '--language',
+      'English',
+    ]);
+    fs.writeFileSync(
+      path.join(dir, INSTRUCTIONS_FILE),
+      `${INSTRUCTIONS_TEMPLATE}\nAlways run the tests.\n`
+    );
+    save({ pinned: true });
+
+    const { code, out } = run(['core']);
+
+    expect(code).toBe(0);
+    expect(out).toBe(coreBlock());
+    expect(out).toMatch(/^## Instructions\n\nAlways run the tests\./);
+    expect(out).toContain('- Persona: Default voice.');
+    expect(out).toContain('### Pinned');
+    expect(out).not.toContain('memory:start');
+  });
+
+  test('should print an agent persona with --for', () => {
+    run(['init']);
+    run(['personalize', '--persona', 'Default voice.']);
+    run(['personalize', '--for', 'ds', '--persona', 'Plain voice.']);
+
+    const { out } = run(['core', '--for', 'ds']);
+
+    expect(out).toContain('- Persona: Plain voice.');
+    expect(out).not.toContain('Default voice.');
+    expect(run(['core']).out).toContain('Default voice.');
+  });
+
+  test('should print the default persona for an agent without a persona file', () => {
+    run(['init']);
+    run(['personalize', '--persona', 'Default voice.']);
+
+    const json = runJson(['core', '--for', 'codex']);
+
+    expect(json.persona).toBe('default');
+    expect(json.block).toContain('Default voice.');
+  });
+
+  test('should drop the persona with --for while personalization is off', () => {
+    run(['init']);
+    run(['personalize', '--for', 'ds', '--persona', 'Plain voice.']);
+    run(['personalize', '--off']);
+
+    expect(run(['core', '--for', 'ds']).out).not.toContain('Plain voice.');
+    expect(runJson(['core', '--for', 'ds']).persona).toBe('off');
+    expect(runJson(['core']).persona).toBe('off');
+  });
+
+  test('should report as JSON', () => {
+    run(['init']);
+    run(['personalize', '--for', 'agy', '--persona', 'Agy voice.']);
+    save();
+
+    const json = runJson(['core', '--for', 'agy']);
+
+    expect(Object.keys(json).sort()).toEqual([
+      'block',
+      'budget',
+      'memoryChars',
+      'persona',
+      'warnings',
+    ]);
+    expect(json).toMatchObject({ budget: 3000, persona: 'agy', warnings: [] });
+    expect(json.block).toContain('- Persona: Agy voice.');
+    expect(json.memoryChars).toBeGreaterThan(0);
+    expect(json.memoryChars).toBeLessThan(json.block.length);
+    expect(runJson(['core']).persona).toBe('default');
+  });
+
+  test('should print the warnings after the block', () => {
+    run(['init']);
+    fs.writeFileSync(path.join(dir, PERSONALIZATION_FILE), '{nope');
+
+    const { out } = run(['core']);
+
+    expect(out).toMatch(
+      /^Warning: memory\/personalization\.json is not valid JSON/m
+    );
+  });
+
+  test('should refuse an agent that is not one of the personas', () => {
+    run(['init']);
+
+    expect(() => run(['core', '--for', 'gpt'])).toThrow(/--for takes one of/);
+  });
+
+  test('should refuse when memory is not set up', () => {
+    expect(() => run(['core'])).toThrow(
+      /Memory is not set up\. Fix: pnpm memory init/
+    );
+  });
+
+  test('should refuse positional arguments', () => {
+    run(['init']);
+
+    expect(() => run(['core', 'extra'])).toThrow(
+      /core does not take positional arguments/
+    );
+  });
+
+  test('should refuse --for on another command and --compact on core', () => {
+    expect(() => run(['list', '--for', 'ds'])).toThrow(
+      /--for is only supported on personalize and core/
+    );
+    expect(() => run(['core', '--compact'])).toThrow(
+      /--compact and --audit are only supported on personalize/
+    );
+  });
+});
+
 describe('init', () => {
-  test('should create the local files', () => {
+  test('should create memory/ and the instructions file, and no AGENTS.local.md', () => {
     const { out } = run(['init']);
 
-    expect(out).toBe('Created: memory/, AGENTS.local.md, CLAUDE.local.md');
-    expect(read(CLAUDE_LOCAL_FILE)).toBe('@AGENTS.local.md\n');
+    expect(out).toBe('Created: memory/, memory/instructions.md');
+    expect(read(path.join('memory', INSTRUCTIONS_FILE))).toBe(
+      INSTRUCTIONS_TEMPLATE
+    );
+    expect(fs.existsSync(path.join(root, AGENTS_LOCAL_FILE))).toBe(false);
+    expect(fs.existsSync(path.join(root, CLAUDE_LOCAL_FILE))).toBe(false);
+  });
+
+  test('should move a legacy AGENTS.local.md and its instructions', () => {
+    fs.writeFileSync(
+      path.join(root, AGENTS_LOCAL_FILE),
+      '# AGENTS.local.md\n\n## Instructions\n\n<!-- hint -->\nAlways answer briefly.\n\n<!-- memory:start -->\ngenerated\n<!-- memory:end -->\n'
+    );
+    fs.writeFileSync(path.join(root, CLAUDE_LOCAL_FILE), '@AGENTS.local.md\n');
+
+    const { out } = run(['init']);
+
+    expect(read(path.join('memory', INSTRUCTIONS_FILE))).toBe(
+      `${INSTRUCTIONS_TEMPLATE}\nAlways answer briefly.\n`
+    );
+    expect(coreBlock()).toContain('Always answer briefly.');
+    expect(fs.existsSync(path.join(root, AGENTS_LOCAL_FILE))).toBe(false);
+    expect(fs.existsSync(path.join(root, CLAUDE_LOCAL_FILE))).toBe(false);
+    const trash = path.join(root, 'tasks', '.trash');
+    expect(fs.readdirSync(trash, { recursive: true }).join('\n')).toMatch(
+      /AGENTS\.local\.md[\s\S]*CLAUDE\.local\.md|CLAUDE\.local\.md[\s\S]*AGENTS\.local\.md/
+    );
+    expect(out).toMatch(
+      /^Updated: .*AGENTS\.local\.md \(moved to tasks\/\.trash\/\)/m
+    );
+    expect(run(['init']).out).toBe('Memory is set up; nothing to change.');
+  });
+
+  test('should keep the own lines of CLAUDE.local.md and drop only the import', () => {
+    fs.writeFileSync(
+      path.join(root, CLAUDE_LOCAL_FILE),
+      '@AGENTS.local.md\n\nMine.\n'
+    );
+
+    run(['init']);
+
+    expect(read(CLAUDE_LOCAL_FILE)).toBe('Mine.\n');
   });
 
   test('should say when there is nothing to do', () => {
@@ -1760,14 +1958,19 @@ describe('init', () => {
   });
 
   test('should list updated files and warnings', () => {
-    fs.writeFileSync(path.join(root, CLAUDE_LOCAL_FILE), 'Mine.\n');
+    fs.writeFileSync(
+      path.join(root, CLAUDE_LOCAL_FILE),
+      '@AGENTS.local.md\n\nMine.\n'
+    );
     fs.mkdirSync(dir);
     fs.writeFileSync(path.join(dir, PERSONALIZATION_FILE), '{nope');
 
     const { out } = run(['init']);
 
-    expect(out).toMatch(/^Created: AGENTS\.local\.md$/m);
-    expect(out).toMatch(/^Updated: CLAUDE\.local\.md$/m);
+    expect(out).toMatch(/^Created: memory\/instructions\.md$/m);
+    expect(out).toMatch(
+      /^Updated: CLAUDE\.local\.md \(dropped @AGENTS\.local\.md\)$/m
+    );
     expect(out).toMatch(
       /^Warning: memory\/personalization\.json is not valid JSON/m
     );
@@ -1775,7 +1978,7 @@ describe('init', () => {
 
   test('should report as JSON', () => {
     expect(runJson(['init'])).toEqual({
-      created: ['memory/', 'AGENTS.local.md', 'CLAUDE.local.md'],
+      created: ['memory/', 'memory/instructions.md'],
       updated: [],
       warnings: [],
     });
@@ -1858,7 +2061,7 @@ describe('add', () => {
     run([...ADD, '--pin']);
 
     expect(notes()[0].pinned).toBe(true);
-    expect(read(AGENTS_LOCAL_FILE)).toMatch(
+    expect(coreBlock()).toMatch(
       /- m1 \(machine, howto\) Merge by fast-forwarding main\./
     );
     expect(fs.existsSync(path.join(dir, CACHE_DIR, INDEX_CACHE_FILE))).toBe(
@@ -2079,22 +2282,20 @@ describe('add', () => {
     expect(notes()).toHaveLength(1);
   });
 
-  test('should save and warn when the core block cannot be written', () => {
-    fs.writeFileSync(
-      path.join(root, AGENTS_LOCAL_FILE),
-      '<!-- memory:start -->\n'
-    );
+  test('should save and warn when the core block has a problem', () => {
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, PERSONALIZATION_FILE), '{nope');
 
     const { out } = run(ADD);
 
     expect(notes()).toHaveLength(1);
     expect(out).toMatch(
-      /^Warning: The memory block in AGENTS\.local\.md is broken/m
+      /^Warning: memory\/personalization\.json is not valid JSON/m
     );
   });
 
   test('should rethrow unexpected errors from the refresh', () => {
-    fs.mkdirSync(path.join(root, AGENTS_LOCAL_FILE));
+    fs.mkdirSync(path.join(dir, INSTRUCTIONS_FILE), { recursive: true });
 
     expect(() => run(ADD)).toThrow(/EISDIR/);
   });
@@ -2659,8 +2860,8 @@ describe('pin, unpin, check', () => {
 
     const { out } = run(['pin', 'm1']);
 
-    expect(out).toBe('Pinned m1: every session loads it (AGENTS.local.md).');
-    expect(read(AGENTS_LOCAL_FILE)).toMatch(/### Pinned\n\n- m1 /);
+    expect(out).toBe('Pinned m1: every session loads it (pnpm memory core).');
+    expect(coreBlock()).toMatch(/### Pinned\n\n- m1 /);
   });
 
   test('should unpin a note', () => {
@@ -2703,7 +2904,7 @@ describe('personalize', () => {
       guard: 'ja',
     });
     expect(run(['personalize']).out).toMatch(/Language guard: ja/);
-    expect(read(AGENTS_LOCAL_FILE)).not.toMatch(/guard/i);
+    expect(coreBlock()).not.toMatch(/guard/i);
   });
 
   test('should clear the guard language with --guard off', () => {
@@ -2736,12 +2937,12 @@ describe('personalize', () => {
     run(['init']);
     run(['personalize', '--language', '日本語']);
     const markdown = read(file);
-    const before = read(AGENTS_LOCAL_FILE);
+    const before = coreBlock();
 
     expect(run(['personalize', '--off']).out).toMatch(/Personalization is off/);
     expect(run(['personalize', '--off']).code).toBe(0);
-    expect(read(AGENTS_LOCAL_FILE)).toContain('## Memory');
-    expect(read(AGENTS_LOCAL_FILE)).not.toContain('## Personalization');
+    expect(coreBlock()).toContain('## Memory');
+    expect(coreBlock()).not.toContain('## Personalization');
     expect(runJson(['personalize'])).toMatchObject({
       enabled: false,
       settings: { language: '日本語', persona: 'A calm guide.' },
@@ -2752,7 +2953,7 @@ describe('personalize', () => {
       enabled: true,
       warnings: [],
     });
-    expect(read(AGENTS_LOCAL_FILE)).toBe(before);
+    expect(coreBlock()).toBe(before);
   });
 
   test('should report and keep the paused state through other memory operations', () => {
@@ -2771,7 +2972,7 @@ describe('personalize', () => {
       saving: 'off for this session',
       core: { budget: 4000 },
     });
-    expect(read(AGENTS_LOCAL_FILE)).not.toContain('## Personalization');
+    expect(coreBlock()).not.toContain('## Personalization');
 
     run(['on']);
     expect(runJson(['status'])).toMatchObject({
@@ -2867,7 +3068,7 @@ describe('personalize', () => {
 
     expect(out).toMatch(/^## Personalization/);
     expect(out).toMatch(/- Tone: Concise: lead with the answer/);
-    expect(read(AGENTS_LOCAL_FILE)).toMatch(/## Personalization/);
+    expect(coreBlock()).toMatch(/## Personalization/);
   });
 
   test('should merge fields into the current settings', () => {
@@ -2938,7 +3139,7 @@ describe('personalize', () => {
       'Personalization cleared.'
     );
     expect(readPersonalization(dir)).toEqual({});
-    expect(read(AGENTS_LOCAL_FILE)).not.toMatch(/## Personalization/);
+    expect(coreBlock()).not.toMatch(/## Personalization/);
   });
 
   test('should reset and then apply the fields', () => {
@@ -3265,7 +3466,7 @@ describe('personalize --for (per-agent personas)', () => {
       'English',
     ]);
     const defaults = read('memory/personalization.json');
-    const core = read(AGENTS_LOCAL_FILE);
+    const core = coreBlock();
 
     const set = run([
       'personalize',
@@ -3283,8 +3484,8 @@ describe('personalize --for (per-agent personas)', () => {
     expect(shown.out).toContain('- Persona: Plain voice.');
     expect(fs.readFileSync(agentFile('ds'), 'utf-8')).toBe('Plain voice.\n');
     expect(read('memory/personalization.json')).toBe(defaults);
-    expect(read(AGENTS_LOCAL_FILE)).toBe(core);
-    expect(read(AGENTS_LOCAL_FILE)).not.toContain('Plain voice.');
+    expect(coreBlock()).toBe(core);
+    expect(coreBlock()).not.toContain('Plain voice.');
   });
 
   test('should keep the comments of the file when the persona changes', () => {
@@ -3432,7 +3633,7 @@ describe('personalize --for (per-agent personas)', () => {
 
   test('should refuse --for and --agent on unsupported commands', () => {
     expect(() => run(['list', '--for', 'ds'])).toThrow(
-      /--compact, --audit, and --for are only supported on personalize/
+      /--for is only supported on personalize and core/
     );
     expect(() => run(['list', '--agent', 'codex'])).toThrow(
       /--agent is only supported on personalize and consolidate/
@@ -3494,7 +3695,7 @@ describe('personalize --for (per-agent personas)', () => {
     run(['personalize', '--persona', 'Default voice.']);
     fs.writeFileSync(agentFile('ds'), `<!-- Kept -->\n${long}\n`);
     const defaults = read('memory/personalization.json');
-    const core = read(AGENTS_LOCAL_FILE);
+    const core = coreBlock();
 
     const { code, out } = run(['personalize', '--for', 'ds', '--compact'], {
       runAgent,
@@ -3508,7 +3709,7 @@ describe('personalize --for (per-agent personas)', () => {
     expect(written).toContain(`${short}\n`);
     expect(written).not.toContain('xxxx');
     expect(read('memory/personalization.json')).toBe(defaults);
-    expect(read(AGENTS_LOCAL_FILE)).toBe(core);
+    expect(coreBlock()).toBe(core);
 
     const undone = run(['undo']);
 

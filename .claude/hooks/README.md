@@ -220,8 +220,10 @@ at `SessionStart`, recalls prompts on `PreInvocation` turn 0 and failed commands
 - PreToolUse: injects notes whose `triggers` match the command, before it runs
 - PostToolUseFailure: recalls notes for the failed command and its error output (Codex: a
   PostToolUse with a non-zero exit)
-- SessionStart: says when saving is off; injects the core block when `CLAUDE.local.md` does not
-  load it (always for Codex); `/clear` and compaction reset what the session was shown
+- SessionStart: injects the core block on every harness (your instructions, one persona, memory;
+  `pnpm memory core` prints it), says when saving is off, and adds a notice while a legacy
+  `AGENTS.local.md` or `CLAUDE.local.md` is left (`pnpm memory init` retires them); `/clear` and
+  compaction reset what the session was shown
 - Extraction (Claude Code): SessionStart records the session as open; SessionEnd queues it
   (`memory/extract/queue/`) and starts a detached worker (`utils/memory/extract.js`), so the
   session never waits. The worker reads what the transcript gained since its last offset,

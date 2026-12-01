@@ -552,25 +552,44 @@ describe('stepMemory', () => {
   test('should warn in a check when memory is not set up', () => {
     const deps = makeDeps({
       spawn: gitSpawn(),
-      existsSync: vi.fn(
-        (/** @type {string} */ file) => !file.endsWith('CLAUDE.local.md')
-      ),
+      existsSync: vi.fn(() => false),
     });
 
     expect(stepMemory(opts(['--check']), deps)).toEqual({
       id: 'memory',
       status: 'warn',
-      detail: 'not set up: CLAUDE.local.md',
+      detail: 'not set up: memory/',
       fix: 'pnpm memory init',
     });
+  });
+
+  test('should warn in a check when a legacy AGENTS.local.md is left', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'setup-legacy-'));
+    fs.writeFileSync(
+      path.join(root, 'AGENTS.local.md'),
+      '<!-- memory:start -->\n<!-- memory:end -->\n'
+    );
+    const deps = makeDeps({ spawn: gitSpawn(), rootDir: root });
+
+    try {
+      expect(stepMemory(opts(['--check']), deps)).toEqual({
+        id: 'memory',
+        status: 'warn',
+        detail:
+          'AGENTS.local.md or CLAUDE.local.md from an older kyoten loads memory a second time',
+        fix: 'pnpm memory init',
+      });
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
   });
 
   test('should create the local files during setup', () => {
     const deps = makeDeps({
       spawn: gitSpawn(),
       initMemory: vi.fn(() => ({
-        created: ['memory/', 'AGENTS.local.md'],
-        updated: ['CLAUDE.local.md'],
+        created: ['memory/', 'memory/instructions.md'],
+        updated: ['AGENTS.local.md (moved to tasks/.trash/)'],
         warnings: [],
       })),
     });
@@ -578,7 +597,8 @@ describe('stepMemory', () => {
     expect(stepMemory(opts(), deps)).toEqual({
       id: 'memory',
       status: 'done',
-      detail: 'created memory/, AGENTS.local.md; updated CLAUDE.local.md',
+      detail:
+        'created memory/, memory/instructions.md; updated AGENTS.local.md (moved to tasks/.trash/)',
     });
     expect(deps.initMemory).toHaveBeenCalledWith('/repo');
   });

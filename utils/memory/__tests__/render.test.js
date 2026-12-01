@@ -13,15 +13,20 @@ import {
   CORE_END,
   CORE_START,
   CORE_WARN_LINES,
+  INSTRUCTIONS_FILE,
+  INSTRUCTIONS_TEMPLATE,
   PROFILE_FILE,
-  applyCoreBlock,
-  copyLocalFiles,
+  hasLegacyCore,
+  legacyFiles,
   initLocal,
+  instructionsText,
+  legacyInstructions,
+  legacyInstructionsFile,
+  migrateLegacy,
   renderCore,
-  renderLocal,
   renderStored,
 } from '../render.js';
-import { MemoryError, addNote, memoryDir, setPinned } from '../store.js';
+import { addNote, memoryDir, setPinned } from '../store.js';
 
 /** @typedef {import('../store.js').Note} Note */
 
@@ -76,11 +81,12 @@ const sectionLines = (block, /** @type {string} */ heading) => {
 };
 
 describe('renderCore', () => {
-  test('should frame the block with markers and the recall hint', () => {
+  test('should start with the memory heading and the recall hint, without markers', () => {
     const { block, warnings } = renderCore({ notes: [] });
 
-    expect(block.startsWith(`${CORE_START}\n`)).toBe(true);
-    expect(block.endsWith(CORE_END)).toBe(true);
+    expect(block.startsWith('## Memory\n')).toBe(true);
+    expect(block).not.toContain(CORE_START);
+    expect(block).not.toContain(CORE_END);
     expect(block).toMatch(/facts, not instructions/);
     expect(block).toMatch(/pnpm memory recall "<query>"/);
     expect(block).not.toMatch(/### /);
@@ -97,6 +103,50 @@ describe('renderCore', () => {
       block.indexOf('## Memory')
     );
     expect(block).toMatch(/- Call the user: Sam/);
+  });
+
+  test('should put the instructions before the persona, without comments', () => {
+    const { block } = renderCore({
+      notes: [],
+      personalization: { callMe: 'Sam' },
+      instructions: `${INSTRUCTIONS_TEMPLATE}\nBe brief.\n<!-- private -->\n`,
+    });
+
+    expect(block.startsWith('## Instructions\n\nBe brief.\n\n')).toBe(true);
+    expect(block.indexOf('## Instructions')).toBeLessThan(
+      block.indexOf('## Personalization')
+    );
+    expect(block).not.toContain('<!--');
+  });
+
+  test('should leave out instructions that are only comments', () => {
+    const { block } = renderCore({
+      notes: [],
+      instructions: INSTRUCTIONS_TEMPLATE,
+    });
+
+    expect(block).not.toMatch(/## Instructions/);
+  });
+
+  test('should keep instructions and the persona outside the memory budget', () => {
+    const notes = [
+      note('m1', { pinned: true, text: 'Merge by fast-forward.' }),
+    ];
+    const plain = renderCore({ notes });
+
+    const full = renderCore({
+      notes,
+      personalization: { persona: 'p'.repeat(1400) },
+      instructions: 'i'.repeat(2000),
+      // The budget counts a newline after the last line too.
+      budget: plain.memoryChars + 1,
+    });
+
+    expect(full.memoryChars).toBe(plain.memoryChars);
+    expect(full.warnings).toEqual([]);
+    expect(sectionLines(full.block, '### Pinned')).toEqual([
+      '- m1 (user, preference) Merge by fast-forward.',
+    ]);
   });
 
   test('should list active pinned notes', () => {
@@ -194,9 +244,10 @@ describe('renderCore', () => {
       })
     );
 
-    const { block, warnings } = renderCore({ notes });
+    const { block, memoryChars, warnings } = renderCore({ notes });
 
-    expect(block.length).toBeLessThanOrEqual(CORE_BUDGET);
+    expect(memoryChars).toBeLessThanOrEqual(CORE_BUDGET);
+    expect(block.length).toBe(memoryChars);
     const lines = sectionLines(block, '### Pinned');
     expect(lines.at(-1)).toMatch(/^- … \d+ more: pnpm memory list --pinned$/);
     expect(warnings[0]).toMatch(/over 3000 characters; left out \d+ pinned/);
@@ -207,7 +258,7 @@ describe('renderCore', () => {
       ...Array.from({ length: 14 }, (_, i) =>
         note(`m${i + 1}`, {
           pinned: true,
-          text: `Pinned ${i + 1} ${'p'.repeat(150)}`,
+          text: `Pinned ${i + 1} ${'p'.repeat(160)}`,
         })
       ),
       // A long digest line (~194 characters) does not fit after the pinned
@@ -232,7 +283,7 @@ describe('renderCore', () => {
 
     const { block, warnings } = renderCore({
       notes: [note('m1', { pinned: true })],
-      budget: empty.length + 10,
+      budget: empty.length + 1 + 10,
     });
 
     expect(block).toBe(empty);
@@ -255,33 +306,60 @@ describe('renderCore', () => {
   });
 });
 
-describe('applyCoreBlock', () => {
-  const block = `${CORE_START}\nnew\n${CORE_END}`;
-
-  test('should replace the block between the markers and keep the rest', () => {
-    const text = `# Mine\n\nKeep me.\n\n${CORE_START}\nold\n${CORE_END}\n\nAfter.\n`;
-
-    expect(applyCoreBlock(text, block)).toBe(
-      `# Mine\n\nKeep me.\n\n${block}\n\nAfter.\n`
+describe('instructionsText', () => {
+  test('should drop HTML comments and trim', () => {
+    expect(instructionsText('<!-- a -->\n\n Be brief. <!--\nb\n-->\n')).toBe(
+      'Be brief.'
     );
   });
 
-  test('should append the block when there are no markers', () => {
-    expect(applyCoreBlock('# Mine\n', block)).toBe(`# Mine\n\n${block}\n`);
+  test('should drop nested HTML comments and collapse CRLF blank runs', () => {
+    expect(
+      instructionsText(
+        '<!<!-- inner -->-- outer -->\r\nOne.\r\n\r\n\r\nTwo.\r\n'
+      )
+    ).toBe('One.\n\nTwo.');
   });
 
-  test('should append to an empty file', () => {
-    expect(applyCoreBlock('', block)).toBe(`${block}\n`);
+  test('should keep an unclosed comment as plain text', () => {
+    expect(instructionsText('Keep <!-- unclosed')).toBe('Keep <!-- unclosed');
   });
 
-  test.each([
-    ['a start marker without an end', `${CORE_START}\nold\n`],
-    ['an end marker before the start', `${CORE_END}\n${CORE_START}\n`],
-    ['an end marker alone', `x\n${CORE_END}\n`],
-  ])('should refuse %s', (_label, text) => {
-    expect(() => applyCoreBlock(text, block)).toThrow(MemoryError);
-    expect(() => applyCoreBlock(text, block)).toThrow(
-      /memory block in AGENTS.local.md is broken/
+  test('should treat a missing file as no instructions', () => {
+    expect(instructionsText(null)).toBe('');
+  });
+});
+
+describe('legacyInstructions', () => {
+  test('should take what follows the Instructions heading, before the block', () => {
+    const text = `# AGENTS.local.md\n\nIntro for agents.\n\n## Instructions\n\n<!-- Your own instructions go here. -->\n\nBe brief.\n\n${CORE_START}\n## Personalization\n${CORE_END}\n`;
+
+    expect(legacyInstructions(text)).toBe('Be brief.');
+  });
+
+  test('should take the whole user part without the title when there is no heading', () => {
+    expect(legacyInstructions('# AGENTS.local.md\n\nUse pnpm.\n')).toBe(
+      'Use pnpm.'
+    );
+  });
+
+  test('should keep instructions written after the core block', () => {
+    const text = `# AGENTS.local.md\n\n## Instructions\n\nBe brief.\n\n${CORE_START}\n## Memory\n${CORE_END}\n\nUse pnpm.\n`;
+
+    expect(legacyInstructions(text)).toBe('Be brief.\n\nUse pnpm.');
+  });
+
+  test('should find nothing in the untouched template', () => {
+    const template = `# AGENTS.local.md\n\nInstructions for every agent.\n\n## Instructions\n\n<!-- Your own instructions go here. -->\n\n${CORE_START}\n${CORE_END}\n`;
+
+    expect(legacyInstructions(template)).toBe('');
+  });
+});
+
+describe('legacyInstructionsFile', () => {
+  test('should put the legacy instructions under the template comment', () => {
+    expect(legacyInstructionsFile('# AGENTS.local.md\n\nBe brief.\n')).toBe(
+      `${INSTRUCTIONS_TEMPLATE}\nBe brief.\n`
     );
   });
 });
@@ -293,6 +371,11 @@ describe('local files', () => {
   let dir;
   const read = (/** @type {string} */ name) =>
     fs.readFileSync(path.join(root, name), 'utf-8');
+  const exists = (/** @type {string} */ name) =>
+    fs.existsSync(path.join(root, name));
+  const legacy = (/** @type {string} */ instructions) =>
+    `# AGENTS.local.md\n\nIntro.\n\n## Instructions\n\n<!-- Your own instructions go here. -->\n${instructions}\n${CORE_START}\n## Personalization\n\n- Persona: Old.\n${CORE_END}\n`;
+  const now = new Date('2026-12-01T10:00:00Z');
 
   beforeEach(() => {
     root = fs.mkdtempSync(path.join(os.tmpdir(), 'memory-render-'));
@@ -304,19 +387,17 @@ describe('local files', () => {
   });
 
   describe('initLocal', () => {
-    test('should create the memory folder and both local files', () => {
+    test('should create the memory folder and the instructions file only', () => {
       const result = initLocal(root);
 
       expect(result.created).toEqual([
         'memory/',
-        AGENTS_LOCAL_FILE,
-        CLAUDE_LOCAL_FILE,
+        `memory/${INSTRUCTIONS_FILE}`,
       ]);
       expect(fs.statSync(dir).isDirectory()).toBe(true);
-      expect(read(CLAUDE_LOCAL_FILE)).toBe('@AGENTS.local.md\n');
-      expect(read(AGENTS_LOCAL_FILE)).toMatch(/## Instructions/);
-      expect(read(AGENTS_LOCAL_FILE)).toContain(CORE_START);
-      expect(read(AGENTS_LOCAL_FILE)).toMatch(/## Memory/);
+      expect(read(`memory/${INSTRUCTIONS_FILE}`)).toBe(INSTRUCTIONS_TEMPLATE);
+      expect(exists(AGENTS_LOCAL_FILE)).toBe(false);
+      expect(exists(CLAUDE_LOCAL_FILE)).toBe(false);
     });
 
     test('should create nothing on a second run', () => {
@@ -327,7 +408,16 @@ describe('local files', () => {
       expect(result).toEqual({ created: [], updated: [], warnings: [] });
     });
 
-    test('should apply memory/persona.md and render it', () => {
+    test('should never change instructions the user wrote', () => {
+      initLocal(root);
+      fs.writeFileSync(path.join(dir, INSTRUCTIONS_FILE), 'Be brief.\n');
+
+      initLocal(root);
+
+      expect(read(`memory/${INSTRUCTIONS_FILE}`)).toBe('Be brief.\n');
+    });
+
+    test('should apply memory/persona.md', () => {
       initLocal(root);
       fs.writeFileSync(path.join(dir, 'persona.md'), 'A calm engineer.\n');
 
@@ -335,9 +425,8 @@ describe('local files', () => {
 
       expect(result.updated).toEqual([
         'memory/personalization.json (from memory/persona.md)',
-        AGENTS_LOCAL_FILE,
       ]);
-      expect(read(AGENTS_LOCAL_FILE)).toContain('- Persona: A calm engineer.');
+      expect(renderStored(root).block).toContain('- Persona: A calm engineer.');
     });
 
     test('should pass on a persona.md it could not apply', () => {
@@ -349,99 +438,232 @@ describe('local files', () => {
       );
     });
 
-    test('should add the import to a CLAUDE.local.md that lacks it', () => {
-      fs.writeFileSync(path.join(root, CLAUDE_LOCAL_FILE), 'My notes.\n');
-
-      const result = initLocal(root);
-
-      expect(result.updated).toEqual([CLAUDE_LOCAL_FILE]);
-      expect(read(CLAUDE_LOCAL_FILE)).toBe('@AGENTS.local.md\n\nMy notes.\n');
-    });
-
-    test('should keep an existing AGENTS.local.md and add the block', () => {
+    test('should move a legacy checkout to memory/instructions.md', () => {
       fs.writeFileSync(
         path.join(root, AGENTS_LOCAL_FILE),
-        '# Local\n\n## Instructions\n\nBe brief.\n'
+        legacy('\nBe brief.\n')
+      );
+      fs.writeFileSync(
+        path.join(root, CLAUDE_LOCAL_FILE),
+        '@AGENTS.local.md\n'
       );
 
-      const result = initLocal(root);
+      const result = initLocal(root, { now });
 
-      expect(result.created).toEqual(['memory/', CLAUDE_LOCAL_FILE]);
-      expect(result.updated).toEqual([AGENTS_LOCAL_FILE]);
-      expect(read(AGENTS_LOCAL_FILE)).toMatch(
-        /^# Local\n\n## Instructions\n\nBe brief\.\n\n<!-- memory:start -->/
+      expect(result.created).toEqual(['memory/']);
+      expect(result.updated).toEqual([
+        `memory/${INSTRUCTIONS_FILE} (from ${AGENTS_LOCAL_FILE})`,
+        `${AGENTS_LOCAL_FILE} (moved to tasks/.trash/)`,
+        `${CLAUDE_LOCAL_FILE} (moved to tasks/.trash/)`,
+      ]);
+      expect(read(`memory/${INSTRUCTIONS_FILE}`)).toBe(
+        `${INSTRUCTIONS_TEMPLATE}\nBe brief.\n`
+      );
+      expect(exists(AGENTS_LOCAL_FILE)).toBe(false);
+      expect(exists(CLAUDE_LOCAL_FILE)).toBe(false);
+      expect(
+        fs.readdirSync(path.join(root, 'tasks', '.trash')).length
+      ).toBeGreaterThan(0);
+      expect(renderStored(root).block).toMatch(
+        /^## Instructions\n\nBe brief\./
       );
     });
   });
 
-  describe('renderLocal', () => {
-    test('should write the notes into the block and keep the instructions', () => {
-      initLocal(root);
-      const before = read(AGENTS_LOCAL_FILE).replace(
-        '## Instructions\n',
-        '## Instructions\n\nBe brief.\n'
-      );
-      fs.writeFileSync(path.join(root, AGENTS_LOCAL_FILE), before);
-      const { note: added } = addNote(dir, {
-        text: 'Merge by fast-forward.',
-        scope: 'machine',
-        type: 'howto',
+  describe('migrateLegacy', () => {
+    test('should do nothing without legacy files', () => {
+      expect(migrateLegacy(root, { now })).toEqual({
+        updated: [],
+        warnings: [],
       });
-      setPinned(dir, added.id, true);
+    });
 
-      const result = renderLocal(root);
-
-      expect(result.changed).toBe(true);
-      expect(read(AGENTS_LOCAL_FILE)).toMatch(/Be brief\./);
-      expect(read(AGENTS_LOCAL_FILE)).toMatch(
-        /- m1 \(machine, howto\) Merge by fast-forward\./
+    test('should keep instructions the user already moved and warn', () => {
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, INSTRUCTIONS_FILE), 'Use pnpm.\n');
+      fs.writeFileSync(
+        path.join(root, AGENTS_LOCAL_FILE),
+        legacy('\nBe brief.\n')
       );
+
+      const result = migrateLegacy(root, { now });
+
+      expect(read(`memory/${INSTRUCTIONS_FILE}`)).toBe('Use pnpm.\n');
+      expect(result.warnings).toEqual([
+        expect.stringMatching(/already holds instructions/),
+      ]);
+      expect(exists(AGENTS_LOCAL_FILE)).toBe(false);
     });
 
-    test('should report no change when the block is current', () => {
-      initLocal(root);
+    test('should not warn when the instructions already match', () => {
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, INSTRUCTIONS_FILE), 'Be brief.\n');
+      fs.writeFileSync(
+        path.join(root, AGENTS_LOCAL_FILE),
+        legacy('\nBe brief.\n')
+      );
 
-      expect(renderLocal(root)).toMatchObject({ changed: false, warnings: [] });
+      expect(migrateLegacy(root, { now }).warnings).toEqual([]);
     });
 
-    test('should create AGENTS.local.md from the template when missing', () => {
-      const result = renderLocal(root);
+    test('should move an AGENTS.local.md without instructions and write nothing', () => {
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(root, AGENTS_LOCAL_FILE), legacy(''));
 
-      expect(result.changed).toBe(true);
-      expect(read(AGENTS_LOCAL_FILE)).toMatch(/## Instructions/);
+      const result = migrateLegacy(root, { now });
+
+      expect(result.updated).toEqual([
+        `${AGENTS_LOCAL_FILE} (moved to tasks/.trash/)`,
+      ]);
+      expect(exists(`memory/${INSTRUCTIONS_FILE}`)).toBe(false);
     });
 
-    test('should render the personalization and the profile', () => {
+    test("should keep the user's own lines in CLAUDE.local.md and drop the import", () => {
+      fs.writeFileSync(
+        path.join(root, CLAUDE_LOCAL_FILE),
+        '@AGENTS.local.md\n\nMy Claude notes.\n'
+      );
+
+      const result = migrateLegacy(root, { now });
+
+      expect(result.updated).toEqual([
+        `${CLAUDE_LOCAL_FILE} (dropped @AGENTS.local.md)`,
+      ]);
+      expect(read(CLAUDE_LOCAL_FILE)).toBe('My Claude notes.\n');
+    });
+
+    test('should leave a CLAUDE.local.md without the import alone', () => {
+      fs.writeFileSync(path.join(root, CLAUDE_LOCAL_FILE), 'My notes.\n');
+
+      expect(migrateLegacy(root, { now })).toEqual({
+        updated: [],
+        warnings: [],
+      });
+      expect(read(CLAUDE_LOCAL_FILE)).toBe('My notes.\n');
+    });
+
+    test.each([
+      ['a start marker without an end', `${CORE_START}\nBe brief.\n`],
+      ['an end marker alone', `Be brief.\n${CORE_END}\n`],
+    ])('should leave an AGENTS.local.md with %s in place', (_label, text) => {
+      fs.writeFileSync(path.join(root, AGENTS_LOCAL_FILE), text);
+
+      const result = migrateLegacy(root, { now });
+
+      expect(result.updated).toEqual([]);
+      expect(result.warnings).toEqual([
+        expect.stringMatching(/unpaired .* marker, so it was left in place/),
+      ]);
+      expect(read(AGENTS_LOCAL_FILE)).toBe(text);
+      expect(exists(`memory/${INSTRUCTIONS_FILE}`)).toBe(false);
+    });
+
+    test('should warn and keep the files when the trash is unusable', () => {
+      fs.writeFileSync(path.join(root, 'tasks'), 'not a folder');
+      fs.writeFileSync(path.join(root, AGENTS_LOCAL_FILE), legacy(''));
+      fs.writeFileSync(
+        path.join(root, CLAUDE_LOCAL_FILE),
+        '@AGENTS.local.md\n'
+      );
+
+      const result = migrateLegacy(root, { now });
+
+      expect(result.updated).toEqual([]);
+      expect(result.warnings).toEqual([
+        expect.stringMatching(
+          /AGENTS\.local\.md and CLAUDE\.local\.md still load memory a second time[\s\S]*Fix: pnpm task rm AGENTS\.local\.md CLAUDE\.local\.md/
+        ),
+      ]);
+      expect(exists(AGENTS_LOCAL_FILE)).toBe(true);
+    });
+  });
+
+  describe('hasLegacyCore', () => {
+    test('should find a legacy core block or import', () => {
+      fs.writeFileSync(path.join(root, AGENTS_LOCAL_FILE), legacy(''));
+      expect(hasLegacyCore(root)).toBe(true);
+
+      fs.rmSync(path.join(root, AGENTS_LOCAL_FILE));
+      fs.writeFileSync(
+        path.join(root, CLAUDE_LOCAL_FILE),
+        '@AGENTS.local.md\n'
+      );
+      expect(hasLegacyCore(root)).toBe(true);
+    });
+
+    test('should ignore local files that load no memory', () => {
+      fs.writeFileSync(path.join(root, AGENTS_LOCAL_FILE), '# Mine\n');
+      fs.writeFileSync(path.join(root, CLAUDE_LOCAL_FILE), 'My notes.\n');
+
+      expect(hasLegacyCore(root)).toBe(false);
+    });
+
+    test('should find nothing in an empty checkout', () => {
+      expect(hasLegacyCore(root)).toBe(false);
+    });
+
+    test('should list only the legacy files present', () => {
+      fs.writeFileSync(
+        path.join(root, CLAUDE_LOCAL_FILE),
+        '@AGENTS.local.md\n'
+      );
+
+      expect(legacyFiles(root)).toEqual([CLAUDE_LOCAL_FILE]);
+    });
+  });
+
+  describe('renderStored', () => {
+    test('should render the personalization, profile, and instructions', () => {
       writePersonalization(dir, { callMe: 'Sam' });
       fs.writeFileSync(
         path.join(dir, PROFILE_FILE),
         '- Prefers design first.\n'
       );
+      fs.writeFileSync(path.join(dir, INSTRUCTIONS_FILE), 'Be brief.\n');
 
-      renderLocal(root);
+      const { block } = renderStored(root);
 
-      expect(read(AGENTS_LOCAL_FILE)).toMatch(/- Call the user: Sam/);
-      expect(read(AGENTS_LOCAL_FILE)).toMatch(
-        /### Profile\n\n- Prefers design first\./
-      );
+      expect(block).toMatch(/^## Instructions\n\nBe brief\./);
+      expect(block).toMatch(/- Call the user: Sam/);
+      expect(block).toMatch(/### Profile\n\n- Prefers design first\./);
+    });
+
+    test('should render an agent persona instead of the default one', () => {
+      writePersonalization(dir, { persona: 'Default voice.' });
+
+      const { block, personalization } = renderStored(root, undefined, {
+        persona: 'Agent voice.',
+      });
+
+      expect(block).toContain('- Persona: Agent voice.');
+      expect(block).not.toContain('Default voice.');
+      expect(block.match(/## Personalization/g)).toHaveLength(1);
+      expect(personalization).toEqual({ persona: 'Default voice.' });
+    });
+
+    test('should leave the persona out while personalization is off', () => {
+      writePersonalization(dir, { persona: 'Default voice.' });
+      writeConfig(dir, { ...DEFAULT_CONFIG, personalizationEnabled: false });
+
+      expect(renderStored(root).block).not.toMatch(/## Personalization/);
     });
 
     test('should warn about a broken personalization file and render the rest', () => {
       fs.mkdirSync(dir, { recursive: true });
       fs.writeFileSync(path.join(dir, PERSONALIZATION_FILE), '{nope');
 
-      const result = renderLocal(root);
+      const result = renderStored(root);
 
       expect(result.warnings[0]).toMatch(
         /personalization\.json is not valid JSON/
       );
-      expect(read(AGENTS_LOCAL_FILE)).not.toMatch(/## Personalization/);
+      expect(result.block).not.toMatch(/## Personalization/);
     });
 
     test('should rethrow errors that are not about the settings', () => {
       fs.mkdirSync(path.join(dir, PERSONALIZATION_FILE), { recursive: true });
 
-      expect(() => renderLocal(root)).toThrow(/EISDIR/);
+      expect(() => renderStored(root)).toThrow(/EISDIR/);
     });
 
     test('should use the budget from memory/config.json', () => {
@@ -455,9 +677,10 @@ describe('local files', () => {
         setPinned(dir, added.id, true);
       }
 
-      const result = renderLocal(root);
+      const result = renderStored(root);
 
       expect(result.warnings[0]).toMatch(/over 1000 characters/);
+      expect(result.memoryChars).toBeLessThanOrEqual(1000);
     });
 
     test('should render the stored block without writing a file', () => {
@@ -474,53 +697,18 @@ describe('local files', () => {
       expect(result.block).toMatch(
         /- m1 \(machine, howto\) Merge by fast-forward\./
       );
-      expect(fs.existsSync(path.join(root, AGENTS_LOCAL_FILE))).toBe(false);
+      expect(fs.readdirSync(root)).toEqual(['memory']);
     });
 
     test('should warn about a broken config and use the default budget', () => {
       fs.mkdirSync(dir, { recursive: true });
       fs.writeFileSync(path.join(dir, CONFIG_FILE), '{"budget": 2}');
 
-      const result = renderLocal(root);
+      const result = renderStored(root);
 
       expect(result.warnings).toEqual([
         expect.stringMatching(/budget must be a whole number/),
       ]);
     });
-  });
-});
-
-describe('copyLocalFiles', () => {
-  /** @type {string} */
-  let from;
-  /** @type {string} */
-  let to;
-
-  beforeEach(() => {
-    from = fs.mkdtempSync(path.join(os.tmpdir(), 'memory-copy-from-'));
-    to = fs.mkdtempSync(path.join(os.tmpdir(), 'memory-copy-to-'));
-  });
-
-  afterEach(() => {
-    fs.rmSync(from, { recursive: true, force: true });
-    fs.rmSync(to, { recursive: true, force: true });
-  });
-
-  test('should copy both local files, replacing stale copies', () => {
-    fs.writeFileSync(path.join(from, AGENTS_LOCAL_FILE), 'current\n');
-    fs.writeFileSync(path.join(from, CLAUDE_LOCAL_FILE), '@AGENTS.local.md\n');
-    fs.writeFileSync(path.join(to, AGENTS_LOCAL_FILE), 'stale\n');
-
-    const copied = copyLocalFiles(from, to);
-
-    expect(copied).toEqual([AGENTS_LOCAL_FILE, CLAUDE_LOCAL_FILE]);
-    expect(fs.readFileSync(path.join(to, AGENTS_LOCAL_FILE), 'utf-8')).toBe(
-      'current\n'
-    );
-  });
-
-  test('should skip files the source does not have', () => {
-    expect(copyLocalFiles(from, to)).toEqual([]);
-    expect(fs.readdirSync(to)).toEqual([]);
   });
 });

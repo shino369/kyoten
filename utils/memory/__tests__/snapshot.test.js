@@ -23,7 +23,7 @@ beforeEach(() => {
   root = fs.mkdtempSync(path.join(os.tmpdir(), 'memory-snapshot-'));
   fs.mkdirSync(path.join(root, 'memory'));
   fs.writeFileSync(path.join(root, 'memory', 'log.jsonl'), '{"op":"add"}\n');
-  fs.writeFileSync(path.join(root, 'AGENTS.local.md'), '# mine\n');
+  fs.writeFileSync(path.join(root, 'memory', 'instructions.md'), '# mine\n');
 });
 
 afterEach(() => {
@@ -43,7 +43,10 @@ describe('takeSnapshot', () => {
       fs.readFileSync(path.join(snapshot.dir, 'memory', 'log.jsonl'), 'utf-8')
     ).toBe('{"op":"add"}\n');
     expect(
-      fs.readFileSync(path.join(snapshot.dir, 'AGENTS.local.md'), 'utf-8')
+      fs.readFileSync(
+        path.join(snapshot.dir, 'memory', 'instructions.md'),
+        'utf-8'
+      )
     ).toBe('# mine\n');
     expect(
       fs.existsSync(path.join(snapshot.dir, 'memory', 'personalization.json'))
@@ -55,7 +58,7 @@ describe('takeSnapshot', () => {
       reason: 'import',
       at: NOW.toISOString(),
       detail: 'memory-export-261120.tar.gz',
-      files: ['memory/log.jsonl', 'AGENTS.local.md'],
+      files: ['memory/log.jsonl', 'memory/instructions.md'],
       logBytes: 13,
     });
   });

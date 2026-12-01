@@ -1,7 +1,7 @@
 /**
  * Personalization: how agents talk to the user (design §11), like a chat
  * app's "customize" settings. Stored in memory/personalization.json
- * (gitignored) and rendered at the top of the AGENTS.local.md core block,
+ * (gitignored) and rendered in the core block the memory hook injects,
  * with the scope rules: every message to the user (progress notes too),
  * never artifacts or behavior.
  *

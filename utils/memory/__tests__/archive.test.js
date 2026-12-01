@@ -19,14 +19,17 @@ import {
   parseParts,
   planImport,
   readArchive,
-  userInstructions,
+  importedInstructions,
 } from '../archive.js';
 import { readPersonalization, writePersonalization } from '../personalize.js';
 import {
   AGENTS_LOCAL_FILE,
   CORE_END,
   CORE_START,
+  INSTRUCTIONS_FILE,
+  INSTRUCTIONS_TEMPLATE,
   initLocal,
+  instructionsText,
 } from '../render.js';
 import { listSnapshots } from '../snapshot.js';
 import { undoLast } from '../undo.js';
@@ -92,13 +95,9 @@ function seedSource() {
     'wrong'
   );
   writePersonalization(memoryDir(source), { callMe: 'Sam', tone: 'calm' });
-  const agents = fs.readFileSync(path.join(source, AGENTS_LOCAL_FILE), 'utf-8');
   fs.writeFileSync(
-    path.join(source, AGENTS_LOCAL_FILE),
-    agents.replace(
-      '## Instructions\n',
-      '## Instructions\n\nAlways run the tests twice.\n'
-    )
+    path.join(memoryDir(source), INSTRUCTIONS_FILE),
+    `${INSTRUCTIONS_TEMPLATE}\nAlways run the tests twice.\n`
   );
   write(source, 'tasks/alpha-261120/plan.md', '# alpha\n');
   write(
@@ -300,15 +299,36 @@ describe('parseParts', () => {
   });
 });
 
-describe('userInstructions', () => {
-  test('should keep the text before the core block', () => {
-    expect(
-      userInstructions(`# A\n\nmine\n\n${CORE_START}\nx\n${CORE_END}\n`)
-    ).toBe('# A\n\nmine\n');
+describe('importedInstructions', () => {
+  test('should keep the text of a current archive as it is', () => {
+    expect(importedInstructions('mine\n\n\n', false)).toBe('mine\n');
+    expect(importedInstructions('<!-- c -->\nmine', false)).toBe(
+      '<!-- c -->\nmine\n'
+    );
   });
 
-  test('should keep a file without a block whole', () => {
-    expect(userInstructions('# A\nmine')).toBe('# A\nmine\n');
+  test('should keep a current file that looks like a legacy one', () => {
+    const current =
+      '# AGENTS.local.md\n\nAlways use pnpm.\n\n## Instructions\n\nBe brief.\n';
+
+    expect(importedInstructions(current, false)).toBe(current);
+  });
+
+  test('should convert a legacy AGENTS.local.md to the instructions file', () => {
+    const legacy = `# AGENTS.local.md\n\n<!-- hint -->\n\n## Instructions\n\nmine\n\n${CORE_START}\nx\n${CORE_END}\n`;
+
+    const text = importedInstructions(legacy, true);
+
+    expect(text).toBe(`${INSTRUCTIONS_TEMPLATE}\nmine\n`);
+  });
+
+  test('should give only the template for legacy text without instructions', () => {
+    expect(
+      importedInstructions(
+        '# AGENTS.local.md\n\n## Instructions\n\n<!-- none -->\n',
+        true
+      )
+    ).toBe(INSTRUCTIONS_TEMPLATE);
   });
 });
 
@@ -324,7 +344,7 @@ describe('collectExport', () => {
     expect(files.map((file) => file.path)).toEqual([
       'memory/log.jsonl',
       'personalization/personalization.json',
-      'personalization/instructions.md',
+      'personalization/memory-instructions.md',
       'tasks/alpha-261120/plan.md',
       'tasks/alpha-261120/state.json',
       'tasks/beta-261120/NOTES.md',
@@ -334,6 +354,57 @@ describe('collectExport', () => {
     expect(counts).toEqual({ notes: 3, tasks: 2, files: 7 });
     expect(files[2].data.toString()).toContain('Always run the tests twice.');
     expect(files[2].data.toString()).not.toContain(CORE_START);
+  });
+
+  test('should export memory/instructions.md as it is', () => {
+    seedSource();
+
+    const { files } = collectExport(source, {
+      parts: ['personalization'],
+      tasks: [],
+    });
+
+    const out = files.find(
+      (file) => file.path === 'personalization/memory-instructions.md'
+    );
+    expect(out?.data.toString()).toBe(
+      fs.readFileSync(path.join(memoryDir(source), INSTRUCTIONS_FILE), 'utf-8')
+    );
+  });
+
+  test('should fall back to a legacy AGENTS.local.md when memory/instructions.md is missing', () => {
+    fs.mkdirSync(memoryDir(source), { recursive: true });
+    write(
+      source,
+      AGENTS_LOCAL_FILE,
+      `# AGENTS.local.md\n\n## Instructions\n\n<!-- hint -->\nLegacy rule.\n\n${CORE_START}\ngenerated\n${CORE_END}\n`
+    );
+
+    const { files } = collectExport(source, {
+      parts: ['personalization'],
+      tasks: [],
+    });
+
+    const out = files.find(
+      (file) => file.path === 'personalization/memory-instructions.md'
+    );
+    expect(out?.data.toString()).toBe(
+      `${INSTRUCTIONS_TEMPLATE}\nLegacy rule.\n`
+    );
+    expect(out?.data.toString()).not.toContain('generated');
+  });
+
+  test('should export no instructions when there is neither file', () => {
+    fs.mkdirSync(memoryDir(source), { recursive: true });
+
+    const { files } = collectExport(source, {
+      parts: ['personalization'],
+      tasks: [],
+    });
+
+    expect(files.map((file) => file.path)).not.toContain(
+      'personalization/memory-instructions.md'
+    );
   });
 
   test('should collect only the named tasks', () => {
@@ -828,13 +899,9 @@ describe('planImport and applyImport', () => {
     seedSource();
     initLocal(target);
     writePersonalization(memoryDir(target), { callMe: 'Alex' });
-    const agents = fs.readFileSync(
-      path.join(target, AGENTS_LOCAL_FILE),
-      'utf-8'
-    );
     fs.writeFileSync(
-      path.join(target, AGENTS_LOCAL_FILE),
-      agents.replace('## Instructions\n', '## Instructions\n\nMy own rule.\n')
+      path.join(memoryDir(target), INSTRUCTIONS_FILE),
+      `${INSTRUCTIONS_TEMPLATE}\nMy own rule.\n`
     );
     const { archive, plan: p } = plan();
 
@@ -849,9 +916,12 @@ describe('planImport and applyImport', () => {
       tone: 'calm',
     });
     expect(p.instructions).toBe('kept');
-    expect(
-      fs.readFileSync(path.join(target, AGENTS_LOCAL_FILE), 'utf-8')
-    ).toContain('My own rule.');
+    const kept = fs.readFileSync(
+      path.join(memoryDir(target), INSTRUCTIONS_FILE),
+      'utf-8'
+    );
+    expect(kept).toContain('My own rule.');
+    expect(kept).not.toContain('Always run the tests twice.');
   });
 
   test('should replace the store, settings, and instructions with --replace', () => {
@@ -884,12 +954,15 @@ describe('planImport and applyImport', () => {
       callMe: 'Sam',
       tone: 'calm',
     });
-    const agents = fs.readFileSync(
-      path.join(target, AGENTS_LOCAL_FILE),
-      'utf-8'
-    );
-    expect(agents).toContain('Always run the tests twice.');
-    expect(agents).toContain(CORE_START);
+    expect(
+      instructionsText(
+        fs.readFileSync(
+          path.join(memoryDir(target), INSTRUCTIONS_FILE),
+          'utf-8'
+        )
+      )
+    ).toBe('Always run the tests twice.');
+    expect(fs.existsSync(path.join(target, AGENTS_LOCAL_FILE))).toBe(false);
     expect(result.snapshot).not.toBeNull();
   });
 
@@ -932,17 +1005,18 @@ describe('planImport and applyImport', () => {
 
   test('should say when the instructions are already the same', () => {
     seedSource();
-    fs.mkdirSync(target, { recursive: true });
+    initLocal(target);
     fs.copyFileSync(
-      path.join(source, AGENTS_LOCAL_FILE),
-      path.join(target, AGENTS_LOCAL_FILE)
+      path.join(memoryDir(source), INSTRUCTIONS_FILE),
+      path.join(memoryDir(target), INSTRUCTIONS_FILE)
     );
 
     expect(plan().plan.instructions).toBe('same');
   });
 
-  test('should add the core block to instructions taken over without one', () => {
+  test('should write imported instructions to memory/instructions.md when the local ones are empty', () => {
     seedSource();
+    initLocal(target);
     const archive = readArchive(exportAll().file);
     const p = planImport(target, archive, {
       include: ['personalization'],
@@ -951,35 +1025,98 @@ describe('planImport and applyImport', () => {
 
     applyImport(target, archive, p, { now: NOW, detail: 'x' });
 
-    const agents = fs.readFileSync(
-      path.join(target, AGENTS_LOCAL_FILE),
+    expect(p.instructions).toBe('set');
+    expect(
+      fs.readFileSync(path.join(memoryDir(target), INSTRUCTIONS_FILE), 'utf-8')
+    ).toBe(`${INSTRUCTIONS_TEMPLATE}\nAlways run the tests twice.\n`);
+    expect(fs.existsSync(path.join(target, AGENTS_LOCAL_FILE))).toBe(false);
+  });
+
+  test('should import a legacy archive as memory/instructions.md with the legacy instructions', () => {
+    const legacy = `# AGENTS.local.md\n\n## Instructions\n\n<!-- old hint -->\nOld rule.\n`;
+    const archive = readArchive(
+      craft([{ path: 'personalization/instructions.md', data: legacy }])
+    );
+    const p = planImport(target, archive, { include: null, replace: false });
+
+    applyImport(target, archive, p, { now: NOW, detail: 'x' });
+
+    const text = fs.readFileSync(
+      path.join(memoryDir(target), INSTRUCTIONS_FILE),
       'utf-8'
     );
-    expect(agents).toContain('Always run the tests twice.');
-    expect(agents).toMatch(
-      /<!-- Your own instructions go here[^\n]*-->\n\n<!-- memory:start -->/
+    expect(p.instructions).toBe('set');
+    expect(text).toBe(`${INSTRUCTIONS_TEMPLATE}\nOld rule.\n`);
+    expect(text).not.toContain('old hint');
+    expect(text).not.toContain('## Instructions');
+  });
+
+  test('should keep the instructions of a checkout not migrated yet', () => {
+    seedSource();
+    fs.mkdirSync(memoryDir(target), { recursive: true });
+    fs.writeFileSync(
+      path.join(target, AGENTS_LOCAL_FILE),
+      `# AGENTS.local.md\n\n## Instructions\n\nLocal legacy rule.\n\n${CORE_START}\n${CORE_END}\n`
+    );
+    const archive = readArchive(exportAll().file);
+
+    const p = planImport(target, archive, { include: null, replace: false });
+    applyImport(target, archive, p, { now: NOW, detail: 'x' });
+
+    expect(p.instructions).toBe('kept');
+    expect(fs.existsSync(path.join(memoryDir(target), INSTRUCTIONS_FILE))).toBe(
+      false
     );
   });
 
-  test('should refuse imported instructions with markers or secrets', () => {
-    const marked = readArchive(
+  test('should replace local instructions only with --replace', () => {
+    seedSource();
+    initLocal(target);
+    fs.writeFileSync(
+      path.join(memoryDir(target), INSTRUCTIONS_FILE),
+      'Local rule.\n'
+    );
+    const archive = readArchive(exportAll().file);
+
+    const keep = planImport(target, archive, { include: null, replace: false });
+    const replace = planImport(target, archive, {
+      include: null,
+      replace: true,
+    });
+
+    expect(keep.instructions).toBe('kept');
+    expect(replace.instructions).toBe('set');
+  });
+
+  test('should import current instructions that mention the old markers', () => {
+    const archive = readArchive(
       craft([
-        { path: 'personalization/instructions.md', data: `x ${CORE_END}` },
+        {
+          path: 'personalization/memory-instructions.md',
+          data: `<!-- ${CORE_START} -->\nKeep this rule.\n`,
+        },
       ])
     );
+
+    const p = planImport(target, archive, { include: null, replace: false });
+    applyImport(target, archive, p, { now: NOW, detail: 'x' });
+
+    expect(p.instructions).toBe('set');
+    expect(
+      fs.readFileSync(path.join(memoryDir(target), INSTRUCTIONS_FILE), 'utf-8')
+    ).toBe(`<!-- ${CORE_START} -->\nKeep this rule.\n`);
+  });
+
+  test('should refuse imported instructions with secrets', () => {
     const secret = readArchive(
       craft([
         { path: 'personalization/instructions.md', data: `token ${TOKEN}` },
       ])
     );
 
-    const a = planImport(target, marked, { include: null, replace: false });
     const b = planImport(target, secret, { include: null, replace: false });
 
-    expect(a.instructions).toBeNull();
-    expect(a.warnings).toEqual([
-      expect.stringMatching(/instructions .*memory block markers/),
-    ]);
+    expect(b.instructions).toBeNull();
     expect(b.warnings).toEqual([
       expect.stringMatching(/instructions .*secret/),
     ]);

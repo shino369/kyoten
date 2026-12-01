@@ -18,6 +18,8 @@ export const SNAPSHOT_FILES = [
   `${MEMORY_DIR}/persona.md`,
   ...PERSONA_KEYS.map((key) => `${MEMORY_DIR}/${agentPersonaFile(key)}`),
   `${MEMORY_DIR}/profile.md`,
+  `${MEMORY_DIR}/instructions.md`,
+  // A checkout not migrated yet keeps its instructions here.
   'AGENTS.local.md',
 ];
 /** Snapshots kept; older ones are removed when a new one is taken. */

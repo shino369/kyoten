@@ -490,7 +490,7 @@ export function formatCompaction(result, { snapshot, candidate, key }) {
       ? [
           key
             ? `Written: memory/${agentPersonaFile(key)} (snapshot ${snapshot}).`
-            : `Written: memory/${PERSONA_FILE}, memory/personalization.json, AGENTS.local.md (snapshot ${snapshot}).`,
+            : `Written: memory/${PERSONA_FILE}, memory/personalization.json (snapshot ${snapshot}).`,
           'Undo: pnpm memory undo',
         ]
       : [
