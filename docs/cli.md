@@ -392,6 +392,7 @@ Zero-trust E2EE Git Vault sync for personal memory and personas.
 Commands
   init --vault <url-or-path> [--name <name>] [--zone personal|work]
        [--mode full|receive|off] [--compartments <list>] [--bootstrap]
+       [--new-device] [--force]
        [--root-key <b64> | --root-fingerprint <16-hex> | --trust-vault-root]
   status [--json]
   mode <full|receive|off>

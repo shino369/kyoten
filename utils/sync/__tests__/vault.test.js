@@ -1710,7 +1710,18 @@ describe('sync vault (Track 1 E2EE Git Vault)', () => {
       { now: LATER }
     );
 
-    // Inject home's push right before phone's first `git push` to reproduce the exact non-ff race
+    // Inject home's push right before phone's first `git push` to reproduce the exact non-ff race,
+    // using an isolated git environment with NO user.name or user.email (matching CI runners).
+    const emptyGitConfig = path.join(tmp, 'empty.gitconfig');
+    fs.writeFileSync(emptyGitConfig, '', 'utf-8');
+    const cleanGitEnv = { ...process.env };
+    delete cleanGitEnv.GIT_AUTHOR_NAME;
+    delete cleanGitEnv.GIT_AUTHOR_EMAIL;
+    delete cleanGitEnv.GIT_COMMITTER_NAME;
+    delete cleanGitEnv.GIT_COMMITTER_EMAIL;
+    delete cleanGitEnv.EMAIL;
+    cleanGitEnv.GIT_CONFIG_GLOBAL = emptyGitConfig;
+
     let injectedHomePush = false;
     const racingRun = (
       /** @type {string} */ cmd,
@@ -1721,7 +1732,7 @@ describe('sync vault (Track 1 E2EE Git Vault)', () => {
         injectedHomePush = true;
         pushSync(home, { now: LATER });
       }
-      return spawnSync(cmd, args, opts);
+      return spawnSync(cmd, args, { ...opts, env: cleanGitEnv });
     };
 
     // Phone's push hits non-ff rejection, automatically rebases onto home's commit, and succeeds
@@ -2348,5 +2359,606 @@ describe('sync vault (Track 1 E2EE Git Vault)', () => {
     expect(fs.existsSync(vaultHeadBefore)).toBe(true);
     expect(fs.readFileSync(vaultHeadBefore, 'utf-8')).toBe(devicesBefore);
     expect(syncStatus(owner).config?.deviceId).toBe(ownerInit.config.deviceId);
+  }, 40_000);
+
+  test('should refuse cross-compartment mutations between personal and work user notes while preserving same-compartment edits', () => {
+    const vault = initBareVault('comp-isolation.git');
+    const owner = makeWorkspace('owner-comp');
+    const workPeer = makeWorkspace('work-comp');
+    const personalPeer = makeWorkspace('personal-comp');
+
+    const ownerInit = initSync(owner, {
+      vault,
+      name: 'owner',
+      zone: 'personal',
+      mode: 'full',
+      compartments: ['personal', 'home-private', 'work'],
+      bootstrap: true,
+      now: NOW,
+      mdmHint: false,
+    });
+    const workInit = initSync(workPeer, {
+      vault,
+      name: 'work-box',
+      zone: 'work',
+      mode: 'full',
+      compartments: ['work'],
+      rootFingerprint: ownerInit.rootFingerprint,
+      now: NOW,
+      mdmHint: false,
+    });
+    const personalInit = initSync(personalPeer, {
+      vault,
+      name: 'personal-box',
+      zone: 'personal',
+      mode: 'full',
+      compartments: ['personal'],
+      rootFingerprint: ownerInit.rootFingerprint,
+      now: NOW,
+      mdmHint: false,
+    });
+    enrollDevice(owner, {
+      pubkey: workInit.publicDevice,
+      zone: 'work',
+      mode: 'full',
+      compartments: ['work'],
+      now: NOW,
+    });
+    enrollDevice(owner, {
+      pubkey: personalInit.publicDevice,
+      zone: 'personal',
+      mode: 'full',
+      compartments: ['personal'],
+      now: NOW,
+    });
+
+    // Owner creates a personal user note and pushes it (personal compartment)
+    const ownerPersonalNote = addNote(
+      memoryDir(owner),
+      { scope: 'user', type: 'fact', text: 'Owner personal user note.' },
+      { now: NOW }
+    ).note;
+    pushSync(owner, { now: NOW });
+
+    // Work peer creates a work user note and pushes it (work compartment)
+    const workNote = addNote(
+      memoryDir(workPeer),
+      { scope: 'user', type: 'fact', text: 'Work compartment user note.' },
+      { now: NOW }
+    ).note;
+    pushSync(workPeer, { now: NOW });
+
+    // Owner pulls work peer's note; personal peer pulls owner's personal note
+    const ownerInitialPull = pullSync(owner, { now: NOW });
+    expect(ownerInitialPull.applied).toBe(1);
+    const syncedWorkNote = loadNotes(memoryDir(owner)).notes.find(
+      (n) => n.id === workNote.id
+    );
+    expect(syncedWorkNote?.syncComp).toBe('work');
+
+    const personalInitialPull = pullSync(personalPeer, { now: NOW });
+    expect(personalInitialPull.applied).toBe(1);
+
+    // Attack 1: work-only peer crafts a signed `work` batch trying to update/pin/check/delete
+    // owner's `personal` user note, plus an `add` spoofing `syncComp: 'personal'`.
+    const workIdentity = JSON.parse(
+      fs.readFileSync(path.join(syncDir(workPeer), 'identity.json'), 'utf-8')
+    );
+    const workCursors = JSON.parse(
+      fs.readFileSync(path.join(syncDir(workPeer), 'cursors.json'), 'utf-8')
+    );
+    const workPrev = workCursors.pushed.work;
+    const baseMs = LATER.getTime();
+    const mkHlc = (/** @type {string} */ dev, /** @type {number} */ c) =>
+      `${String(baseMs).padStart(15, '0')}-${c.toString(16).padStart(4, '0')}-${dev}`;
+    const spoofedId = `m-${workInit.config.deviceId.slice(0, 4)}-99`;
+    const workAttackBatch = encryptBatch({
+      payload: {
+        ops: [
+          {
+            op: 'update',
+            opId: `${workInit.config.deviceId}-atk-upd`,
+            device: workInit.config.deviceId,
+            hlc: mkHlc(workInit.config.deviceId, 1),
+            at: LATER.toISOString(),
+            id: ownerPersonalNote.id,
+            set: { text: 'Tampered from work compartment!' },
+          },
+          {
+            op: 'pin',
+            opId: `${workInit.config.deviceId}-atk-pin`,
+            device: workInit.config.deviceId,
+            hlc: mkHlc(workInit.config.deviceId, 2),
+            at: LATER.toISOString(),
+            id: ownerPersonalNote.id,
+            pinned: true,
+          },
+          {
+            op: 'check',
+            opId: `${workInit.config.deviceId}-atk-chk`,
+            device: workInit.config.deviceId,
+            hlc: mkHlc(workInit.config.deviceId, 3),
+            at: LATER.toISOString(),
+            id: ownerPersonalNote.id,
+          },
+          {
+            op: 'delete',
+            opId: `${workInit.config.deviceId}-atk-del`,
+            device: workInit.config.deviceId,
+            hlc: mkHlc(workInit.config.deviceId, 4),
+            at: LATER.toISOString(),
+            id: ownerPersonalNote.id,
+            why: 'cross-compartment delete',
+          },
+          {
+            op: 'add',
+            opId: `${workInit.config.deviceId}-spoof-add`,
+            device: workInit.config.deviceId,
+            hlc: mkHlc(workInit.config.deviceId, 5),
+            at: LATER.toISOString(),
+            note: {
+              id: spoofedId,
+              scope: 'user',
+              repo: null,
+              type: 'fact',
+              text: 'Spoofed syncComp from work batch.',
+              tags: [],
+              triggers: [],
+              source: { via: 'agent' },
+              pinned: false,
+              supersedes: null,
+              syncComp: 'personal',
+            },
+          },
+        ],
+      },
+      header: {
+        version: 1,
+        deviceId: workInit.config.deviceId,
+        compartment: 'work',
+        epoch: 3,
+        seq: workPrev.seq + 1,
+        prevHash: workPrev.lastHash,
+        createdAt: LATER.toISOString(),
+      },
+      recipients: [
+        {
+          deviceId: ownerInit.publicDevice.deviceId,
+          x25519PublicKey: ownerInit.publicDevice.x25519PublicKey,
+        },
+      ],
+      authorPrivateKey: workIdentity.ed25519PrivateKey,
+    });
+    const ownerWorkOpsDir = path.join(
+      syncDir(owner),
+      'vault',
+      'ops',
+      workInit.config.deviceId
+    );
+    fs.mkdirSync(ownerWorkOpsDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(ownerWorkOpsDir, '000002-work.enc.json'),
+      JSON.stringify(workAttackBatch, null, 2)
+    );
+
+    // Attack 2: personal-only peer crafts a signed `personal` batch trying to mutate
+    // the `work` note on owner.
+    const personalIdentity = JSON.parse(
+      fs.readFileSync(
+        path.join(syncDir(personalPeer), 'identity.json'),
+        'utf-8'
+      )
+    );
+    const personalAttackBatch = encryptBatch({
+      payload: {
+        ops: [
+          {
+            op: 'update',
+            opId: `${personalInit.config.deviceId}-atk-wupd`,
+            device: personalInit.config.deviceId,
+            hlc: mkHlc(personalInit.config.deviceId, 1),
+            at: LATER.toISOString(),
+            id: workNote.id,
+            set: { text: 'Tampered work note from personal compartment!' },
+          },
+          {
+            op: 'delete',
+            opId: `${personalInit.config.deviceId}-atk-wdel`,
+            device: personalInit.config.deviceId,
+            hlc: mkHlc(personalInit.config.deviceId, 2),
+            at: LATER.toISOString(),
+            id: workNote.id,
+            why: 'cross-compartment delete',
+          },
+          {
+            op: 'update',
+            opId: `${personalInit.config.deviceId}-legit-pupd`,
+            device: personalInit.config.deviceId,
+            hlc: mkHlc(personalInit.config.deviceId, 3),
+            at: LATER.toISOString(),
+            id: ownerPersonalNote.id,
+            set: { text: 'Legitimately updated personal note.' },
+          },
+        ],
+      },
+      header: {
+        version: 1,
+        deviceId: personalInit.config.deviceId,
+        compartment: 'personal',
+        epoch: 3,
+        seq: 1,
+        prevHash: GENESIS_HASH,
+        createdAt: LATER.toISOString(),
+      },
+      recipients: [
+        {
+          deviceId: ownerInit.publicDevice.deviceId,
+          x25519PublicKey: ownerInit.publicDevice.x25519PublicKey,
+        },
+      ],
+      authorPrivateKey: personalIdentity.ed25519PrivateKey,
+    });
+    const ownerPersonalOpsDir = path.join(
+      syncDir(owner),
+      'vault',
+      'ops',
+      personalInit.config.deviceId
+    );
+    fs.mkdirSync(ownerPersonalOpsDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(ownerPersonalOpsDir, '000001-personal.enc.json'),
+      JSON.stringify(personalAttackBatch, null, 2)
+    );
+
+    const noPullRun = (
+      /** @type {string} */ cmd,
+      /** @type {string[]} */ args,
+      /** @type {any} */ opts
+    ) => {
+      if (args.includes('pull') || args.includes('ls-remote')) {
+        return { status: 0, stdout: '', stderr: '' };
+      }
+      return spawnSync(cmd, args, opts);
+    };
+
+    const attackPull = pullSync(owner, { now: LATER, run: noPullRun });
+    // 4 work->personal attacks refused + 2 personal->work attacks refused = 6 refused;
+    // 1 spoofed add (coerced to work) + 1 legit personal->personal update = 2 applied.
+    expect(attackPull.refused).toBe(6);
+    expect(attackPull.applied).toBe(2);
+
+    const ownerNotesAfter = new Map(
+      loadNotes(memoryDir(owner)).notes.map((n) => [n.id, n])
+    );
+    expect(ownerNotesAfter.get(ownerPersonalNote.id)).toMatchObject({
+      text: 'Legitimately updated personal note.',
+      pinned: false,
+      status: 'active',
+    });
+    expect(ownerNotesAfter.get(workNote.id)).toMatchObject({
+      text: 'Work compartment user note.',
+      status: 'active',
+      syncComp: 'work',
+    });
+    expect(ownerNotesAfter.get(spoofedId)?.syncComp).toBe('work');
+
+    // Legitimate owner edit on the synced `work` note must route to `work` (never `personal`)
+    updateNote(
+      memoryDir(owner),
+      workNote.id,
+      { text: 'Owner edited work note legitimately.' },
+      { now: LATER }
+    );
+    const ownerPushWork = pushSync(owner, { now: LATER });
+    expect(ownerPushWork.batches).toHaveLength(1);
+    expect(ownerPushWork.batches[0].compartment).toBe('work');
+    expect(ownerPushWork.batches[0].recipients).not.toContain(
+      personalInit.config.deviceId
+    );
+
+    const workPullBack = pullSync(workPeer, { now: LATER });
+    expect(workPullBack.applied).toBe(1);
+    expect(
+      loadNotes(memoryDir(workPeer)).notes.find((n) => n.id === workNote.id)
+        ?.text
+    ).toBe('Owner edited work note legitimately.');
+  }, 40_000);
+
+  test('should preserve device identity, root key, and cursors on re-init and require --force to replace identity', () => {
+    const vault = initBareVault('reinit-keep-root.git');
+    const mirrorVault = initBareVault('reinit-mirror.git');
+    const otherVault = initBareVault('reinit-other.git');
+    const owner = makeWorkspace('owner-keep');
+    const peer = makeWorkspace('peer-keep');
+    const otherOwner = makeWorkspace('other-owner-keep');
+
+    const ownerInit = initSync(owner, {
+      vault,
+      name: 'owner',
+      compartments: ['personal', 'home-private'],
+      repoAllowlist: ['kyoten'],
+      bootstrap: true,
+      now: NOW,
+      mdmHint: false,
+    });
+    const peerInit = initSync(peer, {
+      vault,
+      name: 'peer',
+      zone: 'work',
+      mode: 'receive',
+      rootFingerprint: ownerInit.rootFingerprint,
+      now: NOW,
+      mdmHint: true,
+    });
+    enrollDevice(owner, { pubkey: peerInit.publicDevice, now: NOW });
+
+    addNote(
+      memoryDir(owner),
+      { scope: 'user', type: 'fact', text: 'Owner note before re-init.' },
+      { now: NOW }
+    );
+    pushSync(owner, { now: NOW });
+
+    const identityBefore = JSON.parse(
+      fs.readFileSync(path.join(syncDir(owner), 'identity.json'), 'utf-8')
+    );
+    const cursorsBefore = JSON.parse(
+      fs.readFileSync(path.join(syncDir(owner), 'cursors.json'), 'utf-8')
+    );
+    expect(identityBefore.rootPrivateKey).toBeTruthy();
+    expect(cursorsBefore.pushedOpIds.length).toBeGreaterThan(0);
+
+    // Push a mirror copy of the same vault so we can re-point --vault to a new URL
+    const pushMirror = spawnSync(
+      'git',
+      [
+        '-C',
+        path.join(syncDir(owner), 'vault'),
+        'push',
+        '-q',
+        mirrorVault,
+        'HEAD',
+      ],
+      { encoding: 'utf-8' }
+    );
+    expect(pushMirror.status).toBe(0);
+
+    // 1. Re-init with --root-fingerprint (Claude Round 2 exact repro) MUST keep deviceId,
+    //    keys, rootPrivateKey, repoAllowlist, and cursors while updating the vault URL.
+    const reinit = initSync(owner, {
+      vault: mirrorVault,
+      rootFingerprint: ownerInit.rootFingerprint,
+      now: LATER,
+      mdmHint: false,
+    });
+    expect(reinit.isOwner).toBe(true);
+    expect(reinit.config.deviceId).toBe(ownerInit.config.deviceId);
+    expect(reinit.config.vault).toBe(mirrorVault);
+    expect(reinit.config.repoAllowlist).toEqual(['kyoten']);
+    const identityAfter = JSON.parse(
+      fs.readFileSync(path.join(syncDir(owner), 'identity.json'), 'utf-8')
+    );
+    const cursorsAfter = JSON.parse(
+      fs.readFileSync(path.join(syncDir(owner), 'cursors.json'), 'utf-8')
+    );
+    expect(identityAfter).toEqual(identityBefore);
+    expect(cursorsAfter.pushedOpIds).toEqual(cursorsBefore.pushedOpIds);
+    expect(cursorsAfter.pushed).toEqual(cursorsBefore.pushed);
+
+    // Owner can still push new notes and enroll devices using the preserved identity & root key
+    addNote(
+      memoryDir(owner),
+      { scope: 'user', type: 'fact', text: 'Owner note after re-init.' },
+      { now: LATER }
+    );
+    const pushAfter = pushSync(owner, { now: LATER });
+    expect(pushAfter.batches).toHaveLength(1);
+    expect(pushAfter.batches[0].seq).toBe(2);
+
+    // 2. Re-init without --root-fingerprint reuses the locally pinned root key automatically
+    const reinitImplicit = initSync(owner, {
+      vault,
+      now: LATER,
+      mdmHint: false,
+    });
+    expect(reinitImplicit.isOwner).toBe(true);
+    expect(reinitImplicit.config.deviceId).toBe(ownerInit.config.deviceId);
+
+    // 3. Re-init with --new-device or --bootstrap MUST fail without --force
+    expect(() =>
+      initSync(owner, {
+        vault,
+        newDevice: true,
+        rootFingerprint: ownerInit.rootFingerprint,
+        now: LATER,
+        mdmHint: false,
+      })
+    ).toThrow(/already initialized.*--force/i);
+    expect(() =>
+      initSync(owner, {
+        vault,
+        bootstrap: true,
+        now: LATER,
+        mdmHint: false,
+      })
+    ).toThrow(/already initialized.*--force/i);
+
+    // 4. Switching to an unrelated vault without --force MUST fail and keep original identity
+    const otherInit = initSync(otherOwner, {
+      vault: otherVault,
+      name: 'other',
+      bootstrap: true,
+      now: NOW,
+      mdmHint: false,
+    });
+    expect(() =>
+      initSync(owner, {
+        vault: otherVault,
+        rootFingerprint: otherInit.rootFingerprint,
+        now: LATER,
+        mdmHint: false,
+      })
+    ).toThrow(/does not match.*--force/i);
+    expect(syncStatus(owner).isOwner).toBe(true);
+
+    // 5. Explicit --new-device --force creates a fresh identity and resets cursors
+    const forced = initSync(owner, {
+      vault,
+      name: 'owner-fresh',
+      newDevice: true,
+      force: true,
+      rootFingerprint: ownerInit.rootFingerprint,
+      now: LATER,
+      mdmHint: false,
+    });
+    expect(forced.config.deviceId).not.toBe(ownerInit.config.deviceId);
+    expect(forced.isOwner).toBe(false);
+    const cursorsForced = JSON.parse(
+      fs.readFileSync(path.join(syncDir(owner), 'cursors.json'), 'utf-8')
+    );
+    expect(cursorsForced.pushedOpIds).toEqual([]);
+  }, 40_000);
+
+  test('should reject enrolling a device whose 4-hex prefix collides with an existing device', () => {
+    const vault = initBareVault('prefix-collision.git');
+    const owner = makeWorkspace('owner-prefix');
+    const peer = makeWorkspace('peer-prefix');
+
+    const ownerInit = initSync(owner, {
+      vault,
+      name: 'owner',
+      bootstrap: true,
+      now: NOW,
+      mdmHint: false,
+    });
+    const peerInit = initSync(peer, {
+      vault,
+      name: 'peer',
+      zone: 'personal',
+      mode: 'receive',
+      rootFingerprint: ownerInit.rootFingerprint,
+      now: NOW,
+      mdmHint: false,
+    });
+
+    // Inject a synthetic already-enrolled device sharing peer's 4-hex prefix into the signed registry
+    const ownerVaultDir = path.join(syncDir(owner), 'vault');
+    const ownerIdentity = JSON.parse(
+      fs.readFileSync(path.join(syncDir(owner), 'identity.json'), 'utf-8')
+    );
+    const regPath = path.join(ownerVaultDir, 'devices.json');
+    const sigPath = path.join(ownerVaultDir, 'devices.json.sig');
+    const reg = JSON.parse(fs.readFileSync(regPath, 'utf-8'));
+    const collidingId = `${peerInit.config.deviceId.slice(0, 4)}${
+      peerInit.config.deviceId.slice(4) === 'ffff' ? '0000' : 'ffff'
+    }`;
+    const nextReg = {
+      ...reg,
+      epoch: reg.epoch + 1,
+      devices: [
+        ...reg.devices,
+        {
+          ...peerInit.publicDevice,
+          deviceId: collidingId,
+          name: 'existing-colliding-device',
+        },
+      ],
+    };
+    const nextSig = signRegistry(
+      nextReg,
+      ownerIdentity.rootPrivateKey,
+      ownerInit.rootPublicKey,
+      NOW
+    );
+    fs.writeFileSync(regPath, JSON.stringify(nextReg, null, 2));
+    fs.writeFileSync(sigPath, JSON.stringify(nextSig, null, 2));
+    spawnSync(
+      'git',
+      [
+        '-C',
+        ownerVaultDir,
+        '-c',
+        'user.name=test',
+        '-c',
+        'user.email=test@test',
+        'commit',
+        '-am',
+        'inject colliding prefix',
+      ],
+      { encoding: 'utf-8' }
+    );
+    spawnSync('git', ['-C', ownerVaultDir, 'push', '-q', 'origin', 'HEAD'], {
+      encoding: 'utf-8',
+    });
+
+    expect(() =>
+      enrollDevice(owner, { pubkey: peerInit.publicDevice, now: LATER })
+    ).toThrow(/4-hex prefix/i);
+  }, 40_000);
+
+  test('should clear pending-root-rotation.json after a later push succeeds so future rotateRootKey does not resume stale state', () => {
+    const vault = initBareVault('pending-rot-clear.git');
+    const owner = makeWorkspace('owner-pend');
+    const peer = makeWorkspace('peer-pend');
+
+    const ownerInit = initSync(owner, {
+      vault,
+      name: 'owner',
+      bootstrap: true,
+      now: NOW,
+      mdmHint: false,
+    });
+    const peerInit = initSync(peer, {
+      vault,
+      name: 'peer',
+      zone: 'work',
+      mode: 'receive',
+      rootFingerprint: ownerInit.rootFingerprint,
+      now: NOW,
+      mdmHint: true,
+    });
+    enrollDevice(owner, { pubkey: peerInit.publicDevice, now: NOW });
+
+    // 1. Rotate root key but fail git push -> leaves pending-root-rotation.json (epoch 3)
+    const failPushRun = (
+      /** @type {string} */ cmd,
+      /** @type {string[]} */ args,
+      /** @type {any} */ opts
+    ) => {
+      if (args.includes('push')) {
+        return {
+          status: 128,
+          stdout: '',
+          stderr: 'fatal: simulated network push failure',
+        };
+      }
+      return spawnSync(cmd, args, opts);
+    };
+    expect(() =>
+      rotateRootKey(owner, { now: LATER, run: failPushRun })
+    ).toThrow(/simulated network push failure/);
+
+    const pendingFile = path.join(syncDir(owner), 'pending-root-rotation.json');
+    expect(fs.existsSync(pendingFile)).toBe(true);
+
+    // 2. Later normal pushSync succeeds (pushing the local rotation commit + batch to origin)
+    addNote(
+      memoryDir(owner),
+      { scope: 'user', type: 'fact', text: 'Note pushed after failed rotate.' },
+      { now: LATER }
+    );
+    const pushed = pushSync(owner, { now: LATER });
+    expect(pushed.batches).toHaveLength(1);
+    expect(fs.existsSync(pendingFile)).toBe(false);
+
+    // 3. Subsequent rotateRootKey MUST perform a fresh rotation to epoch 4 (not replay epoch 3)
+    const rot2 = rotateRootKey(owner, { now: LATER });
+    expect(rot2.epoch).toBe(4);
+    expect(fs.existsSync(pendingFile)).toBe(false);
+
+    // Peer follows both rotations cleanly
+    const peerPull = pullSync(peer, { now: LATER });
+    expect(peerPull.applied).toBe(1);
+    expect(syncStatus(peer).rootFingerprint).toBe(rot2.rootFingerprint);
   }, 40_000);
 });

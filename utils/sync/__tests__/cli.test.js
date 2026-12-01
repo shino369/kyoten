@@ -171,6 +171,27 @@ describe('sync cli', () => {
     expect(cli(home, ['device', 'revoke', peerId]).text).toContain(
       `Revoked device ${peerId}`
     );
+
+    // Re-init on owner preserves identity/root key; --new-device requires --force
+    const reinitJson = JSON.parse(
+      cli(home, ['init', '--vault', vault, '--json']).text
+    );
+    expect(reinitJson.isOwner).toBe(true);
+    expect(() => cli(home, ['init', '--vault', vault, '--new-device'])).toThrow(
+      /already initialized.*--force/i
+    );
+    const forcedJson = JSON.parse(
+      cli(home, [
+        'init',
+        '--vault',
+        vault,
+        '--new-device',
+        '--force',
+        '--trust-vault-root',
+        '--json',
+      ]).text
+    );
+    expect(forcedJson.config.deviceId).not.toBe(reinitJson.config.deviceId);
   }, 40_000);
 
   test('throws clear SyncError messages on invalid options or commands', () => {

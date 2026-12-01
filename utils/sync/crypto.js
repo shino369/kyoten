@@ -626,6 +626,24 @@ export function deriveEd25519PublicKey(ed25519PrivateKeyB64) {
 }
 
 /**
+ * Derive the base64url SPKI X25519 public key from a PKCS8 private key.
+ *
+ * @param {string} x25519PrivateKeyB64
+ * @returns {string}
+ */
+export function deriveX25519PublicKey(x25519PrivateKeyB64) {
+  const privKey = crypto.createPrivateKey({
+    key: decodeBase64Url(x25519PrivateKeyB64),
+    format: 'der',
+    type: 'pkcs8',
+  });
+  return crypto
+    .createPublicKey(privKey)
+    .export({ type: 'spki', format: 'der' })
+    .toString('base64url');
+}
+
+/**
  * Generate a dedicated vault root Ed25519 keypair, separate from device keys.
  *
  * @returns {{ publicKey: string, privateKey: string, fingerprint: string }}

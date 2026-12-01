@@ -28,6 +28,7 @@ Zero-trust E2EE Git Vault sync for personal memory and personas.
 Commands
   init --vault <url-or-path> [--name <name>] [--zone personal|work]
        [--mode full|receive|off] [--compartments <list>] [--bootstrap]
+       [--new-device] [--force]
        [--root-key <b64> | --root-fingerprint <16-hex> | --trust-vault-root]
   status [--json]
   mode <full|receive|off>
@@ -149,7 +150,7 @@ export function runCli(argv, deps = {}) {
         '--root-fingerprint': 'rootFingerprint',
         '--repo-allowlist': 'repoAllowlist',
       },
-      ['--trust-vault-root', '--bootstrap', '--json']
+      ['--trust-vault-root', '--bootstrap', '--new-device', '--force', '--json']
     );
     const result = initSync(rootDir, {
       vault: values.vault,
@@ -169,6 +170,8 @@ export function runCli(argv, deps = {}) {
       rootFingerprint: values.rootFingerprint,
       trustVaultRoot: flags.has('--trust-vault-root'),
       bootstrap: flags.has('--bootstrap'),
+      newDevice: flags.has('--new-device'),
+      force: flags.has('--force'),
       run,
     });
     if (flags.has('--json')) {

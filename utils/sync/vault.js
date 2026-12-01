@@ -52,6 +52,7 @@ import {
   decryptBatch,
   decryptRootKeyBackup,
   deriveEd25519PublicKey,
+  deriveX25519PublicKey,
   encryptBatch,
   encryptRootKeyBackup,
   generateDeviceIdentity,
@@ -363,6 +364,15 @@ function git(run, args, { cwd, allowFail = false } = {}) {
   };
 }
 
+const GIT_IDENTITY_ARGS = [
+  '-c',
+  'user.name=kyoten-sync',
+  '-c',
+  'user.email=sync@kyoten.local',
+  '-c',
+  'commit.gpgsign=false',
+];
+
 /**
  * @param {Spawn} run
  * @param {string} vDir
@@ -383,10 +393,7 @@ function gitCommitAndPush(
     git(run, [
       '-C',
       vDir,
-      '-c',
-      'user.name=kyoten-sync',
-      '-c',
-      'user.email=sync@kyoten.local',
+      ...GIT_IDENTITY_ARGS,
       'commit',
       '-q',
       '--no-gpg-sign',
@@ -409,9 +416,11 @@ function gitCommitAndPush(
       );
     }
     git(run, ['-C', vDir, 'fetch', '-q', 'origin']);
-    const rebaseRes = git(run, ['-C', vDir, 'rebase', '-q', 'FETCH_HEAD'], {
-      allowFail: true,
-    });
+    const rebaseRes = git(
+      run,
+      ['-C', vDir, ...GIT_IDENTITY_ARGS, 'rebase', '-q', 'FETCH_HEAD'],
+      { allowFail: true }
+    );
     if (rebaseRes.status !== 0) {
       git(run, ['-C', vDir, 'rebase', '--abort'], { allowFail: true });
       throw new SyncError(
@@ -439,7 +448,16 @@ function gitPullIfReady(run, vDir) {
   if (ls.status !== 0 || !ls.stdout.trim()) return;
   const pullRes = git(
     run,
-    ['-C', vDir, 'pull', '-q', '--rebase', 'origin', 'HEAD'],
+    [
+      '-C',
+      vDir,
+      ...GIT_IDENTITY_ARGS,
+      'pull',
+      '-q',
+      '--rebase',
+      'origin',
+      'HEAD',
+    ],
     { allowFail: true }
   );
   if (pullRes.status !== 0) {
@@ -626,6 +644,34 @@ function loadVerifiedRegistry(rootDir, vDir, config) {
 }
 
 /**
+ * Remove `pending-root-rotation.json` once its rotation has been adopted and
+ * pushed to the vault (or superseded by a higher registry epoch), so a later
+ * `rotateRootKey` cannot replay a stale registry.
+ *
+ * @param {string} rootDir
+ * @param {string} currentRootPublicKey
+ * @param {number} currentEpoch
+ */
+function clearSupersededPendingRotation(
+  rootDir,
+  currentRootPublicKey,
+  currentEpoch
+) {
+  const pendingPath = pendingRotationFile(rootDir);
+  const pending = /** @type {any} */ (readJsonOrNull(pendingPath));
+  if (!pending) return;
+  const pendingEpoch = Number(pending.epoch ?? pending.registry?.epoch ?? 0);
+  if (
+    (pendingEpoch > 0 && currentEpoch > pendingEpoch) ||
+    (pendingEpoch > 0 &&
+      currentEpoch === pendingEpoch &&
+      pending.newRootPublicKey === currentRootPublicKey)
+  ) {
+    fs.rmSync(pendingPath, { force: true });
+  }
+}
+
+/**
  * Write JSON atomically. When `restrictMode` is true, creates the temp file
  * directly with mode `0600` BEFORE writing key material so secrets are never
  * exposed with default umask permissions.
@@ -656,10 +702,11 @@ function writeJson(file, data, restrictMode = false) {
 
 /**
  * Initialize `pnpm sync` for this workspace: generates Ed25519/X25519 device
- * keys, clones/opens the E2EE Git vault, and either creates a dedicated
- * root-signed `devices.json` (first owner machine) or verifies an existing
- * vault against `--root-key` / `--root-fingerprint` (TOFU only with explicit
- * `--trust-vault-root`).
+ * keys (or preserves an existing local device identity and root key on re-init),
+ * clones/opens the E2EE Git vault, and either creates a dedicated root-signed
+ * `devices.json` (first owner machine with `--bootstrap`) or verifies an
+ * existing vault against `--root-key` / `--root-fingerprint` (or the already
+ * pinned local root key on re-init; TOFU only with explicit `--trust-vault-root`).
  *
  * @param {string} rootDir
  * @param {{
@@ -673,6 +720,8 @@ function writeJson(file, data, restrictMode = false) {
  *   rootFingerprint?: string,
  *   trustVaultRoot?: boolean,
  *   bootstrap?: boolean,
+ *   newDevice?: boolean,
+ *   force?: boolean,
  *   now?: Date,
  *   run?: Spawn,
  *   mdmHint?: boolean,
@@ -682,15 +731,17 @@ export function initSync(
   rootDir,
   {
     vault,
-    name = os.hostname() || 'kyoten-host',
-    zone = 'personal',
+    name,
+    zone,
     mode,
     compartments,
-    repoAllowlist = [],
+    repoAllowlist,
     rootPublicKey,
     rootFingerprint,
     trustVaultRoot = false,
     bootstrap = false,
+    newDevice = false,
+    force = false,
     now = new Date(),
     run = crossSpawn(),
     mdmHint = detectMdmHint(),
@@ -702,22 +753,115 @@ export function initSync(
       'Pass --vault <git-url-or-path>'
     );
   }
-  const validZone = assertZone(zone);
+
+  const rawExistingIdentity = /** @type {SyncIdentity | null} */ (
+    readJsonOrNull(identityFile(rootDir))
+  );
+  const existingIdentity =
+    rawExistingIdentity &&
+    typeof rawExistingIdentity.deviceId === 'string' &&
+    typeof rawExistingIdentity.ed25519PrivateKey === 'string' &&
+    typeof rawExistingIdentity.x25519PrivateKey === 'string'
+      ? rawExistingIdentity
+      : null;
+  const rawExistingConfig = /** @type {SyncConfig | null} */ (
+    readJsonOrNull(configFile(rootDir))
+  );
+  const existingConfig =
+    rawExistingConfig && typeof rawExistingConfig.deviceId === 'string'
+      ? rawExistingConfig
+      : null;
+  const existingPub = /** @type {PublicDevice | null} */ (
+    readJsonOrNull(pubFile(rootDir))
+  );
+  const existingCursors = existingIdentity ? readCursors(rootDir) : null;
+
+  if (existingIdentity && (newDevice || bootstrap) && !force) {
+    throw new SyncError(
+      'Sync is already initialized on this machine. Re-run with --force to create a new device identity.',
+      'Omit --new-device/--bootstrap to update the vault config while preserving your device identity and root key, or pass --force after backing up the root key.'
+    );
+  }
+  const replacingIdentity =
+    !existingIdentity || Boolean(force && (newDevice || bootstrap));
+
+  const effectiveName =
+    name ??
+    (!replacingIdentity && existingConfig?.name
+      ? existingConfig.name
+      : os.hostname() || 'kyoten-host');
+  const validZone = assertZone(
+    zone ??
+      (!replacingIdentity && existingConfig?.zone
+        ? existingConfig.zone
+        : 'personal')
+  );
   const resolvedMode = assertMode(
-    mode ?? (mdmHint ? 'receive' : validZone === 'work' ? 'receive' : 'full')
+    mode ??
+      (!replacingIdentity && existingConfig?.mode
+        ? existingConfig.mode
+        : mdmHint
+          ? 'receive'
+          : validZone === 'work'
+            ? 'receive'
+            : 'full')
   );
   const resolvedCompartments = normalizeCompartments(
     compartments ??
-      (validZone === 'work' ? ['personal'] : ['personal', 'home-private'])
+      (!replacingIdentity && existingConfig?.compartments
+        ? existingConfig.compartments
+        : validZone === 'work'
+          ? ['personal']
+          : ['personal', 'home-private'])
   );
+  const resolvedRepoAllowlist =
+    repoAllowlist ??
+    (!replacingIdentity && Array.isArray(existingConfig?.repoAllowlist)
+      ? existingConfig.repoAllowlist
+      : []);
   assertZoneCompartments(validZone, resolvedCompartments);
-  const { publicDevice, privateKeys } = generateDeviceIdentity({
-    name,
-    zone: validZone,
-    mode: resolvedMode === 'full' ? 'full' : 'receive',
-    compartments: resolvedCompartments,
-    now,
-  });
+
+  /** @type {PublicDevice} */
+  let publicDevice;
+  /** @type {DevicePrivateKeys} */
+  let privateKeys;
+  if (replacingIdentity) {
+    const generated = generateDeviceIdentity({
+      name: effectiveName,
+      zone: validZone,
+      mode: resolvedMode === 'full' ? 'full' : 'receive',
+      compartments: resolvedCompartments,
+      now,
+    });
+    publicDevice = generated.publicDevice;
+    privateKeys = generated.privateKeys;
+  } else {
+    const ed25519PublicKey = deriveEd25519PublicKey(
+      existingIdentity.ed25519PrivateKey
+    );
+    const x25519PublicKey = deriveX25519PublicKey(
+      existingIdentity.x25519PrivateKey
+    );
+    publicDevice = {
+      deviceId: existingIdentity.deviceId,
+      name: effectiveName.trim(),
+      zone: validZone,
+      mode: resolvedMode === 'full' ? 'full' : 'receive',
+      compartments: [...resolvedCompartments],
+      ed25519PublicKey,
+      x25519PublicKey,
+      fingerprint: keyFingerprint(ed25519PublicKey),
+      createdAt:
+        typeof existingPub?.createdAt === 'string' && existingPub.createdAt
+          ? existingPub.createdAt
+          : now.toISOString(),
+      revokedAt: existingPub?.revokedAt ?? null,
+    };
+    privateKeys = {
+      ed25519PrivateKey: existingIdentity.ed25519PrivateKey,
+      x25519PrivateKey: existingIdentity.x25519PrivateKey,
+    };
+  }
 
   const vDir = vaultDir(rootDir);
   fs.mkdirSync(path.dirname(vDir), { recursive: true });
@@ -741,6 +885,7 @@ export function initSync(
   let rootPrivateKey = null;
   /** @type {RegistryWatermark | null} */
   let initialRegistryState = null;
+  let preserveCursors = false;
 
   try {
     git(run, ['clone', '-q', resolvedVault, stagingDir]);
@@ -834,6 +979,19 @@ export function initSync(
         }
         pinnedRootKey = String(existingSig.rootPublicKey);
         trustedOnFirstUse = true;
+      } else if (!replacingIdentity && existingConfig?.rootPublicKey) {
+        const verified = verifyRegistryChain(
+          existingReg,
+          existingSig,
+          existingConfig.rootPublicKey
+        );
+        if (!verified.valid || !verified.currentRootPublicKey) {
+          throw new SyncError(
+            'Existing vault devices.json.sig does not match the locally pinned root key.',
+            'Pass --root-key or --root-fingerprint with --force to switch to a different vault.'
+          );
+        }
+        pinnedRootKey = verified.currentRootPublicKey;
       } else {
         throw new SyncError(
           'Joining an existing vault requires --root-key or --root-fingerprint to prevent TOFU attacks.',
@@ -844,6 +1002,55 @@ export function initSync(
         epoch: existingReg.epoch,
         hash: computeRegistryHash(existingReg),
       };
+
+      // When preserving an existing local identity, keep rootPrivateKey and cursors for the
+      // same vault (or a valid root rotation of it), and refuse switching to an unrelated vault
+      // without --force so re-running init cannot silently discard root authority.
+      if (!replacingIdentity) {
+        const priorRootPub = existingConfig?.rootPublicKey ?? '';
+        const sameVault =
+          Boolean(priorRootPub) &&
+          (pinnedRootKey === priorRootPub ||
+            verifyRegistryChain(existingReg, existingSig, priorRootPub).valid);
+        if (priorRootPub && !sameVault && !force) {
+          throw new SyncError(
+            'Vault root key does not match the already-initialized vault on this machine. Re-run with --force to switch vaults.',
+            'Back up the current root key first if needed, then re-run with --force.'
+          );
+        }
+        if (sameVault) {
+          if (existingCursors?.registry) {
+            if (existingReg.epoch < existingCursors.registry.epoch) {
+              throw new SyncError(
+                `Vault registry rollback detected: epoch ${existingReg.epoch} is lower than last seen epoch ${existingCursors.registry.epoch}.`
+              );
+            }
+            if (
+              existingReg.epoch === existingCursors.registry.epoch &&
+              initialRegistryState.hash !== existingCursors.registry.hash
+            ) {
+              throw new SyncError(
+                `Vault registry equivocation detected at epoch ${existingReg.epoch}: digest mismatch.`
+              );
+            }
+          }
+          if (existingIdentity.rootPrivateKey) {
+            let matchesCurrent = false;
+            try {
+              matchesCurrent =
+                deriveEd25519PublicKey(existingIdentity.rootPrivateKey) ===
+                pinnedRootKey;
+            } catch {
+              matchesCurrent = false;
+            }
+            if (matchesCurrent) {
+              rootPrivateKey = existingIdentity.rootPrivateKey;
+            }
+          }
+          isOwner = Boolean(rootPrivateKey);
+          preserveCursors = true;
+        }
+      }
     } else {
       if (trimmedKey || trimmedFp || trustVaultRoot === true) {
         throw new SyncError(
@@ -923,7 +1130,7 @@ export function initSync(
     mode: resolvedMode,
     vault: resolvedVault,
     compartments: resolvedCompartments,
-    repoAllowlist: [...repoAllowlist],
+    repoAllowlist: [...resolvedRepoAllowlist],
     rootPublicKey: pinnedRootKey,
   };
   /** @type {SyncIdentity} */
@@ -934,16 +1141,25 @@ export function initSync(
     rootPrivateKey,
   };
   /** @type {SyncCursors} */
-  const cursors = {
-    pushedLogOps: 0,
-    pushedOpIds: [],
-    lastHlc: null,
-    registry: initialRegistryState,
-    pushedArtifacts: {},
-    pushed: {},
-    pulled: {},
-  };
+  const cursors =
+    preserveCursors && existingCursors
+      ? {
+          ...existingCursors,
+          registry: initialRegistryState ?? existingCursors.registry ?? null,
+        }
+      : {
+          pushedLogOps: 0,
+          pushedOpIds: [],
+          lastHlc: null,
+          registry: initialRegistryState,
+          pushedArtifacts: {},
+          pushed: {},
+          pulled: {},
+        };
 
+  if (!preserveCursors) {
+    fs.rmSync(pendingRotationFile(rootDir), { force: true });
+  }
   writeJson(identityFile(rootDir), identity, true);
   writeJson(pubFile(rootDir), publicDevice);
   writeJson(configFile(rootDir), config);
@@ -954,7 +1170,7 @@ export function initSync(
     publicDevice,
     isOwner,
     trustedOnFirstUse,
-    mdmSuggestedReceive: mdmHint && mode === undefined,
+    mdmSuggestedReceive: mdmHint && mode === undefined && !existingConfig,
     rootPublicKey: pinnedRootKey,
     rootFingerprint: keyFingerprint(pinnedRootKey),
   };
@@ -1094,7 +1310,20 @@ export function rotateRootKey(
   const identity = readIdentity(rootDir);
   const vDir = vaultDir(rootDir);
   const pendingPath = pendingRotationFile(rootDir);
-  const pending = /** @type {any} */ (readJsonOrNull(pendingPath));
+  let pending = /** @type {any} */ (readJsonOrNull(pendingPath));
+  if (pending && Number.isInteger(pending.registry?.epoch)) {
+    const currentReg = /** @type {DeviceRegistry | null} */ (
+      readJsonOrNull(path.join(vDir, DEVICES_FILE))
+    );
+    if (
+      currentReg &&
+      Number.isInteger(currentReg.epoch) &&
+      currentReg.epoch > pending.registry.epoch
+    ) {
+      fs.rmSync(pendingPath, { force: true });
+      pending = null;
+    }
+  }
 
   if (
     pending &&
@@ -1314,6 +1543,16 @@ export function enrollDevice(
         : now.toISOString(),
     revokedAt: null,
   };
+  const newTag = device.deviceId.slice(0, 4);
+  const colliding = reg.devices.find(
+    (d) => d.deviceId !== device.deviceId && d.deviceId.slice(0, 4) === newTag
+  );
+  if (colliding) {
+    throw new SyncError(
+      `Device id "${device.deviceId}" shares 4-hex prefix "${newTag}" with existing device "${colliding.deviceId}" (${colliding.name}).`,
+      'Generate a new device identity on the enrolling machine with pnpm sync init --new-device --force.'
+    );
+  }
   const nextDevices = reg.devices.filter((d) => d.deviceId !== device.deviceId);
   nextDevices.push(device);
   /** @type {DeviceRegistry} */
@@ -1333,6 +1572,7 @@ export function enrollDevice(
   writeJson(path.join(vDir, DEVICES_FILE), nextReg);
   writeJson(path.join(vDir, DEVICES_SIG_FILE), sig);
   gitCommitAndPush(run, vDir, `chore(sync): enroll device ${device.deviceId}`);
+  clearSupersededPendingRotation(rootDir, loaded.rootPublicKey, nextReg.epoch);
   const cursors = readCursors(rootDir);
   writeJson(cursorsFile(rootDir), {
     ...cursors,
@@ -1394,6 +1634,7 @@ export function revokeDevice(
   writeJson(path.join(vDir, DEVICES_FILE), nextReg);
   writeJson(path.join(vDir, DEVICES_SIG_FILE), sig);
   gitCommitAndPush(run, vDir, `chore(sync): revoke device ${targetDeviceId}`);
+  clearSupersededPendingRotation(rootDir, loaded.rootPublicKey, nextReg.epoch);
   const cursors = readCursors(rootDir);
   writeJson(cursorsFile(rootDir), {
     ...cursors,
@@ -1435,6 +1676,8 @@ function collectOutgoing(rootDir, config, cursors, now = new Date()) {
 
   /** @type {Map<string, string>} */
   const scopeById = new Map();
+  /** @type {Map<string, Compartment>} */
+  const syncCompById = new Map();
   /** @type {Map<string, string | null>} */
   const repoById = new Map();
   /** @type {Map<string, string | null>} */
@@ -1472,6 +1715,15 @@ function collectOutgoing(rootDir, config, cursors, now = new Date()) {
     if (op.op === 'add' && typeof op.note?.id === 'string') {
       const s = String(op.note.scope ?? 'machine');
       scopeById.set(op.note.id, s);
+      if (
+        typeof op.note.syncComp === 'string' &&
+        COMPARTMENTS.includes(/** @type {any} */ (op.note.syncComp))
+      ) {
+        syncCompById.set(
+          op.note.id,
+          /** @type {Compartment} */ (op.note.syncComp)
+        );
+      }
       repoById.set(
         op.note.id,
         typeof op.note.repo === 'string' ? op.note.repo : null
@@ -1549,9 +1801,13 @@ function collectOutgoing(rootDir, config, cursors, now = new Date()) {
       if (!allowed) return;
     }
 
+    const pinnedComp =
+      syncCompById.get(rawId) ?? activeNoteById.get(rawId)?.syncComp;
     /** @type {Compartment} */
     let targetComp;
-    if (scope === 'user') {
+    if (pinnedComp && COMPARTMENTS.includes(/** @type {any} */ (pinnedComp))) {
+      targetComp = /** @type {Compartment} */ (pinnedComp);
+    } else if (scope === 'user') {
       targetComp =
         config.zone === 'work' && config.compartments.includes('work')
           ? 'work'
@@ -1590,13 +1846,14 @@ function collectOutgoing(rootDir, config, cursors, now = new Date()) {
     if (op.op === 'add' && op.note) {
       if (op.note.scope === 'machine') return;
       exportedIds.add(rawId);
+      const { syncComp: _omitSyncComp, ...wireNote } = op.note;
       byComp[targetComp].ops.push({
         ...op,
         opId,
         device: op.device ?? config.deviceId,
         hlc: opHlc,
         note: {
-          ...op.note,
+          ...wireNote,
           id: mappedId,
           ...(scope === 'repo' && resolvedRepoHash
             ? { repoHash: resolvedRepoHash }
@@ -1814,6 +2071,11 @@ export function pushSync(
       vDir,
       `chore(sync): push ${batches.length} batch(es) from ${config.deviceId}`
     );
+    clearSupersededPendingRotation(
+      rootDir,
+      config.rootPublicKey,
+      registry.epoch
+    );
     writeJson(cursorsFile(rootDir), {
       ...cursors,
       registry: registryState,
@@ -1874,6 +2136,8 @@ export function pullSync(
   const safeOps = [];
   /** @type {Map<string, Set<string>>} */
   const allowedScopesByOpId = new Map();
+  /** @type {Map<string, Compartment>} */
+  const batchCompartmentByOpId = new Map();
   /** @type {Record<string, unknown>[]} */
   const quarantined = [];
   let refused = 0;
@@ -2097,6 +2361,10 @@ export function pullSync(
               }
               safeOps.push(op);
               allowedScopesByOpId.set(op.opId, compAllowedScopes);
+              batchCompartmentByOpId.set(
+                op.opId,
+                /** @type {Compartment} */ (comp)
+              );
             } catch (error) {
               if (error instanceof MemoryError && error.code === 'secret') {
                 refused += 1;
@@ -2134,9 +2402,17 @@ export function pullSync(
             }
             safeOps.push(op);
             allowedScopesByOpId.set(op.opId, compAllowedScopes);
+            batchCompartmentByOpId.set(
+              op.opId,
+              /** @type {Compartment} */ (comp)
+            );
           } else {
             safeOps.push(op);
             allowedScopesByOpId.set(op.opId, compAllowedScopes);
+            batchCompartmentByOpId.set(
+              op.opId,
+              /** @type {Compartment} */ (comp)
+            );
           }
         }
 
@@ -2281,6 +2557,9 @@ export function pullSync(
       now,
       localDeviceId: config.deviceId,
       allowedScopesByOpId,
+      batchCompartmentByOpId,
+      localZone: config.zone,
+      localCompartments: config.compartments,
     });
     applied = merged.applied;
     skippedOps = merged.skipped;
