@@ -5,10 +5,10 @@ import {
   SyncCryptoError,
   VAULT_CRYPTO_VERSION,
   canonicalJson,
-  createRootRotation,
   decryptBatch,
   decryptRootKeyBackup,
   deriveEd25519PublicKey,
+  deriveX25519PublicKey,
   encryptBatch,
   encryptRootKeyBackup,
   generateDeviceIdentity,
@@ -19,7 +19,6 @@ import {
   signRegistry,
   verifyObject,
   verifyRegistry,
-  verifyRegistryChain,
 } from '../crypto.js';
 
 const NOW = new Date('2026-11-27T03:00:00.000Z');
@@ -52,13 +51,16 @@ describe('sync crypto', () => {
   test('generateDeviceIdentity creates Ed25519 + X25519 keys and signs/verifies objects', () => {
     const alice = generateDeviceIdentity({
       name: 'home-pc',
-      zone: 'personal',
-      compartments: ['personal', 'home-private'],
+      mode: 'full',
       now: NOW,
     });
     expect(alice.publicDevice.deviceId).toMatch(/^[0-9a-f]{8}$/);
     expect(alice.publicDevice.fingerprint).toMatch(/^[0-9a-f]{16}$/);
     expect(alice.publicDevice.revokedAt).toBeNull();
+    expect(alice.publicDevice.mode).toBe('full');
+    expect(deriveX25519PublicKey(alice.privateKeys.x25519PrivateKey)).toBe(
+      alice.publicDevice.x25519PublicKey
+    );
 
     const sig = signObject(
       { msg: 'hello', n: 1 },
@@ -85,23 +87,21 @@ describe('sync crypto', () => {
     );
   });
 
-  test('encryptBatch and decryptBatch enforce multi-recipient compartments, signature, and hash chain', () => {
+  test('encryptBatch and decryptBatch enforce multi-recipient wrapping, signature, and hash chain', () => {
     const home = generateDeviceIdentity({
       name: 'home',
-      compartments: ['personal', 'home-private'],
+      mode: 'full',
       now: NOW,
     });
     const work = generateDeviceIdentity({
       name: 'work',
-      zone: 'work',
-      compartments: ['personal'],
+      mode: 'receive',
       now: NOW,
     });
 
     const header = {
       version: VAULT_CRYPTO_VERSION,
       deviceId: home.publicDevice.deviceId,
-      compartment: 'home-private',
       epoch: 1,
       seq: 1,
       prevHash: GENESIS_HASH,
@@ -213,7 +213,6 @@ describe('sync crypto', () => {
         header: {
           version: 1,
           deviceId: home.publicDevice.deviceId,
-          compartment: 'personal',
           epoch: 1,
           seq: 1,
           prevHash: GENESIS_HASH,
@@ -336,99 +335,5 @@ describe('sync crypto', () => {
         kdfParams: { N: 123, r: 8, p: 1 },
       })
     ).toThrow(/Unsupported backup KDF/);
-  });
-
-  test('createRootRotation and verifyRegistryChain verify dual-signed rotation chains and reject forgeries', () => {
-    const r1 = generateRootKeyPair();
-    const r2 = generateRootKeyPair();
-    const r3 = generateRootKeyPair();
-    const rogue = generateRootKeyPair();
-    const dev = generateDeviceIdentity({ name: 'home', now: NOW });
-
-    const rot12 = createRootRotation({
-      oldRootPrivateKey: r1.privateKey,
-      oldRootPublicKey: r1.publicKey,
-      newRootPrivateKey: r2.privateKey,
-      newRootPublicKey: r2.publicKey,
-      epoch: 2,
-      now: NOW,
-    });
-    const rot23 = createRootRotation({
-      oldRootPrivateKey: r2.privateKey,
-      oldRootPublicKey: r2.publicKey,
-      newRootPrivateKey: r3.privateKey,
-      newRootPublicKey: r3.publicKey,
-      epoch: 3,
-      now: NOW,
-    });
-
-    const registry = {
-      version: 1,
-      epoch: 3,
-      rootHistory: [rot12, rot23],
-      devices: [dev.publicDevice],
-    };
-    const sig = signRegistry(registry, r3.privateKey, r3.publicKey, NOW);
-
-    expect(verifyRegistryChain(registry, sig, r1.publicKey)).toEqual({
-      valid: true,
-      currentRootPublicKey: r3.publicKey,
-      rotated: true,
-    });
-    expect(verifyRegistry(registry, sig, r1.publicKey)).toBe(true);
-
-    // Forged rotation signed only by rogue fails
-    const forgedRot = createRootRotation({
-      oldRootPrivateKey: rogue.privateKey,
-      oldRootPublicKey: r1.publicKey,
-      newRootPrivateKey: rogue.privateKey,
-      newRootPublicKey: rogue.publicKey,
-      epoch: 2,
-      now: NOW,
-    });
-    const forgedReg = {
-      version: 1,
-      epoch: 2,
-      rootHistory: [forgedRot],
-      devices: [dev.publicDevice],
-    };
-    const forgedSig = signRegistry(
-      forgedReg,
-      rogue.privateKey,
-      rogue.publicKey,
-      NOW
-    );
-    expect(verifyRegistryChain(forgedReg, forgedSig, r1.publicKey).valid).toBe(
-      false
-    );
-
-    // Cycle in rootHistory is rejected
-    const cycleReg = {
-      version: 1,
-      epoch: 3,
-      rootHistory: [
-        rot12,
-        createRootRotation({
-          oldRootPrivateKey: r2.privateKey,
-          oldRootPublicKey: r2.publicKey,
-          newRootPrivateKey: r1.privateKey,
-          newRootPublicKey: r1.publicKey,
-          epoch: 3,
-          now: NOW,
-        }),
-      ],
-      devices: [dev.publicDevice],
-    };
-    expect(verifyRegistryChain(cycleReg, sig, r1.publicKey).valid).toBe(false);
-
-    expect(() =>
-      createRootRotation({
-        oldRootPrivateKey: r1.privateKey,
-        oldRootPublicKey: r1.publicKey,
-        newRootPrivateKey: r2.privateKey,
-        newRootPublicKey: r2.publicKey,
-        epoch: 0,
-      })
-    ).toThrow(/positive/);
   });
 });

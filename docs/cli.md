@@ -387,24 +387,24 @@ Logs: tasks/<task>/swarm/run-*/ (<step>.log, <step>.result.json)
 ```text
 Usage: pnpm sync <command> [options]
 
-Zero-trust E2EE Git Vault sync for personal memory and personas.
+E2EE Git Vault sync for personal memory, personas, task digests, and instructions.
 
 Commands
-  init --vault <url-or-path> [--name <name>] [--zone personal|work]
-       [--mode full|receive|off] [--compartments <list>] [--bootstrap]
-       [--new-device] [--force]
+  init --vault <url-or-path> [--name <name>] [--mode full|receive|off]
+       [--bootstrap] [--repo-allowlist <list>] [--new-device] [--force]
        [--root-key <b64> | --root-fingerprint <16-hex> | --trust-vault-root]
   status [--json]
   mode <full|receive|off>
   push [--dry-run] [--json]
   pull [--dry-run] [--json]
+  repos list [--json]
+  repos add <repo> [--json]
+  repos rm <repo> [--json]
   root show [--json]
   root export --out <file> [--passphrase-env <var> | --passphrase-stdin] [--json]
   root import --in <file> [--passphrase-env <var> | --passphrase-stdin] [--json]
-  root rotate [--json]
   device list [--json]
-  device add --pubkey <file-or-json> [--name <name>] [--zone personal|work]
-             [--mode full|receive] [--compartments <list>]
+  device add --pubkey <file-or-json> [--name <name>] [--mode full|receive]
   device revoke <device-id>
   help
 

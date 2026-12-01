@@ -43,7 +43,7 @@ function cli(root, argv, extra = {}) {
 }
 
 describe('sync cli', () => {
-  test('prints Usage help with no args, help, or --help', () => {
+  test('prints Usage help with no args, help, or --help and documents --repo-allowlist and repos commands', () => {
     const ws = path.join(tmp, 'ws');
     fs.mkdirSync(memoryDir(ws), { recursive: true });
 
@@ -52,10 +52,17 @@ describe('sync cli', () => {
       expect(res.code).toBe(0);
       expect(res.text).toBe(HELP);
       expect(res.text.startsWith('Usage:')).toBe(true);
+      expect(res.text).toContain('--repo-allowlist');
+      expect(res.text).toContain('repos list');
+      expect(res.text).toContain('repos add');
+      expect(res.text).toContain('repos rm');
+      expect(res.text).not.toContain('--zone');
+      expect(res.text).not.toContain('--compartments');
+      expect(res.text).not.toContain('root rotate');
     }
   });
 
-  test('runs init, status, mode, device, push, and pull commands', () => {
+  test('runs init, status, repos, mode, root backup, device, push, and pull commands', () => {
     const vault = makeBareVault();
     const home = path.join(tmp, 'home');
     const peer = path.join(tmp, 'peer');
@@ -73,7 +80,8 @@ describe('sync cli', () => {
       '--mode',
       'full',
       '--bootstrap',
-      '--compartments=personal,home-private',
+      '--repo-allowlist',
+      'kyoten',
     ]);
     expect(initHomeRes.code).toBe(0);
     expect(initHomeRes.text).toContain('Initialized sync device');
@@ -87,8 +95,31 @@ describe('sync cli', () => {
 
     const statusJson = cli(home, ['status', '--json']);
     expect(JSON.parse(statusJson.text).config.name).toBe('home');
-    expect(cli(home, ['status']).text).toContain(
-      'Compartments: personal, home-private'
+    expect(cli(home, ['status']).text).toContain('Repo allowlist: kyoten');
+
+    // Manage repo allowlist via `pnpm sync repos list|add|rm`
+    expect(cli(home, ['repos', 'list']).text).toBe('kyoten');
+    expect(cli(home, ['repos', 'add', 'alpha#deadbeef1234']).text).toContain(
+      'Added "alpha#deadbeef1234"'
+    );
+    expect(cli(home, ['repos', 'add', 'kyoten']).text).toContain(
+      'already in sync repo allowlist'
+    );
+    expect(JSON.parse(cli(home, ['repos', 'list', '--json']).text)).toEqual([
+      'kyoten',
+      'alpha#deadbeef1234',
+    ]);
+    expect(cli(home, ['repos', 'rm', 'alpha#deadbeef1234']).text).toContain(
+      'Removed "alpha#deadbeef1234"'
+    );
+    expect(cli(home, ['repos', 'rm', 'missing']).text).toContain(
+      'was not in sync repo allowlist'
+    );
+    expect(cli(home, ['repos', 'rm', 'kyoten']).text).toContain(
+      'Removed "kyoten"'
+    );
+    expect(cli(home, ['repos', 'list']).text).toContain(
+      'Repo allowlist is empty'
     );
 
     const initPeerRes = cli(peer, [
@@ -97,8 +128,8 @@ describe('sync cli', () => {
       vault,
       '--name',
       'peer',
-      '--zone',
-      'work',
+      '--mode',
+      'receive',
       '--root-fingerprint',
       rootShow.rootFingerprint,
       '--json',
@@ -115,7 +146,7 @@ describe('sync cli', () => {
     expect(addRes.text).toContain(`Enrolled device ${peerId}`);
     expect(cli(home, ['device', 'list']).text).toContain(peerId);
 
-    // Export root key backup via env, import on peer via stdin, and rotate root key
+    // Export root key backup via env and import on peer via stdin
     const backupFile = path.join(tmp, 'root-backup.json');
     const exportRes = cli(
       home,
@@ -147,8 +178,9 @@ describe('sync cli', () => {
         'recovery-pass-123',
       ])
     ).toThrow(/Unknown option/);
-    const rotateRes = cli(home, ['root', 'rotate']);
-    expect(rotateRes.text).toContain('Rotated root key');
+    expect(() => cli(home, ['root', 'rotate'])).toThrow(
+      /Unknown root subcommand/
+    );
     expect(cli(peer, ['status']).text).toContain('Root fingerprint:');
 
     expect(cli(home, ['push']).text).toBe('Nothing new to push.');
@@ -160,7 +192,7 @@ describe('sync cli', () => {
     expect(cli(home, ['push', '--dry-run']).text).toContain(
       '[dry-run] Would push'
     );
-    expect(cli(home, ['push']).text).toContain('Pushed personal');
+    expect(cli(home, ['push']).text).toContain('Pushed seq=1');
 
     const pullRes = cli(peer, ['pull']);
     expect(pullRes.text).toContain('Applied 1 op(s)');
@@ -201,7 +233,20 @@ describe('sync cli', () => {
     expect(() => cli(ws, ['unknown'])).toThrow(SyncError);
     expect(() => cli(ws, ['status', '--bogus'])).toThrow(/Unknown option/);
     expect(() => cli(ws, ['init', '--vault'])).toThrow(/needs a value/);
+    expect(() => cli(ws, ['init', '--zone', 'work'])).toThrow(/Unknown option/);
+    expect(() => cli(ws, ['init', '--compartments', 'personal'])).toThrow(
+      /Unknown option/
+    );
     expect(() => cli(ws, ['mode'])).toThrow(/Mode is required/);
+    expect(() => cli(ws, ['repos', 'add'])).toThrow(
+      /Repository name or identity is required/
+    );
+    expect(() => cli(ws, ['repos', 'rm'])).toThrow(
+      /Repository name or identity is required/
+    );
+    expect(() => cli(ws, ['repos', 'bogus'])).toThrow(
+      /Unknown repos subcommand/
+    );
     expect(() => cli(ws, ['device', 'list'])).toThrow(/not initialized/);
     expect(() => cli(ws, ['device', 'add'])).toThrow(/--pubkey/);
     expect(() => cli(ws, ['device', 'revoke'])).toThrow(

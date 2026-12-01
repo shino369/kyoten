@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * `pnpm sync <command> [options]` — Zero-trust E2EE Git Vault memory sync.
+ * `pnpm sync <command> [options]` — E2EE Git Vault memory sync.
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -9,38 +9,40 @@ import { mainCheckout } from '../memory/repo.js';
 import { ROOT_DIR } from '../workspace-config.js';
 import {
   SyncError,
+  addSyncRepo,
   enrollDevice,
   exportRootKey,
   importRootKey,
   initSync,
+  listSyncRepos,
   pullSync,
   pushSync,
+  removeSyncRepo,
   revokeDevice,
-  rotateRootKey,
   setSyncMode,
   syncStatus,
 } from './vault.js';
 
 export const HELP = `Usage: pnpm sync <command> [options]
 
-Zero-trust E2EE Git Vault sync for personal memory and personas.
+E2EE Git Vault sync for personal memory, personas, task digests, and instructions.
 
 Commands
-  init --vault <url-or-path> [--name <name>] [--zone personal|work]
-       [--mode full|receive|off] [--compartments <list>] [--bootstrap]
-       [--new-device] [--force]
+  init --vault <url-or-path> [--name <name>] [--mode full|receive|off]
+       [--bootstrap] [--repo-allowlist <list>] [--new-device] [--force]
        [--root-key <b64> | --root-fingerprint <16-hex> | --trust-vault-root]
   status [--json]
   mode <full|receive|off>
   push [--dry-run] [--json]
   pull [--dry-run] [--json]
+  repos list [--json]
+  repos add <repo> [--json]
+  repos rm <repo> [--json]
   root show [--json]
   root export --out <file> [--passphrase-env <var> | --passphrase-stdin] [--json]
   root import --in <file> [--passphrase-env <var> | --passphrase-stdin] [--json]
-  root rotate [--json]
   device list [--json]
-  device add --pubkey <file-or-json> [--name <name>] [--zone personal|work]
-             [--mode full|receive] [--compartments <list>]
+  device add --pubkey <file-or-json> [--name <name>] [--mode full|receive]
   device revoke <device-id>
   help
 
@@ -143,9 +145,7 @@ export function runCli(argv, deps = {}) {
       {
         '--vault': 'vault',
         '--name': 'name',
-        '--zone': 'zone',
         '--mode': 'mode',
-        '--compartments': 'compartments',
         '--root-key': 'rootPublicKey',
         '--root-fingerprint': 'rootFingerprint',
         '--repo-allowlist': 'repoAllowlist',
@@ -155,11 +155,7 @@ export function runCli(argv, deps = {}) {
     const result = initSync(rootDir, {
       vault: values.vault,
       name: values.name,
-      zone: values.zone,
       mode: values.mode,
-      compartments: values.compartments
-        ? values.compartments.split(',')
-        : undefined,
       repoAllowlist: values.repoAllowlist
         ? values.repoAllowlist
             .split(',')
@@ -178,7 +174,7 @@ export function runCli(argv, deps = {}) {
       out(JSON.stringify(result, null, 2));
     } else {
       out(
-        `Initialized sync device ${result.config.deviceId} (${result.config.name}, mode=${result.config.mode}, zone=${result.config.zone}).`
+        `Initialized sync device ${result.config.deviceId} (${result.config.name}, mode=${result.config.mode}).`
       );
       out(`Root key fingerprint: ${result.rootFingerprint}`);
       if (result.isOwner) {
@@ -209,15 +205,77 @@ export function runCli(argv, deps = {}) {
       const { config, devices, epoch, isOwner, rootFingerprint } = status;
       if (!config) return 0;
       out(
-        `Device: ${config.deviceId} (${config.name}) | zone=${config.zone} | mode=${config.mode} | owner=${isOwner}`
+        `Device: ${config.deviceId} (${config.name}) | mode=${config.mode} | owner=${isOwner}`
       );
       out(`Root fingerprint: ${rootFingerprint}`);
-      out(`Compartments: ${config.compartments.join(', ')}`);
+      out(
+        `Repo allowlist: ${config.repoAllowlist.length > 0 ? config.repoAllowlist.join(', ') : '(empty)'}`
+      );
       out(
         `Vault: ${config.vault} (epoch ${epoch}, ${devices.length} device(s))`
       );
     }
     return 0;
+  }
+
+  if (command === 'repos') {
+    const [sub, ...subRest] = rest;
+    if (sub === 'list') {
+      const { flags } = parseOptions(subRest, {}, ['--json']);
+      const repos = listSyncRepos(rootDir);
+      if (flags.has('--json')) {
+        out(JSON.stringify(repos, null, 2));
+      } else if (repos.length === 0) {
+        out('Repo allowlist is empty (no repo-scope notes will be synced).');
+      } else {
+        for (const repo of repos) out(repo);
+      }
+      return 0;
+    }
+    if (sub === 'add') {
+      const { flags, positionals } = parseOptions(subRest, {}, ['--json']);
+      if (!positionals[0]) {
+        throw new SyncError(
+          'Repository name or identity is required.',
+          'Run pnpm sync repos add <name|hash|name#hash>'
+        );
+      }
+      const res = addSyncRepo(rootDir, positionals[0]);
+      if (flags.has('--json')) {
+        out(JSON.stringify(res, null, 2));
+      } else {
+        out(
+          res.added
+            ? `Added "${res.repo}" to sync repo allowlist.`
+            : `"${res.repo}" is already in sync repo allowlist.`
+        );
+      }
+      return 0;
+    }
+    if (sub === 'rm') {
+      const { flags, positionals } = parseOptions(subRest, {}, ['--json']);
+      if (!positionals[0]) {
+        throw new SyncError(
+          'Repository name or identity is required.',
+          'Run pnpm sync repos rm <name|hash|name#hash>'
+        );
+      }
+      const res = removeSyncRepo(rootDir, positionals[0]);
+      if (flags.has('--json')) {
+        out(JSON.stringify(res, null, 2));
+      } else {
+        out(
+          res.removed
+            ? `Removed "${res.repo}" from sync repo allowlist.`
+            : `"${res.repo}" was not in sync repo allowlist.`
+        );
+      }
+      return 0;
+    }
+    throw new SyncError(
+      `Unknown repos subcommand "${sub ?? ''}".`,
+      'Use: pnpm sync repos list | add <repo> | rm <repo>'
+    );
   }
 
   if (command === 'root') {
@@ -236,7 +294,6 @@ export function runCli(argv, deps = {}) {
         rootFingerprint: status.rootFingerprint,
         holdsRootKey: status.isOwner,
         epoch: status.epoch,
-        rotations: status.rootRotations,
       };
       if (flags.has('--json')) out(JSON.stringify(view, null, 2));
       else {
@@ -300,20 +357,9 @@ export function runCli(argv, deps = {}) {
       }
       return 0;
     }
-    if (sub === 'rotate') {
-      const { flags } = parseOptions(subRest, {}, ['--json']);
-      const res = rotateRootKey(rootDir, { run });
-      if (flags.has('--json')) out(JSON.stringify(res, null, 2));
-      else {
-        out(
-          `Rotated root key ${res.previousFingerprint} -> ${res.rootFingerprint} at epoch ${res.epoch}.`
-        );
-      }
-      return 0;
-    }
     throw new SyncError(
       `Unknown root subcommand "${sub ?? ''}".`,
-      'Use: pnpm sync root show | export | import | rotate'
+      'Use: pnpm sync root show | export | import'
     );
   }
 
@@ -339,15 +385,14 @@ export function runCli(argv, deps = {}) {
     });
     if (flags.has('--json')) {
       out(JSON.stringify(result, null, 2));
-    } else if (result.batches.length === 0) {
+    } else if (!result.batch) {
       out('Nothing new to push.');
     } else {
       const prefix = result.dryRun ? '[dry-run] Would push' : 'Pushed';
-      for (const b of result.batches) {
-        out(
-          `${prefix} ${b.compartment} seq=${b.seq} (${b.ops} op(s), personalization=${b.hasPersonalization}, personas=${b.personas.length}) to [${b.recipients.join(', ')}].`
-        );
-      }
+      const b = result.batch;
+      out(
+        `${prefix} seq=${b.seq} (${b.ops} op(s), personalization=${b.hasPersonalization}, personas=${b.personas.length}) to [${b.recipients.join(', ')}].`
+      );
     }
     return 0;
   }
@@ -365,11 +410,6 @@ export function runCli(argv, deps = {}) {
       out(
         `${verb} ${result.applied || result.opsToApply} op(s) across ${result.batchesDecrypted} batch(es); quarantined=${result.quarantined}, refused=${result.refused}.`
       );
-      if (result.skippedCompartments.length > 0) {
-        out(
-          `Skipped compartments without key access: ${result.skippedCompartments.join(', ')}`
-        );
-      }
     }
     return 0;
   }
@@ -391,7 +431,7 @@ export function runCli(argv, deps = {}) {
         for (const d of status.devices) {
           const state = d.revokedAt ? `revoked (${d.revokedAt})` : 'active';
           out(
-            `${d.deviceId}  ${d.name}  zone=${d.zone}  mode=${d.mode ?? 'receive'}  compartments=${d.compartments.join(',')}  ${state}`
+            `${d.deviceId}  ${d.name}  mode=${d.mode ?? 'receive'}  ${state}`
           );
         }
       }
@@ -403,9 +443,7 @@ export function runCli(argv, deps = {}) {
         {
           '--pubkey': 'pubkey',
           '--name': 'name',
-          '--zone': 'zone',
           '--mode': 'mode',
-          '--compartments': 'compartments',
         },
         ['--json']
       );
@@ -420,11 +458,7 @@ export function runCli(argv, deps = {}) {
       const result = enrollDevice(rootDir, {
         pubkey: JSON.parse(raw),
         name: values.name,
-        zone: values.zone,
         mode: values.mode,
-        compartments: values.compartments
-          ? values.compartments.split(',')
-          : undefined,
         run,
       });
       if (flags.has('--json')) out(JSON.stringify(result, null, 2));

@@ -25,9 +25,7 @@ const SCRYPT_MAXMEM = 67_108_864;
  * @typedef {object} PublicDevice
  * @property {string} deviceId
  * @property {string} name
- * @property {'personal' | 'work'} zone
- * @property {'full' | 'receive'} [mode]
- * @property {string[]} compartments
+ * @property {'full' | 'receive'} mode
  * @property {string} ed25519PublicKey
  * @property {string} x25519PublicKey
  * @property {string} fingerprint
@@ -41,7 +39,6 @@ const SCRYPT_MAXMEM = 67_108_864;
  * @typedef {object} BatchHeader
  * @property {number} version
  * @property {string} deviceId
- * @property {string} compartment
  * @property {number} epoch
  * @property {number} seq
  * @property {string} prevHash
@@ -69,15 +66,6 @@ const SCRYPT_MAXMEM = 67_108_864;
  *   ciphertext: string,
  *   tag: string,
  * }} EncryptedRootBackup
- *
- * @typedef {{
- *   fromRootPublicKey: string,
- *   toRootPublicKey: string,
- *   epoch: number,
- *   rotatedAt: string,
- *   signedByOld: string,
- *   signedByNew: string,
- * }} RootRotation
  *
  * @typedef {object} EncryptedBatch
  * @property {number} version
@@ -147,14 +135,12 @@ function decodeBase64Url(str) {
 /**
  * Generate a new device Ed25519 + X25519 identity.
  *
- * @param {{ name: string, zone?: 'personal' | 'work', mode?: 'full' | 'receive', compartments?: string[], now?: Date }} options
+ * @param {{ name: string, mode?: 'full' | 'receive', now?: Date }} options
  * @returns {{ publicDevice: PublicDevice, privateKeys: DevicePrivateKeys }}
  */
 export function generateDeviceIdentity({
   name,
-  zone = 'personal',
-  mode = zone === 'work' ? 'receive' : 'full',
-  compartments = ['personal'],
+  mode = 'full',
   now = new Date(),
 }) {
   if (typeof name !== 'string' || !name.trim()) {
@@ -173,9 +159,7 @@ export function generateDeviceIdentity({
     publicDevice: {
       deviceId: pubDigest.slice(0, 8),
       name: name.trim(),
-      zone,
       mode,
-      compartments: [...compartments],
       ed25519PublicKey: ed.publicKey.toString('base64url'),
       x25519PublicKey: x.publicKey.toString('base64url'),
       fingerprint: pubDigest.slice(0, 16),
@@ -252,8 +236,6 @@ function validateHeader(header) {
   if (
     typeof h.deviceId !== 'string' ||
     !h.deviceId ||
-    typeof h.compartment !== 'string' ||
-    !h.compartment ||
     typeof h.createdAt !== 'string' ||
     !h.createdAt
   ) {
@@ -290,29 +272,27 @@ function validateHeader(header) {
  * @param {crypto.KeyObject} publicKey
  * @param {string} senderDeviceId
  * @param {string} recipientDeviceId
- * @param {string} compartment
  * @returns {Buffer}
  */
 function deriveWrapKey(
   privateKey,
   publicKey,
   senderDeviceId,
-  recipientDeviceId,
-  compartment
+  recipientDeviceId
 ) {
   const shared = crypto.diffieHellman({ privateKey, publicKey });
   const raw = crypto.hkdfSync(
     'sha256',
     shared,
     Buffer.from(`${senderDeviceId}:${recipientDeviceId}`, 'utf-8'),
-    Buffer.from(`kyoten-vault-v1-wrap:${compartment}`, 'utf-8'),
+    Buffer.from('kyoten-vault-v1-wrap', 'utf-8'),
     CEK_BYTES
   );
   return Buffer.from(raw);
 }
 
 /**
- * Encrypt and sign an op-log/config batch for one or more authorized devices.
+ * Encrypt and sign an op-log/config batch for one or more enrolled devices.
  *
  * @param {{ payload: unknown, header: BatchHeader, recipients: RecipientKey[], authorPrivateKey: string }} input
  * @returns {EncryptedBatch}
@@ -357,8 +337,7 @@ export function encryptBatch({
       eph.privateKey,
       recipPub,
       validHeader.deviceId,
-      recipient.deviceId,
-      validHeader.compartment
+      recipient.deviceId
     );
     const wrapNonce = crypto.randomBytes(NONCE_BYTES);
     const wrapCipher = /** @type {crypto.CipherGCM} */ (
@@ -366,9 +345,7 @@ export function encryptBatch({
         authTagLength: TAG_BYTES,
       })
     );
-    wrapCipher.setAAD(
-      Buffer.from(`${recipient.deviceId}:${validHeader.compartment}`, 'utf-8')
-    );
+    wrapCipher.setAAD(Buffer.from(recipient.deviceId, 'utf-8'));
     const wrappedKey = Buffer.concat([
       wrapCipher.update(cek),
       wrapCipher.final(),
@@ -482,7 +459,7 @@ export function verifyBatchEnvelope({
   if (expectedPrevHash !== undefined && header.prevHash !== expectedPrevHash) {
     throw new SyncCryptoError(
       'chain',
-      `Hash chain mismatch for ${header.deviceId}/${header.compartment}: expected ${expectedPrevHash.slice(0, 12)}, got ${header.prevHash.slice(0, 12)}.`
+      `Hash chain mismatch for ${header.deviceId}: expected ${expectedPrevHash.slice(0, 12)}, got ${header.prevHash.slice(0, 12)}.`
     );
   }
   return {
@@ -527,7 +504,7 @@ export function decryptBatch({
   if (!entry) {
     throw new SyncCryptoError(
       'no-access',
-      `Device ${recipientDeviceId} is not an authorized recipient for compartment "${header.compartment}".`
+      `Device ${recipientDeviceId} is not a recipient of batch ${header.deviceId}#${header.seq}.`
     );
   }
   let cek;
@@ -546,8 +523,7 @@ export function decryptBatch({
       recipPriv,
       ephPub,
       header.deviceId,
-      recipientDeviceId,
-      header.compartment
+      recipientDeviceId
     );
     const wrapDecipher = /** @type {crypto.DecipherGCM} */ (
       crypto.createDecipheriv(
@@ -557,9 +533,7 @@ export function decryptBatch({
         { authTagLength: TAG_BYTES }
       )
     );
-    wrapDecipher.setAAD(
-      Buffer.from(`${recipientDeviceId}:${header.compartment}`, 'utf-8')
-    );
+    wrapDecipher.setAAD(Buffer.from(recipientDeviceId, 'utf-8'));
     wrapDecipher.setAuthTag(decodeBase64Url(entry.tag));
     cek = Buffer.concat([
       wrapDecipher.update(decodeBase64Url(entry.wrappedKey)),
@@ -568,7 +542,7 @@ export function decryptBatch({
   } catch {
     throw new SyncCryptoError(
       'decrypt',
-      `Failed to unwrap compartment "${header.compartment}" key.`
+      `Failed to unwrap batch key for ${header.deviceId}#${header.seq}.`
     );
   }
 
@@ -860,43 +834,6 @@ export function decryptRootKeyBackup({ backup, passphrase }) {
 }
 
 /**
- * Create a dual-signed root key rotation record (`signedByOld` + `signedByNew`).
- *
- * @param {{
- *   oldRootPrivateKey: string,
- *   oldRootPublicKey: string,
- *   newRootPrivateKey: string,
- *   newRootPublicKey: string,
- *   epoch: number,
- *   now?: Date,
- * }} input
- * @returns {RootRotation}
- */
-export function createRootRotation({
-  oldRootPrivateKey,
-  oldRootPublicKey,
-  newRootPrivateKey,
-  newRootPublicKey,
-  epoch,
-  now = new Date(),
-}) {
-  if (!Number.isInteger(epoch) || epoch < 1) {
-    throw new SyncCryptoError('invalid', 'Rotation epoch must be positive.');
-  }
-  const body = {
-    fromRootPublicKey: oldRootPublicKey,
-    toRootPublicKey: newRootPublicKey,
-    epoch,
-    rotatedAt: now.toISOString(),
-  };
-  return {
-    ...body,
-    signedByOld: signObject(body, oldRootPrivateKey),
-    signedByNew: signObject(body, newRootPrivateKey),
-  };
-}
-
-/**
  * Sign a vault `devices.json` registry with the root Ed25519 key.
  *
  * @param {unknown} registry
@@ -920,101 +857,7 @@ export function signRegistry(
 }
 
 /**
- * Verify `devices.json` + `devices.json.sig` against `pinnedRootPublicKey`,
- * following any valid dual-signed `rootHistory` rotation chain.
- *
- * @param {unknown} registry
- * @param {unknown} sigObj
- * @param {string} pinnedRootPublicKey
- * @returns {{ valid: boolean, currentRootPublicKey: string | null, rotated: boolean }}
- */
-export function verifyRegistryChain(registry, sigObj, pinnedRootPublicKey) {
-  if (!isObject(registry) || !isObject(sigObj)) {
-    return { valid: false, currentRootPublicKey: null, rotated: false };
-  }
-  const sig = /** @type {Record<string, unknown>} */ (sigObj);
-  if (
-    sig.version !== VAULT_CRYPTO_VERSION ||
-    typeof sig.rootPublicKey !== 'string' ||
-    !sig.rootPublicKey ||
-    typeof sig.signature !== 'string'
-  ) {
-    return { valid: false, currentRootPublicKey: null, rotated: false };
-  }
-  if (sig.rootPublicKey === pinnedRootPublicKey) {
-    const valid = verifyObject(registry, sig.signature, pinnedRootPublicKey);
-    return {
-      valid,
-      currentRootPublicKey: valid ? pinnedRootPublicKey : null,
-      rotated: false,
-    };
-  }
-
-  const history = /** @type {Record<string, unknown>} */ (registry).rootHistory;
-  if (!Array.isArray(history) || history.length === 0) {
-    return { valid: false, currentRootPublicKey: null, rotated: false };
-  }
-
-  const seenKeys = new Set([pinnedRootPublicKey]);
-  let currentKey = pinnedRootPublicKey;
-  let lastEpoch = 0;
-
-  while (currentKey !== sig.rootPublicKey) {
-    const link = history.find(
-      (item) =>
-        isObject(item) &&
-        /** @type {Record<string, unknown>} */ (item).fromRootPublicKey ===
-          currentKey
-    );
-    if (!link) {
-      return { valid: false, currentRootPublicKey: null, rotated: false };
-    }
-    const r = /** @type {Record<string, unknown>} */ (link);
-    if (
-      typeof r.toRootPublicKey !== 'string' ||
-      !r.toRootPublicKey ||
-      seenKeys.has(r.toRootPublicKey) ||
-      !Number.isInteger(r.epoch) ||
-      /** @type {number} */ (r.epoch) <= lastEpoch ||
-      typeof r.rotatedAt !== 'string' ||
-      typeof r.signedByOld !== 'string' ||
-      typeof r.signedByNew !== 'string'
-    ) {
-      return { valid: false, currentRootPublicKey: null, rotated: false };
-    }
-    const body = {
-      fromRootPublicKey: r.fromRootPublicKey,
-      toRootPublicKey: r.toRootPublicKey,
-      epoch: r.epoch,
-      rotatedAt: r.rotatedAt,
-    };
-    if (
-      !verifyObject(body, r.signedByOld, currentKey) ||
-      !verifyObject(body, r.signedByNew, r.toRootPublicKey)
-    ) {
-      return { valid: false, currentRootPublicKey: null, rotated: false };
-    }
-    seenKeys.add(r.toRootPublicKey);
-    currentKey = r.toRootPublicKey;
-    lastEpoch = /** @type {number} */ (r.epoch);
-  }
-
-  const regEpoch = /** @type {Record<string, unknown>} */ (registry).epoch;
-  if (typeof regEpoch === 'number' && lastEpoch > regEpoch) {
-    return { valid: false, currentRootPublicKey: null, rotated: false };
-  }
-
-  const valid = verifyObject(registry, sig.signature, currentKey);
-  return {
-    valid,
-    currentRootPublicKey: valid ? currentKey : null,
-    rotated: valid,
-  };
-}
-
-/**
- * Verify a vault `devices.json` + `devices.json.sig` pair against the pinned root public key
- * (including any valid dual-signed rotation chain).
+ * Verify a vault `devices.json` + `devices.json.sig` pair against the pinned root public key.
  *
  * @param {unknown} registry
  * @param {unknown} sigObj
@@ -1022,5 +865,15 @@ export function verifyRegistryChain(registry, sigObj, pinnedRootPublicKey) {
  * @returns {boolean}
  */
 export function verifyRegistry(registry, sigObj, pinnedRootPublicKey) {
-  return verifyRegistryChain(registry, sigObj, pinnedRootPublicKey).valid;
+  if (!isObject(registry) || !isObject(sigObj)) return false;
+  const sig = /** @type {Record<string, unknown>} */ (sigObj);
+  if (
+    sig.version !== VAULT_CRYPTO_VERSION ||
+    typeof sig.rootPublicKey !== 'string' ||
+    sig.rootPublicKey !== pinnedRootPublicKey ||
+    typeof sig.signature !== 'string'
+  ) {
+    return false;
+  }
+  return verifyObject(registry, sig.signature, pinnedRootPublicKey);
 }

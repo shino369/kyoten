@@ -28,11 +28,6 @@ export const NOTES_CACHE_FILE = 'notes.json';
 export const USAGE_FILE = 'usage.json';
 
 export const SCOPES = ['user', 'machine', 'repo'];
-export const SYNC_COMPARTMENTS = /** @type {const} */ ([
-  'personal',
-  'home-private',
-  'work',
-]);
 export const TYPES = ['preference', 'fact', 'howto', 'episode'];
 /** Who wrote a note: an agent in the moment (A), extraction (B), a task digest (C), … */
 export const VIAS = [
@@ -83,17 +78,42 @@ const EDITABLE = [
 ];
 /** Fields whose last writer wins in a v2 replay (`status` covers archive and restore). */
 const LWW_FIELDS = [...EDITABLE, 'pinned', 'checked', 'status'];
-const SOURCE_FIELDS = /** @type {const} */ (['harness', 'session', 'task']);
+const SOURCE_FIELDS = /** @type {const} */ ([
+  'harness',
+  'session',
+  'task',
+  'machine',
+]);
 
 /**
- * @typedef {{ via: string, harness?: string, session?: string, task?: string }} Source
+ * Whether a note (or wire note object) is a task digest (`t` id, episode,
+ * `source.via === 'digest'`). Task digests are the sole `machine`-scope
+ * exception allowed through memory sync.
+ *
+ * @param {any} note
+ * @returns {boolean}
+ */
+export function isTaskDigest(note) {
+  return (
+    Boolean(note) &&
+    typeof note === 'object' &&
+    typeof note.id === 'string' &&
+    /^t(?:[1-9]\d*|-[0-9a-f]{4,8}-[1-9]\d*)$/.test(note.id) &&
+    note.type === 'episode' &&
+    note.source?.via === 'digest' &&
+    typeof note.source?.task === 'string' &&
+    note.source.task.length > 0
+  );
+}
+
+/**
+ * @typedef {{ via: string, harness?: string, session?: string, task?: string, machine?: string }} Source
  *
  * @typedef {object} NoteFields
  * @property {string} text
  * @property {string} scope `user` · `machine` · `repo`
  * @property {string | null} repo set for repo notes only
  * @property {string | null} [repoHash] stable remote-URL identity hash for repo notes
- * @property {'personal' | 'home-private' | 'work'} [syncComp] owning sync compartment stamped on synced add ops
  * @property {string} type `preference` · `fact` · `howto` · `episode`
  * @property {string[]} tags
  * @property {string[]} [cues] literal prompt phrases
@@ -119,7 +139,6 @@ const SOURCE_FIELDS = /** @type {const} */ (['harness', 'session', 'task']);
  * @property {string} scope
  * @property {string | null} [repo]
  * @property {string | null} [repoHash]
- * @property {'personal' | 'home-private' | 'work'} [syncComp]
  * @property {string} type
  * @property {string[]} [tags]
  * @property {string[]} [cues]
@@ -275,15 +294,6 @@ export function normalizeInput(input) {
       `Only repo notes take a repoHash; this note's scope is ${input.scope}.`
     );
   }
-  const syncComp = input.syncComp;
-  if (
-    syncComp !== undefined &&
-    !SYNC_COMPARTMENTS.includes(/** @type {any} */ (syncComp))
-  ) {
-    invalid(
-      `Unknown syncComp "${String(syncComp)}"; use one of: ${SYNC_COMPARTMENTS.join(', ')}.`
-    );
-  }
   if (!TYPES.includes(input.type)) {
     invalid(`Unknown type "${input.type}"; use one of: ${TYPES.join(', ')}.`);
   }
@@ -323,7 +333,6 @@ export function normalizeInput(input) {
     scope: input.scope,
     repo,
     ...(rawRepoHash ? { repoHash: rawRepoHash } : {}),
-    ...(syncComp === undefined ? {} : { syncComp }),
     type: input.type,
     tags: normalizeList(input.tags, 'tag', LIMITS.tags, LIMITS.tag),
     ...(input.cues === undefined
@@ -1232,58 +1241,22 @@ function protectBlockingNote(note, source) {
 }
 
 /**
- * Derive the owning sync compartment for a locally created note that does not
- * carry an explicit `syncComp` tag, matching `collectOutgoing` routing.
- *
- * @param {string} scope
- * @param {string | undefined} localZone
- * @param {string[] | undefined} localCompartments
- * @returns {'personal' | 'home-private' | 'work' | null}
- */
-function deriveNoteCompartment(scope, localZone, localCompartments) {
-  const comps = Array.isArray(localCompartments) ? localCompartments : [];
-  if (scope === 'user') {
-    return localZone === 'work' && comps.includes('work') ? 'work' : 'personal';
-  }
-  if (scope === 'repo') {
-    if (localZone === 'work') {
-      return comps.includes('work') ? 'work' : null;
-    }
-    return 'home-private';
-  }
-  return null;
-}
-
-/**
  * Merge validated remote sync ops into the local memory log under the store
- * lock. Deduplicates by `opId`, enforces Plane 2 (never imports `machine`
- * scope), refuses secrets, stamps `syncComp` on synced `add` ops, enforces
- * compartment ownership on non-`add` mutations, and stamps `syncedAt` for
- * `pnpm memory undo`.
+ * lock. Deduplicates by `opId`, refuses `machine`-scope notes (except verified
+ * task digests), refuses secrets, and stamps `syncedAt` for `pnpm memory undo`.
  *
  * @param {string} dir
  * @param {Op[]} incomingOps
  * @param {{
  *   now?: Date,
  *   localDeviceId?: string,
- *   allowedScopesByOpId?: Map<string, Set<string>>,
- *   batchCompartmentByOpId?: Map<string, 'personal' | 'home-private' | 'work'>,
- *   localZone?: string,
- *   localCompartments?: string[],
  * }} [options]
  * @returns {{ applied: number, skipped: number, refused: number, problems: string[] }}
  */
 export function mergeSyncedOps(
   dir,
   incomingOps,
-  {
-    now = new Date(),
-    localDeviceId,
-    allowedScopesByOpId,
-    batchCompartmentByOpId,
-    localZone,
-    localCompartments,
-  } = {}
+  { now = new Date(), localDeviceId } = {}
 ) {
   const syncedAt = now.toISOString();
   const resolvedLocalDevice = resolveDeviceId(dir, localDeviceId);
@@ -1331,19 +1304,17 @@ export function mergeSyncedOps(
         continue;
       }
       if (
-        (raw.op === 'add' && raw.note?.scope === 'machine') ||
+        (raw.op === 'add' &&
+          raw.note?.scope === 'machine' &&
+          !isTaskDigest(raw.note)) ||
         (raw.op === 'update' && raw.set?.scope === 'machine')
       ) {
         refused += 1;
         problems.push(`${raw.opId}: machine-scoped op refused`);
         continue;
       }
-      const allowedScopes = allowedScopesByOpId?.get(raw.opId);
-      const batchComp = batchCompartmentByOpId?.get(raw.opId);
       /** @type {string | undefined} */
       let resolvedTargetId;
-      /** @type {Record<string, unknown> | undefined} */
-      let stampedAddNote;
       try {
         if (raw.op === 'add') {
           const id = raw.note?.id;
@@ -1357,22 +1328,10 @@ export function mergeSyncedOps(
             skipped += 1;
             continue;
           }
-          // Authenticated batch compartment always overrides any wire-supplied syncComp.
-          stampedAddNote =
-            batchComp && isObject(raw.note)
-              ? { ...raw.note, syncComp: batchComp }
-              : raw.note;
           const normalized = normalizeInput({
-            ...stampedAddNote,
+            ...raw.note,
             unchecked: raw.note?.checked === null,
           });
-          if (allowedScopes && !allowedScopes.has(normalized.scope)) {
-            refused += 1;
-            problems.push(
-              `${raw.opId}: add scope "${normalized.scope}" is outside batch compartment`
-            );
-            continue;
-          }
           assertNoSecrets(normalized);
         } else {
           resolvedTargetId = resolveLocalTargetId(
@@ -1387,46 +1346,27 @@ export function mergeSyncedOps(
             continue;
           }
           // Validate resolved target under the store lock: remote mutations may never
-          // touch machine-local notes or notes outside the batch's authorized compartment.
-          if (note.scope === 'machine') {
+          // touch non-digest machine-local notes.
+          if (note.scope === 'machine' && !isTaskDigest(note)) {
             refused += 1;
             problems.push(
               `${raw.opId}: refused remote ${raw.op} targeting machine-local note ${note.id}`
             );
             continue;
           }
-          if (allowedScopes && !allowedScopes.has(note.scope)) {
-            refused += 1;
-            problems.push(
-              `${raw.opId}: target note ${note.id} scope "${note.scope}" is outside batch compartment`
-            );
-            continue;
-          }
-          if (batchComp) {
-            const targetComp =
-              note.syncComp ??
-              deriveNoteCompartment(note.scope, localZone, localCompartments);
-            if (targetComp !== batchComp) {
-              refused += 1;
-              problems.push(
-                `${raw.opId}: target note ${note.id} compartment "${targetComp ?? 'none'}" does not match batch compartment "${batchComp}"`
-              );
-              continue;
-            }
-          }
           if (raw.op === 'update') {
+            const changes = normalizeChanges(raw.set);
             if (
-              raw.set &&
-              isObject(raw.set) &&
-              Object.hasOwn(raw.set, 'syncComp')
+              isTaskDigest(note) &&
+              ((changes.scope !== undefined && changes.scope !== note.scope) ||
+                (changes.type !== undefined && changes.type !== note.type))
             ) {
               refused += 1;
               problems.push(
-                `${raw.opId}: refused remote attempt to mutate syncComp on ${note.id}`
+                `${raw.opId}: refused remote scope/type mutation on task digest ${note.id}`
               );
               continue;
             }
-            const changes = normalizeChanges(raw.set);
             const nextInput =
               changes.scope !== undefined &&
               changes.scope !== 'repo' &&
@@ -1434,13 +1374,6 @@ export function mergeSyncedOps(
                 ? { ...note, repoHash: null, ...changes }
                 : { ...note, ...changes };
             const next = normalizeInput(nextInput);
-            if (allowedScopes && !allowedScopes.has(next.scope)) {
-              refused += 1;
-              problems.push(
-                `${raw.opId}: target scope change to "${next.scope}" is outside batch compartment`
-              );
-              continue;
-            }
             assertNoSecrets(next);
           }
         }
@@ -1455,11 +1388,9 @@ export function mergeSyncedOps(
         continue;
       }
       const opToCommit =
-        raw.op === 'add' && stampedAddNote !== undefined
-          ? { ...raw, note: stampedAddNote, syncedAt }
-          : resolvedTargetId !== undefined && resolvedTargetId !== raw.id
-            ? { ...raw, id: resolvedTargetId, syncedAt }
-            : { ...raw, syncedAt };
+        resolvedTargetId !== undefined && resolvedTargetId !== raw.id
+          ? { ...raw, id: resolvedTargetId, syncedAt }
+          : { ...raw, syncedAt };
       commit(dir, notes, opToCommit);
       seenOpIds.add(raw.opId);
       applied += 1;
