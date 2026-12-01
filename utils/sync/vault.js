@@ -47,7 +47,6 @@ import { crossSpawn } from '../spawn.js';
 import { readIfExists, writeFileAtomic } from '../task/store.js';
 import {
   GENESIS_HASH,
-  SyncCryptoError,
   canonicalJson,
   createRootRotation,
   decryptBatch,
@@ -60,6 +59,7 @@ import {
   keyFingerprint,
   sha256Hex,
   signRegistry,
+  verifyBatchEnvelope,
   verifyRegistry,
   verifyRegistryChain,
 } from './crypto.js';
@@ -1750,6 +1750,7 @@ export function pullSync(
   /** @type {Record<string, StreamCursor>} */
   const nextPulled = { ...cursors.pulled };
   let batchesDecrypted = 0;
+  let skippedBatches = 0;
   /** @type {string[]} */
   const preWarnings = [];
 
@@ -1815,38 +1816,51 @@ export function pullSync(
           );
         }
 
-        let decrypted;
-        try {
-          decrypted = decryptBatch({
-            envelope,
-            recipientDeviceId: config.deviceId,
-            recipientX25519PrivateKey: identity.x25519PrivateKey,
-            authorEd25519PublicKey: author.ed25519PublicKey,
-            expectedPrevHash: cursor.lastHash,
-          });
-        } catch (error) {
-          if (error instanceof SyncCryptoError && error.code === 'no-access') {
-            if (!skippedCompartments.includes(streamKey)) {
-              skippedCompartments.push(streamKey);
-            }
-            // Advance hash-less sequence cursor? No: stop processing this unreadable stream.
-            break;
-          }
-          throw error;
-        }
+        // Verify signature, hash chain, and vault path binding BEFORE checking recipient access
+        // so late-enrolled or compartment-restricted devices can advance through authenticated
+        // history without breaking chain verification on subsequent batches.
+        const verifiedEnv = verifyBatchEnvelope({
+          envelope,
+          authorEd25519PublicKey: author.ed25519PublicKey,
+          expectedPrevHash: cursor.lastHash,
+        });
         if (
-          decrypted.header.deviceId !== peerId ||
-          decrypted.header.compartment !== comp ||
-          decrypted.header.seq !== item.seq
+          verifiedEnv.header.deviceId !== peerId ||
+          verifiedEnv.header.compartment !== comp ||
+          verifiedEnv.header.seq !== item.seq
         ) {
           throw new SyncError(
-            `Batch header (${decrypted.header.deviceId}/${decrypted.header.compartment}#${decrypted.header.seq}) does not match vault path (${peerId}/${comp}#${item.seq}).`
+            `Batch header (${verifiedEnv.header.deviceId}/${verifiedEnv.header.compartment}#${verifiedEnv.header.seq}) does not match vault path (${peerId}/${comp}#${item.seq}).`
           );
         }
 
+        const isRecipient = verifiedEnv.recipients.some(
+          (r) => r?.deviceId === config.deviceId
+        );
         cursor.seq = item.seq;
-        cursor.lastHash = decrypted.batchHash;
+        cursor.lastHash = verifiedEnv.batchHash;
         nextPulled[streamKey] = { ...cursor };
+
+        if (!isRecipient) {
+          skippedBatches += 1;
+          if (!config.compartments.includes(comp)) {
+            if (!skippedCompartments.includes(streamKey)) {
+              skippedCompartments.push(streamKey);
+            }
+          } else {
+            preWarnings.push(
+              `Skipped pre-enrollment batch ${streamKey}#${item.seq} (no key access; historical batches are not retroactively backfilled).`
+            );
+          }
+          continue;
+        }
+
+        const decrypted = decryptBatch({
+          envelope,
+          recipientDeviceId: config.deviceId,
+          recipientX25519PrivateKey: identity.x25519PrivateKey,
+          authorEd25519PublicKey: author.ed25519PublicKey,
+        });
         batchesDecrypted += 1;
         if (!peersPulled.includes(peerId)) peersPulled.push(peerId);
 
@@ -2047,6 +2061,7 @@ export function pullSync(
     return {
       dryRun: true,
       batchesDecrypted,
+      skippedBatches,
       opsToApply: safeOps.length,
       applied: 0,
       quarantined: quarantined.length,
@@ -2117,6 +2132,7 @@ export function pullSync(
   return {
     dryRun: false,
     batchesDecrypted,
+    skippedBatches,
     opsToApply: safeOps.length,
     applied,
     skippedOps,

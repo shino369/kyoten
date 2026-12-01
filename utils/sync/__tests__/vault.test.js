@@ -1489,4 +1489,79 @@ describe('sync vault (Track 1 E2EE Git Vault)', () => {
     pullSync(peer, { now: LATER });
     expect(syncStatus(peer).rootFingerprint).toBe(resumed.rootFingerprint);
   }, 20_000);
+
+  test('should advance late-enrolled devices through verified undecryptable history and apply subsequent batches', () => {
+    const vault = initBareVault('late-enroll.git');
+    const owner = makeWorkspace('owner-late');
+    const early = makeWorkspace('early-late');
+    const late = makeWorkspace('late-peer');
+
+    const ownerInit = initSync(owner, {
+      vault,
+      name: 'owner',
+      bootstrap: true,
+      now: NOW,
+      mdmHint: false,
+    });
+    const earlyInit = initSync(early, {
+      vault,
+      name: 'early',
+      zone: 'work',
+      mode: 'receive',
+      rootFingerprint: ownerInit.rootFingerprint,
+      now: NOW,
+      mdmHint: true,
+    });
+    enrollDevice(owner, { pubkey: earlyInit.publicDevice, now: NOW });
+
+    // Batch seq 1 pushed BEFORE late device is enrolled
+    addNote(
+      memoryDir(owner),
+      { scope: 'user', type: 'fact', text: 'Pre-enrollment personal note.' },
+      { now: NOW }
+    );
+    pushSync(owner, { now: NOW });
+
+    // Now enroll late device
+    const lateInit = initSync(late, {
+      vault,
+      name: 'late',
+      zone: 'work',
+      mode: 'receive',
+      rootFingerprint: ownerInit.rootFingerprint,
+      now: LATER,
+      mdmHint: true,
+    });
+    enrollDevice(owner, { pubkey: lateInit.publicDevice, now: LATER });
+
+    // Batch seq 2 pushed AFTER late device is enrolled
+    addNote(
+      memoryDir(owner),
+      { scope: 'user', type: 'fact', text: 'Post-enrollment personal note.' },
+      { now: LATER }
+    );
+    pushSync(owner, { now: LATER });
+
+    // Early device gets both batches
+    const earlyPull = pullSync(early, { now: LATER });
+    expect(earlyPull.applied).toBe(2);
+    expect(loadNotes(memoryDir(early)).notes).toHaveLength(2);
+
+    // Late device verifies seq 1 without decrypting (no historical backfill), advances hash chain, and applies seq 2
+    const latePull = pullSync(late, { now: LATER });
+    expect(latePull.batchesDecrypted).toBe(1);
+    expect(latePull.skippedBatches).toBe(1);
+    expect(latePull.applied).toBe(1);
+    expect(
+      latePull.warnings.some((w) => /pre-enrollment|no key access/i.test(w))
+    ).toBe(true);
+    expect(loadNotes(memoryDir(late)).notes.map((n) => n.text)).toEqual([
+      'Post-enrollment personal note.',
+    ]);
+
+    // Subsequent pull is clean idempotent no-op (cursor saved at seq 2)
+    const latePull2 = pullSync(late, { now: LATER });
+    expect(latePull2.applied).toBe(0);
+    expect(latePull2.skippedBatches).toBe(0);
+  }, 20_000);
 });

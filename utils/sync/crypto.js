@@ -406,22 +406,26 @@ export function encryptBatch({
 }
 
 /**
- * Verify signature, hash chain, and decrypt an encrypted batch for `recipientDeviceId`.
- * Fails closed before attempting decryption.
+ * Verify an encrypted batch envelope's structure, digests, Ed25519 author signature,
+ * and optional `prevHash` chain link without attempting decryption.
+ * Fails closed on any mismatch so even non-recipient peers can authenticate history.
  *
  * @param {{
  *   envelope: unknown,
- *   recipientDeviceId: string,
- *   recipientX25519PrivateKey: string,
  *   authorEd25519PublicKey: string,
  *   expectedPrevHash?: string,
  * }} input
- * @returns {{ header: BatchHeader, payload: unknown, batchHash: string }}
+ * @returns {{
+ *   header: BatchHeader,
+ *   batchHash: string,
+ *   recipients: WrappedRecipient[],
+ *   ciphertext: Buffer,
+ *   tag: Buffer,
+ *   nonce: Buffer,
+ * }}
  */
-export function decryptBatch({
+export function verifyBatchEnvelope({
   envelope,
-  recipientDeviceId,
-  recipientX25519PrivateKey,
   authorEd25519PublicKey,
   expectedPrevHash,
 }) {
@@ -481,7 +485,43 @@ export function decryptBatch({
       `Hash chain mismatch for ${header.deviceId}/${header.compartment}: expected ${expectedPrevHash.slice(0, 12)}, got ${header.prevHash.slice(0, 12)}.`
     );
   }
-  const entry = env.recipients.find(
+  return {
+    header,
+    batchHash: actualBatchHash,
+    recipients: env.recipients,
+    ciphertext,
+    tag,
+    nonce,
+  };
+}
+
+/**
+ * Verify signature, hash chain, and decrypt an encrypted batch for `recipientDeviceId`.
+ * Fails closed before attempting decryption.
+ *
+ * @param {{
+ *   envelope: unknown,
+ *   recipientDeviceId: string,
+ *   recipientX25519PrivateKey: string,
+ *   authorEd25519PublicKey: string,
+ *   expectedPrevHash?: string,
+ * }} input
+ * @returns {{ header: BatchHeader, payload: unknown, batchHash: string }}
+ */
+export function decryptBatch({
+  envelope,
+  recipientDeviceId,
+  recipientX25519PrivateKey,
+  authorEd25519PublicKey,
+  expectedPrevHash,
+}) {
+  const { header, batchHash, recipients, ciphertext, tag, nonce } =
+    verifyBatchEnvelope({
+      envelope,
+      authorEd25519PublicKey,
+      expectedPrevHash,
+    });
+  const entry = recipients.find(
     (/** @type {any} */ r) => r?.deviceId === recipientDeviceId
   );
   if (!entry) {
@@ -547,7 +587,7 @@ export function decryptBatch({
     return {
       header,
       payload: JSON.parse(plaintext),
-      batchHash: actualBatchHash,
+      batchHash,
     };
   } catch {
     throw new SyncCryptoError(
