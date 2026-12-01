@@ -40,6 +40,7 @@ export const AUTO_SCRIPT = path.join(
  *   action: 'pull' | 'push',
  *   ok: boolean,
  *   message: string,
+ *   reason?: 'unconfirmed-first-push',
  *   at: string,
  *   shown: boolean,
  * }} AutoSyncStatus
@@ -50,8 +51,16 @@ const statusPath = (rootDir) => path.join(syncDir(rootDir), AUTO_STATUS_FILE);
 /** @param {string} rootDir */
 const logPath = (rootDir) => path.join(syncDir(rootDir), AUTO_LOG_FILE);
 
+/** Maximum log line detail length stored in auto.log / auto-status.json. */
+const MAX_LOG_MESSAGE_CHARS = 200;
+
 /** @param {string} text */
-const oneLine = (text) => redactSecrets(text).replace(/\s+/g, ' ').trim();
+const oneLine = (text) =>
+  redactSecrets(text)
+    .replace(/[\u0000-\u001f\u007f]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, MAX_LOG_MESSAGE_CHARS);
 
 /**
  * Read the last automatic sync status record, or null if absent.
@@ -75,6 +84,9 @@ export function readAutoStatus(rootDir) {
     action: data.action,
     ok: data.ok,
     message: data.message,
+    ...(data.reason === 'unconfirmed-first-push'
+      ? { reason: 'unconfirmed-first-push' }
+      : {}),
     at: data.at,
     shown: Boolean(data.shown),
   };
@@ -83,18 +95,19 @@ export function readAutoStatus(rootDir) {
 /**
  * Append an automatic sync outcome to `memory/sync/auto.log` and record it in
  * `memory/sync/auto-status.json`. Failures are marked `shown: false` so the
- * next SessionStart surfaces them once as a single line.
+ * next SessionStart surfaces a fixed notice once without echoing untrusted text.
  *
  * @param {string} rootDir
- * @param {{ action: 'pull' | 'push', ok: boolean, message: string, at?: string }} event
+ * @param {{ action: 'pull' | 'push', ok: boolean, message: string, reason?: 'unconfirmed-first-push', at?: string }} event
  */
-export function logAutoEvent(rootDir, { action, ok, message, at }) {
+export function logAutoEvent(rootDir, { action, ok, message, reason, at }) {
   const timestamp = at ?? new Date().toISOString();
   const clean = oneLine(message);
   const entry = {
     action,
     ok,
     message: clean,
+    ...(reason ? { reason } : {}),
     at: timestamp,
     shown: ok,
   };
@@ -112,9 +125,9 @@ export function logAutoEvent(rootDir, { action, ok, message, at }) {
 }
 
 /**
- * Return a single-line notice for the last unshown automatic sync failure (or
- * unconfirmed first push), marking it shown so it appears once. Returns null
- * immediately when sync is off or not initialized.
+ * Return a fixed single-line notice for the last unshown automatic sync failure
+ * (or unconfirmed first push), marking it shown so it appears once. Never echoes
+ * vault-controlled or git stderr text into the agent context.
  *
  * @param {string} rootDir
  * @returns {string | null}
@@ -123,7 +136,7 @@ export function consumeSyncNotice(rootDir) {
   const mode = readSyncMode(rootDir);
   if (mode !== 'full' && mode !== 'receive') return null;
   const status = readAutoStatus(rootDir);
-  if (!status || status.shown || !status.message) return null;
+  if (!status || status.shown || status.ok) return null;
   try {
     writeFileAtomic(
       statusPath(rootDir),
@@ -132,7 +145,10 @@ export function consumeSyncNotice(rootDir) {
   } catch {
     // Best-effort mark; still return the notice without throwing.
   }
-  return `[Sync] ${oneLine(status.message)}`;
+  if (status.reason === 'unconfirmed-first-push') {
+    return '[Sync] First push needs confirmation. Run: pnpm sync push';
+  }
+  return `[Sync] Automatic ${status.action} failed. Details: memory/sync/auto.log, or run pnpm sync ${status.action}.`;
 }
 
 /**
@@ -191,6 +207,7 @@ export function runAutoPush(
     logAutoEvent(rootDir, {
       action: 'push',
       ok: false,
+      reason: 'unconfirmed-first-push',
       message: 'First push needs confirmation. Run: pnpm sync push',
       at: timestamp.toISOString(),
     });

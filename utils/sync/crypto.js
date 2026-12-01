@@ -14,6 +14,7 @@ const NONCE_BYTES = 12;
 const TAG_BYTES = 16;
 const SALT_BYTES = 16;
 const HEX64_RE = /^[0-9a-f]{64}$/;
+const DEVICE_ID_RE = /^[0-9a-f]{8}$/;
 const SCRYPT_N = 32768;
 const SCRYPT_R = 8;
 const SCRYPT_P = 1;
@@ -233,12 +234,13 @@ function validateHeader(header) {
       `Unsupported batch version ${String(h.version)}.`
     );
   }
-  if (
-    typeof h.deviceId !== 'string' ||
-    !h.deviceId ||
-    typeof h.createdAt !== 'string' ||
-    !h.createdAt
-  ) {
+  if (typeof h.deviceId !== 'string' || !DEVICE_ID_RE.test(h.deviceId)) {
+    throw new SyncCryptoError(
+      'invalid',
+      'Batch header deviceId must be an 8-char hex id.'
+    );
+  }
+  if (typeof h.createdAt !== 'string' || !h.createdAt) {
     throw new SyncCryptoError(
       'invalid',
       'Batch header is missing required fields.'

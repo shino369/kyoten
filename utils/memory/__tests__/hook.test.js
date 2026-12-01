@@ -1925,8 +1925,9 @@ describe('per-agent personas', () => {
     );
     expect(kickSync).toHaveBeenCalledTimes(1);
     expect(context(out)).toContain(
-      '[Sync] Auto pull failed: vault unreachable'
+      '[Sync] Automatic pull failed. Details: memory/sync/auto.log, or run pnpm sync pull.'
     );
+    expect(context(out)).not.toContain('vault unreachable');
     // Receive mode does not kick worker at SessionEnd without a transcript
     hook({ hook_event_name: 'SessionEnd' }, { kickSync });
     expect(kick).not.toHaveBeenCalled();
