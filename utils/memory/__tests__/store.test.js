@@ -1156,8 +1156,9 @@ describe('memory store', () => {
         { now: LATER, deviceId: 'a3f19999', merge: false, opId: 'custom-op-2' }
       );
 
-      expect(first.note.id).toBe('m-a3f1-1');
-      expect(second.note.id).toBe('t-a3f1-2');
+      // Legacy m1 occupies sequence 1 (exported as m-a3f1-1), so v2 allocation starts at 2.
+      expect(first.note.id).toBe('m-a3f1-2');
+      expect(second.note.id).toBe('t-a3f1-3');
       const ops = logOps();
       expect(ops[1].device).toBe('a3f19999');
       expect(typeof ops[1].opId).toBe('string');

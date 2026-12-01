@@ -420,6 +420,62 @@ function normalizeDeviceId(deviceId) {
 }
 
 /**
+ * Read the local sync device id from `memory/sync/config.json` when sync is initialized,
+ * so production memory writers automatically emit v2 device-scoped note ids, opId, and HLC.
+ * Workspaces without sync keep legacy ids and replay untouched.
+ *
+ * @param {string} dir
+ * @returns {string | undefined}
+ */
+function localSyncDeviceId(dir) {
+  const cfg = /** @type {Record<string, unknown> | null} */ (
+    readJsonOrNull(path.join(dir, 'sync', 'config.json'))
+  );
+  if (!cfg || typeof cfg.deviceId !== 'string') return undefined;
+  const normalized = cfg.deviceId.trim().toLowerCase();
+  return DEVICE_HEX_RE.test(normalized) ? normalized : undefined;
+}
+
+/**
+ * @param {string} dir
+ * @param {string | undefined} explicitDeviceId
+ * @returns {string | undefined}
+ */
+function resolveDeviceId(dir, explicitDeviceId) {
+  return explicitDeviceId !== undefined
+    ? normalizeDeviceId(explicitDeviceId)
+    : localSyncDeviceId(dir);
+}
+
+/**
+ * @param {string} device
+ * @param {number} nowMs
+ * @returns {string}
+ */
+function makeOpId(device, nowMs) {
+  return `${device}-${nowMs}-${crypto.randomUUID().slice(0, 8)}`;
+}
+
+/**
+ * Resolve an incoming v2 note id (`m-<dev4>-<n>`) back to a pre-sync legacy id (`m<n>`)
+ * when the v2 id's device tag matches this machine and the legacy note exists locally.
+ *
+ * @param {Map<string, Note>} notes
+ * @param {string} targetId
+ * @param {string | null} localDeviceTag
+ * @returns {string}
+ */
+function resolveLocalTargetId(notes, targetId, localDeviceTag) {
+  if (notes.has(targetId) || !localDeviceTag) return targetId;
+  const parsed = V2_ID_RE.exec(targetId);
+  if (parsed && parsed[2] === localDeviceTag) {
+    const legacyId = `${parsed[1]}${parsed[3]}`;
+    if (notes.has(legacyId)) return legacyId;
+  }
+  return targetId;
+}
+
+/**
  * Format a Hybrid Logical Clock timestamp: `<15-digit-ms>-<4-hex-counter>-<node>`.
  * Lexicographic ASCII order matches causal order.
  *
@@ -890,7 +946,13 @@ function nextId(notes, via, deviceTag = null) {
   for (const id of notes.keys()) {
     const parsed = parseNoteId(id);
     if (!parsed) continue;
-    if (deviceTag ? parsed.device === deviceTag : parsed.device === '') {
+    // When allocating device-scoped v2 ids, also clear legacy sequence numbers on this
+    // machine so `m-<dev4>-<n>` never collides with exported legacy `m<n>` notes.
+    if (
+      deviceTag
+        ? parsed.device === deviceTag || parsed.device === ''
+        : parsed.device === ''
+    ) {
       max = Math.max(max, parsed.seq);
     }
   }
@@ -988,15 +1050,11 @@ export function addNote(
   assertNoSecrets(fields);
   // Imports restore saved notes as-is. Recall skips legacy broad blockers.
   if (fields.source.via !== 'import') assertSpecificBlockingTriggers(fields);
-  const device =
-    deviceId === undefined ? undefined : normalizeDeviceId(deviceId);
+  const device = resolveDeviceId(dir, deviceId);
   const deviceTag = device ? device.slice(0, 4) : null;
   const at = now.toISOString();
   const resolvedOpId =
-    opId ??
-    (device
-      ? `${device}-${now.getTime()}-${crypto.randomUUID().slice(0, 8)}`
-      : undefined);
+    opId ?? (device ? makeOpId(device, now.getTime()) : undefined);
   return mutate(dir, (notes) => {
     const resolvedHlc = resolveWriteHlc(dir, now, { deviceId: device, hlc });
     const existing =
@@ -1124,11 +1182,19 @@ function protectBlockingNote(note, source) {
  *
  * @param {string} dir
  * @param {Op[]} incomingOps
- * @param {{ now?: Date }} [options]
+ * @param {{ now?: Date, localDeviceId?: string }} [options]
  * @returns {{ applied: number, skipped: number, refused: number, problems: string[] }}
  */
-export function mergeSyncedOps(dir, incomingOps, { now = new Date() } = {}) {
+export function mergeSyncedOps(
+  dir,
+  incomingOps,
+  { now = new Date(), localDeviceId } = {}
+) {
   const syncedAt = now.toISOString();
+  const resolvedLocalDevice = resolveDeviceId(dir, localDeviceId);
+  const localDeviceTag = resolvedLocalDevice
+    ? resolvedLocalDevice.slice(0, 4)
+    : null;
   return mutate(dir, (notes) => {
     const existingLog = readLog(dir);
     /** @type {Set<string>} */
@@ -1177,6 +1243,8 @@ export function mergeSyncedOps(dir, incomingOps, { now = new Date() } = {}) {
         problems.push(`${raw.opId}: machine-scoped op refused`);
         continue;
       }
+      /** @type {string | undefined} */
+      let resolvedTargetId;
       try {
         if (raw.op === 'add') {
           const id = raw.note?.id;
@@ -1185,7 +1253,8 @@ export function mergeSyncedOps(dir, incomingOps, { now = new Date() } = {}) {
             skipped += 1;
             continue;
           }
-          if (notes.has(id)) {
+          const existingId = resolveLocalTargetId(notes, id, localDeviceTag);
+          if (notes.has(existingId)) {
             skipped += 1;
             continue;
           }
@@ -1195,7 +1264,12 @@ export function mergeSyncedOps(dir, incomingOps, { now = new Date() } = {}) {
           });
           assertNoSecrets(normalized);
         } else {
-          const note = notes.get(/** @type {string} */ (raw.id));
+          resolvedTargetId = resolveLocalTargetId(
+            notes,
+            /** @type {string} */ (raw.id),
+            localDeviceTag
+          );
+          const note = notes.get(resolvedTargetId);
           if (!note || note.status === 'deleted') {
             problems.push(`${raw.opId}: target note missing or deleted`);
             skipped += 1;
@@ -1217,7 +1291,11 @@ export function mergeSyncedOps(dir, incomingOps, { now = new Date() } = {}) {
         }
         continue;
       }
-      commit(dir, notes, { ...raw, syncedAt });
+      const opToCommit =
+        resolvedTargetId !== undefined && resolvedTargetId !== raw.id
+          ? { ...raw, id: resolvedTargetId, syncedAt }
+          : { ...raw, syncedAt };
+      commit(dir, notes, opToCommit);
       seenOpIds.add(raw.opId);
       applied += 1;
     }
@@ -1244,8 +1322,7 @@ export function updateNote(
 ) {
   const set = normalizeChanges(changes);
   const by = normalizeSource(source);
-  const device =
-    deviceId === undefined ? undefined : normalizeDeviceId(deviceId);
+  const device = resolveDeviceId(dir, deviceId);
   return mutate(dir, (notes) => {
     const note = activeNote(notes, id);
     protectBlockingNote(note, by);
@@ -1271,7 +1348,7 @@ export function updateNote(
       op: 'update',
       id,
       at: now.toISOString(),
-      ...(device ? { device } : {}),
+      ...(device ? { opId: makeOpId(device, now.getTime()), device } : {}),
       ...(resolvedHlc ? { hlc: resolvedHlc } : {}),
       set: diff,
       source: by,
@@ -1346,8 +1423,7 @@ export function deleteNote(
   const reason = why.trim();
   if (!reason) invalid(`Give a reason for deleting ${id} (-m "why").`);
   const by = normalizeSource(source);
-  const device =
-    deviceId === undefined ? undefined : normalizeDeviceId(deviceId);
+  const device = resolveDeviceId(dir, deviceId);
   const at = now.toISOString();
   return mutate(dir, (notes) => {
     const note = activeNote(notes, id);
@@ -1358,7 +1434,7 @@ export function deleteNote(
       op: 'delete',
       id,
       at,
-      ...(device ? { device } : {}),
+      ...(device ? { opId: makeOpId(device, now.getTime()), device } : {}),
       ...(resolvedHlc ? { hlc: resolvedHlc } : {}),
       why: reason,
       source: by,
@@ -1378,15 +1454,17 @@ export function canArchive(note, now, usage) {
 
 /** @param {string} dir @param {string} id @param {Date} now */
 export function archiveNote(dir, id, now) {
+  const device = localSyncDeviceId(dir);
   return mutate(dir, (notes) => {
     const note = activeNote(notes, id);
     if (!canArchive(note, now, readUsage(dir)[id]))
       invalid(`${id} is no longer eligible for archiving.`);
-    const resolvedHlc = resolveWriteHlc(dir, now);
+    const resolvedHlc = resolveWriteHlc(dir, now, { deviceId: device });
     return commit(dir, notes, {
       op: 'archive',
       id,
       at: now.toISOString(),
+      ...(device ? { opId: makeOpId(device, now.getTime()), device } : {}),
       ...(resolvedHlc ? { hlc: resolvedHlc } : {}),
     });
   });
@@ -1394,14 +1472,16 @@ export function archiveNote(dir, id, now) {
 
 /** @param {string} dir @param {string} id @param {Date} [now] */
 export function restoreNote(dir, id, now = new Date()) {
+  const device = localSyncDeviceId(dir);
   return mutate(dir, (notes) => {
     const note = activeNote(notes, id);
     if (note.status === 'active') return note;
-    const resolvedHlc = resolveWriteHlc(dir, now);
+    const resolvedHlc = resolveWriteHlc(dir, now, { deviceId: device });
     return commit(dir, notes, {
       op: 'restore',
       id,
       at: now.toISOString(),
+      ...(device ? { opId: makeOpId(device, now.getTime()), device } : {}),
       ...(resolvedHlc ? { hlc: resolvedHlc } : {}),
     });
   });
@@ -1420,8 +1500,7 @@ export function setPinned(
   pinned,
   { now = new Date(), deviceId, hlc } = {}
 ) {
-  const device =
-    deviceId === undefined ? undefined : normalizeDeviceId(deviceId);
+  const device = resolveDeviceId(dir, deviceId);
   return mutate(dir, (notes) => {
     const note = activeNote(notes, id);
     if (pinned && note.status === 'archived')
@@ -1432,7 +1511,7 @@ export function setPinned(
       op: 'pin',
       id,
       at: now.toISOString(),
-      ...(device ? { device } : {}),
+      ...(device ? { opId: makeOpId(device, now.getTime()), device } : {}),
       ...(resolvedHlc ? { hlc: resolvedHlc } : {}),
       pinned,
     });
@@ -1448,8 +1527,7 @@ export function setPinned(
  * @returns {Note}
  */
 export function checkNote(dir, id, { now = new Date(), deviceId, hlc } = {}) {
-  const device =
-    deviceId === undefined ? undefined : normalizeDeviceId(deviceId);
+  const device = resolveDeviceId(dir, deviceId);
   return mutate(dir, (notes) => {
     activeNote(notes, id);
     const resolvedHlc = resolveWriteHlc(dir, now, { deviceId: device, hlc });
@@ -1457,7 +1535,7 @@ export function checkNote(dir, id, { now = new Date(), deviceId, hlc } = {}) {
       op: 'check',
       id,
       at: now.toISOString(),
-      ...(device ? { device } : {}),
+      ...(device ? { opId: makeOpId(device, now.getTime()), device } : {}),
       ...(resolvedHlc ? { hlc: resolvedHlc } : {}),
     });
   });

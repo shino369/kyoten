@@ -10,8 +10,10 @@ import {
 import { readInbox } from '../../memory/queue.js';
 import {
   addNote,
+  deleteNote,
   loadNotes,
   memoryDir,
+  readLog,
   updateNote,
 } from '../../memory/store.js';
 import { undoLast } from '../../memory/undo.js';
@@ -1564,5 +1566,160 @@ describe('sync vault (Track 1 E2EE Git Vault)', () => {
     const latePull2 = pullSync(late, { now: LATER });
     expect(latePull2.applied).toBe(0);
     expect(latePull2.skippedBatches).toBe(0);
+  }, 20_000);
+
+  test('should apply remote edits and deletes to pre-sync legacy notes and auto-bind deviceId for new notes', () => {
+    const vault = initBareVault('legacy-ids.git');
+    const home = makeWorkspace('home-legacy');
+    const phone = makeWorkspace('phone-legacy');
+
+    // Write two legacy notes (m1, m2) BEFORE sync is initialized
+    const legacy1 = addNote(
+      memoryDir(home),
+      { scope: 'user', type: 'fact', text: 'Pre-sync legacy note one.' },
+      { now: NOW }
+    );
+    const legacy2 = addNote(
+      memoryDir(home),
+      { scope: 'user', type: 'fact', text: 'Pre-sync legacy note two.' },
+      { now: NOW }
+    );
+    expect(legacy1.note.id).toBe('m1');
+    expect(legacy2.note.id).toBe('m2');
+
+    // Now initialize sync and enroll phone
+    const homeInit = initSync(home, {
+      vault,
+      name: 'home',
+      bootstrap: true,
+      now: NOW,
+      mdmHint: false,
+    });
+    const phoneInit = initSync(phone, {
+      vault,
+      name: 'phone',
+      zone: 'personal',
+      mode: 'full',
+      compartments: ['personal'],
+      rootFingerprint: homeInit.rootFingerprint,
+      now: NOW,
+      mdmHint: false,
+    });
+    enrollDevice(home, {
+      pubkey: phoneInit.publicDevice,
+      zone: 'personal',
+      mode: 'full',
+      compartments: ['personal'],
+      now: NOW,
+    });
+
+    // Home pushes legacy m1/m2 (exported as m-<home4>-1, m-<home4>-2)
+    pushSync(home, { now: NOW });
+
+    // Phone pulls, edits m-<home4>-1 and deletes m-<home4>-2 WITHOUT manually passing deviceId
+    const phonePull = pullSync(phone, { now: NOW });
+    expect(phonePull.applied).toBe(2);
+    const home4 = homeInit.config.deviceId.slice(0, 4);
+    updateNote(
+      memoryDir(phone),
+      `m-${home4}-1`,
+      { text: 'Edited legacy note one from phone.' },
+      { now: LATER }
+    );
+    deleteNote(memoryDir(phone), `m-${home4}-2`, 'obsolete', { now: LATER });
+    pushSync(phone, { now: LATER });
+
+    // Home pulls -> both edit and delete MUST apply to local m1 and m2!
+    const homePull = pullSync(home, { now: LATER });
+    expect(homePull.applied).toBe(2);
+    expect(homePull.skippedOps).toBe(0);
+    const homeNotes = new Map(
+      loadNotes(memoryDir(home)).notes.map((n) => [n.id, n])
+    );
+    expect(homeNotes.get('m1')?.text).toBe(
+      'Edited legacy note one from phone.'
+    );
+    expect(homeNotes.get('m2')?.status).toBe('deleted');
+
+    // New note written on home AFTER initSync (without passing deviceId) auto-allocates v2 id + hlc + device + opId
+    const postSync = addNote(
+      memoryDir(home),
+      { scope: 'user', type: 'fact', text: 'Post-sync auto-v2 note.' },
+      { now: LATER }
+    );
+    expect(postSync.note.id).toMatch(new RegExp(`^m-${home4}-\\d+$`));
+    const lastOp = readLog(memoryDir(home)).ops.at(-1);
+    expect(lastOp?.device).toBe(homeInit.config.deviceId);
+    expect(typeof lastOp?.hlc).toBe('string');
+    expect(typeof lastOp?.opId).toBe('string');
+  }, 20_000);
+
+  test('should rebase and retry conflict-free concurrent pushes without wedging sync', () => {
+    const vault = initBareVault('concurrent-push.git');
+    const home = makeWorkspace('home-race');
+    const phone = makeWorkspace('phone-race');
+
+    const homeInit = initSync(home, {
+      vault,
+      name: 'home',
+      bootstrap: true,
+      now: NOW,
+      mdmHint: false,
+    });
+    const phoneInit = initSync(phone, {
+      vault,
+      name: 'phone',
+      zone: 'personal',
+      mode: 'full',
+      compartments: ['personal'],
+      rootFingerprint: homeInit.rootFingerprint,
+      now: NOW,
+      mdmHint: false,
+    });
+    enrollDevice(home, {
+      pubkey: phoneInit.publicDevice,
+      zone: 'personal',
+      mode: 'full',
+      compartments: ['personal'],
+      now: NOW,
+    });
+    // Sync phone to epoch 2 before the race
+    pullSync(phone, { now: NOW });
+
+    addNote(
+      memoryDir(home),
+      { scope: 'user', type: 'fact', text: 'Concurrent note from home.' },
+      { now: LATER }
+    );
+    addNote(
+      memoryDir(phone),
+      { scope: 'user', type: 'fact', text: 'Concurrent note from phone.' },
+      { now: LATER }
+    );
+
+    // Inject home's push right before phone's first `git push` to reproduce the exact non-ff race
+    let injectedHomePush = false;
+    const racingRun = (
+      /** @type {string} */ cmd,
+      /** @type {string[]} */ args,
+      /** @type {any} */ opts
+    ) => {
+      if (!injectedHomePush && args.includes('push')) {
+        injectedHomePush = true;
+        pushSync(home, { now: LATER });
+      }
+      return spawnSync(cmd, args, opts);
+    };
+
+    // Phone's push hits non-ff rejection, automatically rebases onto home's commit, and succeeds
+    const phonePush = pushSync(phone, { now: LATER, run: racingRun });
+    expect(phonePush.batches).toHaveLength(1);
+    expect(injectedHomePush).toBe(true);
+
+    // Both devices now pull cleanly with zero wedge
+    expect(pullSync(home, { now: LATER }).applied).toBe(1);
+    expect(pullSync(phone, { now: LATER }).applied).toBe(1);
+    expect(loadNotes(memoryDir(home)).notes).toHaveLength(2);
+    expect(loadNotes(memoryDir(phone)).notes).toHaveLength(2);
   }, 20_000);
 });

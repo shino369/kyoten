@@ -366,9 +366,14 @@ function git(run, args, { cwd, allowFail = false } = {}) {
  * @param {Spawn} run
  * @param {string} vDir
  * @param {string} message
- * @param {{ pushIfClean?: boolean }} [options]
+ * @param {{ pushIfClean?: boolean, maxRetries?: number }} [options]
  */
-function gitCommitAndPush(run, vDir, message, { pushIfClean = false } = {}) {
+function gitCommitAndPush(
+  run,
+  vDir,
+  message,
+  { pushIfClean = false, maxRetries = 3 } = {}
+) {
   git(run, ['-C', vDir, 'add', '-A']);
   const diff = git(run, ['-C', vDir, 'status', '--porcelain']);
   const hasChanges = Boolean(diff.stdout.trim());
@@ -389,14 +394,37 @@ function gitCommitAndPush(run, vDir, message, { pushIfClean = false } = {}) {
     ]);
   }
   const remotes = git(run, ['-C', vDir, 'remote']).stdout.trim();
-  if (remotes) {
-    git(run, ['-C', vDir, 'push', '-q', 'origin', 'HEAD']);
+  if (!remotes) return true;
+  for (let attempt = 1; attempt <= maxRetries; attempt += 1) {
+    const pushRes = git(run, ['-C', vDir, 'push', '-q', 'origin', 'HEAD'], {
+      allowFail: true,
+    });
+    if (pushRes.status === 0) return true;
+    const msg = pushRes.stderr.trim() || pushRes.stdout.trim();
+    const isNonFastForward = /rejected|non-fast-forward|fetch first/i.test(msg);
+    if (!isNonFastForward || attempt === maxRetries) {
+      throw new SyncError(
+        `git -C ${vDir} push -q origin HEAD failed (${pushRes.status}): ${msg}`
+      );
+    }
+    git(run, ['-C', vDir, 'fetch', '-q', 'origin']);
+    const rebaseRes = git(run, ['-C', vDir, 'rebase', '-q', 'FETCH_HEAD'], {
+      allowFail: true,
+    });
+    if (rebaseRes.status !== 0) {
+      git(run, ['-C', vDir, 'rebase', '--abort'], { allowFail: true });
+      throw new SyncError(
+        `Concurrent push conflict in vault: ${rebaseRes.stderr.trim() || rebaseRes.stdout.trim()}`
+      );
+    }
   }
+  /* c8 ignore next - loop either returns or throws on final attempt */
   return true;
 }
 
 /**
  * Pull latest commits if `origin` has an upstream branch (empty remote repos stay clean).
+ * Uses `--rebase` so an interrupted local commit on a per-device path never wedges sync.
  *
  * @param {Spawn} run
  * @param {string} vDir
@@ -408,7 +436,17 @@ function gitPullIfReady(run, vDir) {
     allowFail: true,
   });
   if (ls.status !== 0 || !ls.stdout.trim()) return;
-  git(run, ['-C', vDir, 'pull', '-q', '--ff-only', 'origin', 'HEAD']);
+  const pullRes = git(
+    run,
+    ['-C', vDir, 'pull', '-q', '--rebase', 'origin', 'HEAD'],
+    { allowFail: true }
+  );
+  if (pullRes.status !== 0) {
+    git(run, ['-C', vDir, 'rebase', '--abort'], { allowFail: true });
+    throw new SyncError(
+      `git -C ${vDir} pull -q --rebase origin HEAD failed (${pullRes.status}): ${pullRes.stderr.trim() || pullRes.stdout.trim()}`
+    );
+  }
 }
 
 /** @param {string} rootDir @returns {SyncConfig} */
@@ -2090,7 +2128,10 @@ export function pullSync(
   let applied = 0;
   let skippedOps = 0;
   if (safeOps.length > 0) {
-    const merged = mergeSyncedOps(memDir, safeOps, { now });
+    const merged = mergeSyncedOps(memDir, safeOps, {
+      now,
+      localDeviceId: config.deviceId,
+    });
     applied = merged.applied;
     skippedOps = merged.skipped;
     refused += merged.refused;
