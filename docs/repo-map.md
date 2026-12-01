@@ -51,7 +51,7 @@ Tests sit beside each package in `__tests__/*.test.js` (shared fixtures in `util
 | `.claude/hooks/`     | `session_start.js`, `pre_compact.js`, `task_loop.js`, `context_monitor.js`, `audit_logger.js`, `auto_format.js`, `guard.js`                  |
 | `.claude/agents/`    | Canonical role prompts (`planner`, `reviewer`, `verifier`, `security-reviewer`, `test-runner`, `trilingual-translator`); synced to Codex/agy |
 | `.claude/workflows/` | `implement-plan.js`, `review-changes.js`, `research.js` (smoke-tested in `.claude/workflows/__tests__/workflows.test.js`)                    |
-| `templates/`         | `templates/task/` (`plan`, `NOTES`, `REVIEW`, `STUDIES`) and `templates/memory/` (`AGENTS.local.md`, `personas/*.json`)                      |
+| `templates/`         | `templates/task/` (`plan`, `NOTES`, `REVIEW`, `STUDIES`) and `templates/memory/` (`personas/*.json`)                                         |
 
 ## `package.json` scripts
 

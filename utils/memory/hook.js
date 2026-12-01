@@ -5,10 +5,12 @@
  * claude|codex` (design §7, §8). It reads the hook's JSON on stdin and may
  * print `{"hookSpecificOutput":{"hookEventName":…,"additionalContext":…}}`:
  *
- * - SessionStart: Codex gets the core block (it does not load
- *   AGENTS.local.md natively); Claude Code only when CLAUDE.local.md is
- *   missing. Both hear when saving is off. /clear and compaction forget what
- *   this session was shown.
+ * - SessionStart: every harness gets the core block (render.js): the user's
+ *   instructions, exactly one persona (the session agent's own, else the
+ *   default), and the memory. Nothing loads it natively; a legacy
+ *   AGENTS.local.md or CLAUDE.local.md adds a notice to run pnpm memory init.
+ *   Every harness hears when saving is off. /clear and compaction forget
+ *   what this session was shown.
  * - UserPromptSubmit: a one-line persona reminder when personalization is
  *   set (the core block loads once; this keeps it near each turn), then the
  *   notes recalled for the prompt and the task's goal (not for slash
@@ -39,12 +41,7 @@ import {
 } from '../harness/input.js';
 import { CALLER_HARNESS_ENV } from '../loop/adapters.js';
 import { runIfMain } from '../module-runner.js';
-import {
-  SESSION_ID_RE,
-  readIfExists,
-  withLock,
-  writeFileAtomic,
-} from '../task/store.js';
+import { SESSION_ID_RE, withLock, writeFileAtomic } from '../task/store.js';
 import { ROOT_DIR } from '../workspace-config.js';
 import { memoryPolicyKey, readConfig, savingOff } from './config.js';
 import {
@@ -70,13 +67,7 @@ import {
   matchTriggers,
   recall,
 } from './recall.js';
-import {
-  AGENTS_LOCAL_FILE,
-  CLAUDE_LOCAL_FILE,
-  CORE_END,
-  CORE_START,
-  renderStored,
-} from './render.js';
+import { hasLegacyCore, renderStored } from './render.js';
 import {
   AGENT_ENV,
   agentPersonalization,
@@ -106,15 +97,9 @@ const BLOCKING_HARNESSES = new Set(['claude', 'codex']);
 /** Repeated at every typed prompt, so progress notes keep the persona. */
 export const PERSONA_REMINDER =
   '[Persona] Every message to the user, progress notes between tool calls included, follows the Personalization section.';
-const PERSONALIZATION_OFF =
-  '[Persona] Workspace memory personalization is off. Disregard the memory-generated Personalization section and its persona reminders.';
-const PERSONALIZATION_EMPTY =
-  '[Persona] No workspace memory personalization settings are saved. Use the session’s usual response style.';
-/** Per-agent persona (kyoten): names the agent in the per-prompt line. */
-const agentReminder = (/** @type {string} */ agent) =>
-  `[Persona] Every message to the user, progress notes between tool calls included, follows this session's ${agent} persona from the session start context.`;
-const agentOverride = (/** @type {string} */ agent) =>
-  `[Persona] This ${agent} session has its own persona: apply the personalization below instead of the Personalization section.`;
+/** A legacy local file loads the core block a second time. */
+export const LEGACY_NOTICE =
+  '[Memory] AGENTS.local.md or CLAUDE.local.md is left from an older kyoten and loads memory and a persona a second time; the block from this hook is the current one. Fix: pnpm memory init (moves your instructions to memory/instructions.md)';
 /** The harness each KYOTEN_AGENT value runs in. */
 const AGENT_HARNESS = /** @type {Record<string, Harness>} */ ({
   claude: 'claude',
@@ -311,21 +296,20 @@ export function failureText(input) {
  */
 function personaReminder(dir, agent) {
   let settings;
-  let reminder = PERSONA_REMINDER;
   try {
-    if (!readConfig(dir).personalizationEnabled) return PERSONALIZATION_OFF;
-    const own = agentPersonalization(dir, personaKeyFor(agent));
-    if (own) reminder = agentReminder(agent);
-    settings = own ?? readPersonalization(dir);
+    if (!readConfig(dir).personalizationEnabled) return '';
+    settings =
+      agentPersonalization(dir, personaKeyFor(agent)) ??
+      readPersonalization(dir);
   } catch {
     return '';
   }
   // Only rendered settings have a Personalization section to point at (the
   // language guard alone renders none).
   if (!renderPersonalization(settings)) return '';
-  if (!settings.language) return reminder;
+  if (!settings.language) return PERSONA_REMINDER;
   const language = settings.language.replace(/\s+/g, ' ');
-  return `${reminder} Language: ${
+  return `${PERSONA_REMINDER} Language: ${
     language.length > REMINDER_LANGUAGE_CHARS
       ? `${language.slice(0, REMINDER_LANGUAGE_CHARS)}…`
       : language
@@ -333,51 +317,19 @@ function personaReminder(dir, agent) {
 }
 
 /**
- * Supply the core when the harness did not load a local file. A linked
- * worktree can hold an older copy, so supply just its current personalization.
+ * The core block for this session: the same on every harness, with the
+ * session agent's own persona (memory/persona.<key>.md) when it has one;
+ * personalization off wins.
  *
- * @param {string} rootDir
  * @param {string} home
- * @param {Harness} harness
  * @param {import('./config.js').MemoryConfig} config
  * @param {string} agent the session's agent (sessionAgent)
  */
-function startupMemory(rootDir, home, harness, config, agent) {
-  const localFile = harness === 'dsh' ? AGENTS_LOCAL_FILE : CLAUDE_LOCAL_FILE;
-  // The agent's own persona (memory/persona.<key>.md); personalization off wins.
+function startupMemory(home, config, agent) {
   const own = config.personalizationEnabled
     ? agentPersonalization(memoryDir(home), personaKeyFor(agent))
     : null;
-  if (
-    harness === 'codex' ||
-    harness === 'agy' ||
-    !fs.existsSync(path.join(rootDir, localFile))
-  ) {
-    return renderStored(home, config, own).block;
-  }
-  const local = readIfExists(path.join(rootDir, AGENTS_LOCAL_FILE)) ?? '';
-  const start = local.indexOf(CORE_START);
-  if (own) {
-    // The core block loads natively: add this agent's personalization on top.
-    if (rootDir !== home && start < 0) {
-      return renderStored(home, config, own).block;
-    }
-    return `${agentOverride(agent)}\n\n${renderPersonalization(own)}`;
-  }
-  if (rootDir === home) return '';
-
-  if (start < 0) return renderStored(home, config).block;
-  if (!config.personalizationEnabled) return '';
-
-  const block = local.slice(start, local.indexOf(CORE_END, start));
-  const { personalization } = renderStored(home, config);
-  const current = renderPersonalization(personalization);
-  if (current) {
-    return block.includes(current)
-      ? ''
-      : `[Persona] Apply the current workspace memory personalization below.\n\n${current}`;
-  }
-  return block.includes('\n## Personalization\n') ? PERSONALIZATION_EMPTY : '';
+  return renderStored(home, config, own).block;
 }
 
 /**
@@ -587,14 +539,8 @@ export function handleHook(
     const news = announcement(dir);
     const off = savingOff(config, session);
     const parts = [
-      startupMemory(
-        rootDir,
-        home,
-        harness,
-        config,
-        sessionAgent(env[AGENT_ENV], harness)
-      ),
-      config.personalizationEnabled ? '' : PERSONALIZATION_OFF,
+      startupMemory(home, config, sessionAgent(env[AGENT_ENV], harness)),
+      hasLegacyCore(rootDir) ? LEGACY_NOTICE : '',
       ...(off
         ? [
             `[Memory] Saving to memory is off ${off === 'global' ? 'everywhere' : 'for this session'}: do not save notes (pnpm memory add) unless the user asks; recall still works.`,

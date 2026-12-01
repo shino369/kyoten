@@ -3,7 +3,7 @@
  * (format, date, source machine, parts, counts, a SHA-256 per file).
  *
  * Parts: `memory` (the note log), `personalization` (the settings, the
- * per-agent personas, and the user's part of AGENTS.local.md), `tasks` (task folders, without hidden
+ * per-agent personas, and memory/instructions.md), `tasks` (task folders, without hidden
  * ones such as .trash and .sessions), `resources` (the gitignored
  * resources/ folder). Only regular files are exported; links are skipped.
  *
@@ -36,7 +36,10 @@ import {
   AGENTS_LOCAL_FILE,
   CORE_END,
   CORE_START,
-  TEMPLATE_FILE,
+  INSTRUCTIONS_FILE,
+  INSTRUCTIONS_TEMPLATE,
+  instructionsText,
+  legacyInstructions,
 } from './render.js';
 import { takeSnapshot } from './snapshot.js';
 import {
@@ -131,13 +134,25 @@ export function parseParts(value) {
 }
 
 /**
- * The user's part of AGENTS.local.md: everything before the core block.
+ * The instructions file to write for an archive's instructions: as exported
+ * (memory/instructions.md), or, from an archive of an older kyoten, the
+ * user's part of its AGENTS.local.md under the template comment.
  *
  * @param {string} text
  */
-export function userInstructions(text) {
-  const start = text.indexOf(CORE_START);
-  return `${(start === -1 ? text : text.slice(0, start)).trimEnd()}\n`;
+export function importedInstructions(text) {
+  const legacy = /^#{1,2} (AGENTS\.local\.md|Instructions)\s*$/m.test(text);
+  return legacy ? fromLegacy(text) : `${text.trimEnd()}\n`;
+}
+
+/**
+ * memory/instructions.md for the user's part of a legacy AGENTS.local.md.
+ *
+ * @param {string} text
+ */
+function fromLegacy(text) {
+  const own = legacyInstructions(text);
+  return own ? `${INSTRUCTIONS_TEMPLATE}\n${own}\n` : INSTRUCTIONS_TEMPLATE;
 }
 
 /**
@@ -198,12 +213,11 @@ export function collectExport(rootDir, { parts, tasks }) {
     for (const key of PERSONA_KEYS) {
       take(path.join(dir, agentPersonaFile(key)), personaPath(key));
     }
-    const agents = readIfExists(path.join(rootDir, AGENTS_LOCAL_FILE));
-    if (agents !== null) {
-      files.push({
-        path: INSTRUCTIONS_PATH,
-        data: Buffer.from(userInstructions(agents)),
-      });
+    const own = readIfExists(path.join(dir, INSTRUCTIONS_FILE));
+    const legacy = readIfExists(path.join(rootDir, AGENTS_LOCAL_FILE));
+    const text = own ?? (legacy === null ? null : fromLegacy(legacy));
+    if (text !== null) {
+      files.push({ path: INSTRUCTIONS_PATH, data: Buffer.from(text) });
     }
   }
   /** @param {string} folder @param {string} prefix */
@@ -648,17 +662,14 @@ function planInstructions(rootDir, archive, replace, warnings) {
     );
     return none;
   }
-  const template = userInstructions(fs.readFileSync(TEMPLATE_FILE, 'utf-8'));
-  const local = userInstructions(
-    readIfExists(path.join(rootDir, AGENTS_LOCAL_FILE)) ?? template
+  const file = importedInstructions(text);
+  const local = instructionsText(
+    readIfExists(path.join(memoryDir(rootDir), INSTRUCTIONS_FILE))
   );
+  const incoming = instructionsText(file);
   const instructions =
-    local.trim() === text.trim()
-      ? 'same'
-      : replace || local.trim() === template.trim()
-        ? 'set'
-        : 'kept';
-  return { instructions, instructionsText: text };
+    local === incoming ? 'same' : replace || !local ? 'set' : 'kept';
+  return { instructions, instructionsText: file };
 }
 
 /**
@@ -828,14 +839,7 @@ export function applyImport(
     );
   }
   if (instructions !== null) {
-    const file = path.join(rootDir, AGENTS_LOCAL_FILE);
-    const current = readIfExists(file);
-    const start = current?.indexOf(CORE_START) ?? -1;
-    const block =
-      current !== null && start !== -1
-        ? current.slice(start)
-        : `${CORE_START}\n${CORE_END}\n`;
-    writeFileAtomic(file, `${instructions.trimEnd()}\n\n${block}`);
+    writeFileAtomic(path.join(dir, INSTRUCTIONS_FILE), instructions);
   }
   for (const name of plan.tasks?.add ?? []) {
     for (const entry of under(archive, `${TASKS_DIR}/${name}`)) {

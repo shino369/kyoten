@@ -34,8 +34,8 @@ Everything above (AGENTS.md) applies. These notes cover only what is specific to
   path, never your own summary of the change. If subagents are not available, say so and stop; the
   reminder is not repeated. While a round is open, the hook stays silent as long as a background
   `reviewer` or `verifier` subagent is running, so you can end the turn after launching one.
-- **Memory** (AGENTS.md §13): `CLAUDE.local.md` imports `AGENTS.local.md`, so the core block is
-  already loaded; there is nothing to read at start. `utils/memory/hook.js` recalls notes on
+- **Memory** (AGENTS.md §13): `utils/memory/hook.js` injects the core block (instructions, one
+  persona, memory) at SessionStart, so there is nothing to read at start. It also recalls notes on
   UserPromptSubmit, PreToolUse (triggers), and PostToolUseFailure, announces background saves at
   SessionStart, and queues the session at SessionEnd for extraction (a detached run of the session's own
   CLI, no tools). It stays silent for the `reviewer` and `verifier` subagents. Save notes yourself with

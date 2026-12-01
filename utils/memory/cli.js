@@ -2,7 +2,7 @@
 /**
  * `pnpm memory <command>` — the memory CLI shared by every agent and the
  * user (design §10). Notes live in memory/ (gitignored). Every write refuses
- * secrets, then re-renders the core block in AGENTS.local.md and warms the
+ * secrets, then checks the core block the hook injects and warms the
  * search index, so hooks stay on the fast path. Run `pnpm memory help`.
  */
 import fs from 'fs';
@@ -82,6 +82,7 @@ import {
   listPresets,
   PERSONA_KEYS,
   agentPersonaFile,
+  agentPersonalization,
   listAgentPersonas,
   normalizePersonalization,
   personaFromMarkdown,
@@ -113,6 +114,8 @@ import {
   AGENTS_LOCAL_FILE,
   CLAUDE_LOCAL_FILE,
   CORE_BUDGET,
+  INSTRUCTIONS_FILE,
+  hasLegacyCore,
   initLocal,
   renderStored,
 } from './render.js';
@@ -140,8 +143,14 @@ export const HELP = `Usage: pnpm memory [command] [options]
 Status
   status                        (the default) Notes, core block size, personalization,
                                 saving on/off, warnings
-  init                          Create memory/, AGENTS.local.md, CLAUDE.local.md (idempotent);
+  init                          Create memory/ and memory/instructions.md (idempotent); moves
+                                an older AGENTS.local.md's instructions there and the old
+                                AGENTS.local.md and CLAUDE.local.md to tasks/.trash/;
                                 applies memory/persona.md when you keep one
+  core [--for ${PERSONA_KEYS.join('|')}]
+                                Print the block the memory hook injects at session start
+                                (instructions, one persona, memory); --for shows the block
+                                that agent gets with its own persona
 
 Save and change
   add "<text>" --scope user|machine|repo --type preference|fact|howto|episode
@@ -1285,8 +1294,7 @@ export const COMMANDS = {
     ];
     const missing = [
       ['memory/', dir],
-      [AGENTS_LOCAL_FILE, path.join(deps.rootDir, AGENTS_LOCAL_FILE)],
-      [CLAUDE_LOCAL_FILE, path.join(deps.rootDir, CLAUDE_LOCAL_FILE)],
+      [`memory/${INSTRUCTIONS_FILE}`, path.join(dir, INSTRUCTIONS_FILE)],
     ]
       .filter(([, file]) => !fs.existsSync(file))
       .map(([label]) => label);
@@ -1365,7 +1373,12 @@ export const COMMANDS = {
           ...(missing.length > 0
             ? [`Not set up: ${missing.join(', ')}. Fix: pnpm memory init`]
             : []),
-          `Core block: ${core.block.length}/${core.budget} characters (${AGENTS_LOCAL_FILE})`,
+          ...(hasLegacyCore(deps.rootDir)
+            ? [
+                `Legacy: ${AGENTS_LOCAL_FILE} or ${CLAUDE_LOCAL_FILE} loads memory a second time. Fix: pnpm memory init`,
+              ]
+            : []),
+          `Core block: memory ${core.memoryChars}/${core.budget} characters; ${core.block.length} with instructions and persona (injected at session start; pnpm memory core)`,
           `Personalization: ${personalizationState} (${fields.length > 0 ? fields.join(', ') : 'no settings, see pnpm memory personalize --presets'})`,
           `Agent personas: ${agentPersonas.length > 0 ? agentPersonas.join(', ') : 'none'} (kyoten; pnpm memory personalize --for <agent>)`,
           ...[hint].filter(Boolean),
@@ -1396,6 +1409,43 @@ export const COMMANDS = {
         ].join('\n'),
         warnings
       )
+    );
+    return 0;
+  },
+
+  core(options, deps) {
+    if (options.positionals.length > 1) {
+      throw new Error('core does not take positional arguments.');
+    }
+    if (
+      options.for !== undefined &&
+      !PERSONA_KEYS.includes(/** @type {any} */ (options.for))
+    ) {
+      throw new Error(
+        `--for takes one of ${PERSONA_KEYS.join(', ')} (got "${options.for}").`
+      );
+    }
+    const dir = dirOf(deps);
+    if (!fs.existsSync(dir)) {
+      throw new Error('Memory is not set up. Fix: pnpm memory init');
+    }
+    const config = readConfig(dir);
+    const own =
+      options.for !== undefined && config.personalizationEnabled
+        ? agentPersonalization(dir, /** @type {any} */ (options.for))
+        : null;
+    const core = renderStored(deps.rootDir, config, own);
+    output(
+      deps,
+      options,
+      {
+        block: core.block,
+        memoryChars: core.memoryChars,
+        budget: core.budget,
+        persona: own ? options.for : 'default',
+        warnings: core.warnings,
+      },
+      withWarnings(core.block, core.warnings)
     );
     return 0;
   },
@@ -1697,7 +1747,7 @@ export const COMMANDS = {
       deps,
       options,
       note,
-      `Pinned ${id}: every session loads it (${AGENTS_LOCAL_FILE}).`
+      `Pinned ${id}: every session loads it (pnpm memory core).`
     );
   },
 
@@ -1989,7 +2039,9 @@ export function main({ argv = process.argv.slice(2), deps = {} } = {}) {
   }
   if (
     command !== 'personalize' &&
-    (options.compact || options.audit || options.for !== undefined)
+    (options.compact ||
+      options.audit ||
+      (command !== 'core' && options.for !== undefined))
   ) {
     throw new Error(
       '--compact, --audit, and --for are only supported on personalize.'

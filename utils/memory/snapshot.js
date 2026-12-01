@@ -18,7 +18,7 @@ export const SNAPSHOT_FILES = [
   `${MEMORY_DIR}/persona.md`,
   ...PERSONA_KEYS.map((key) => `${MEMORY_DIR}/${agentPersonaFile(key)}`),
   `${MEMORY_DIR}/profile.md`,
-  'AGENTS.local.md',
+  `${MEMORY_DIR}/instructions.md`,
 ];
 /** Snapshots kept; older ones are removed when a new one is taken. */
 export const MAX_SNAPSHOTS = 20;

@@ -39,7 +39,7 @@ import {
 } from '../queue.js';
 import { looksLikeInstruction } from '../instructions.js';
 import { buildIndex } from '../recall.js';
-import { AGENTS_LOCAL_FILE, initLocal } from '../render.js';
+import { initLocal } from '../render.js';
 import { listSnapshots } from '../snapshot.js';
 import { addNote, loadNotes, memoryDir, setPinned } from '../store.js';
 
@@ -715,7 +715,8 @@ describe('applyOps', () => {
   });
 
   test('should rethrow unexpected errors', () => {
-    const notADir = path.join(root, AGENTS_LOCAL_FILE);
+    const notADir = path.join(root, 'not-a-folder');
+    fs.writeFileSync(notADir, 'x');
 
     expect(() =>
       applyOps(notADir, [{ op: 'delete', id: 'm1', why: 'x' }], {

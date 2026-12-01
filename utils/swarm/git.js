@@ -109,9 +109,9 @@ export function freeStepSlot({ rootDir, task, id, spawn }) {
 
 /**
  * Copy the git-ignored task folder into a worktree (unless it is already
- * there) and make it the worktree's active task. The personal memory
- * files (AGENTS.local.md, CLAUDE.local.md) are not copied, so headless
- * agents start with a clean context.
+ * there) and make it the worktree's active task. Memory stays in the main
+ * checkout and its hook is silent for headless agents, so they start with a
+ * clean context.
  *
  * @param {{ rootDir: string, dir: string, task: string }} options
  */

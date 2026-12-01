@@ -14,7 +14,7 @@ import {
   repoLabel,
   saveTaskMemory,
 } from '../digest.js';
-import { AGENTS_LOCAL_FILE } from '../render.js';
+import { renderStored } from '../render.js';
 import { MemoryError, loadNotes, memoryDir } from '../store.js';
 
 /** @type {string} */
@@ -268,9 +268,7 @@ describe('saveTaskMemory', () => {
         text: 'Publish releases to the store. Outcome: Release runs submit the zip. Open: the store review takes a week. Learned: Uploads take a minute.',
       },
     });
-    expect(
-      fs.readFileSync(path.join(root, AGENTS_LOCAL_FILE), 'utf-8')
-    ).toMatch(/### Recent tasks/);
+    expect(renderStored(root).block).toMatch(/### Recent tasks/);
   });
 
   test('should save lessons without a digest (pnpm task note --learn)', () => {

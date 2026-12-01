@@ -6,7 +6,7 @@ import os from 'os';
 import path from 'path';
 import { applyCompaction } from '../compact.js';
 import { readPersonalization, writePersonalization } from '../personalize.js';
-import { AGENTS_LOCAL_FILE, initLocal } from '../render.js';
+import { INSTRUCTIONS_FILE, initLocal, renderStored } from '../render.js';
 import { listSnapshots, takeSnapshot } from '../snapshot.js';
 import {
   LOG_FILE,
@@ -133,9 +133,7 @@ describe('undoLast', () => {
     expect(formatUndo(result)[0]).toMatch(/^Undid the persona compaction of /);
     expect(readPersonalization(dir)).toEqual({ persona: 'Original voice.' });
     expect(fs.readFileSync(file, 'utf-8')).toBe(original);
-    expect(
-      fs.readFileSync(path.join(root, AGENTS_LOCAL_FILE), 'utf-8')
-    ).toContain('Original voice.');
+    expect(renderStored(root).block).toContain('Original voice.');
     expect(texts()).toEqual(['A note saved after the persona changed.']);
   });
 
@@ -155,7 +153,7 @@ describe('undoLast', () => {
   });
 
   test('should remove a file created by compaction and preserve later local instructions', () => {
-    const agents = path.join(root, AGENTS_LOCAL_FILE);
+    const agents = path.join(dir, INSTRUCTIONS_FILE);
     applyCompaction(root, {
       settings: {},
       persona: 'Short voice.',
@@ -259,7 +257,7 @@ describe('undoLast', () => {
   });
 
   test('should restore the instructions only for an import', () => {
-    const agents = path.join(root, AGENTS_LOCAL_FILE);
+    const agents = path.join(dir, INSTRUCTIONS_FILE);
     const original = fs.readFileSync(agents, 'utf-8');
     takeSnapshot(root, { reason: 'extract', now: JOB });
     fs.writeFileSync(agents, `${original}\nEdited after.\n`);
@@ -277,15 +275,15 @@ describe('undoLast', () => {
   });
 
   test('should keep the instructions file of an import that had none', () => {
-    fs.rmSync(path.join(root, AGENTS_LOCAL_FILE));
+    fs.rmSync(path.join(dir, INSTRUCTIONS_FILE));
     takeSnapshot(root, { reason: 'import', now: JOB });
-    fs.writeFileSync(path.join(root, AGENTS_LOCAL_FILE), 'Imported\n');
+    fs.writeFileSync(path.join(dir, INSTRUCTIONS_FILE), 'Imported\n');
     const agentPersona = path.join(dir, 'persona.codex.md');
     fs.writeFileSync(agentPersona, 'A persona added after the old import.\n');
 
     undoLast(root, { now: LATER });
 
-    expect(fs.existsSync(path.join(root, AGENTS_LOCAL_FILE))).toBe(true);
+    expect(fs.existsSync(path.join(dir, INSTRUCTIONS_FILE))).toBe(true);
     expect(fs.existsSync(agentPersona)).toBe(true);
   });
 

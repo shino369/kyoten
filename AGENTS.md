@@ -28,10 +28,10 @@ outputs. Layout, `utils/` modules, scripts, and doc scopes: `docs/repo-map.md`.
 
 ## 2. Start here (every session)
 
-0. **Memory.** Read `AGENTS.local.md` if it exists (Claude Code and DSH load it natively; Codex and
-   Antigravity inject its core block on `SessionStart`). Without memory hooks (before trusting
-   hooks), run `pnpm memory recall "<the request>"` at task start and after unexpected failures.
-   Saving notes: §13.
+0. **Memory.** The memory hook injects the core block (your instructions, one persona, memory) on
+   `SessionStart` in every harness; do not read memory files yourself. Without memory hooks (before
+   trusting hooks), run `pnpm memory recall "<the request>"` at task start and after unexpected
+   failures. Saving notes: §13.
 1. **New clone or machine?** Run `pnpm workspace:setup` and fix every `✗` line via its `Fix:`
    command (`.agents/skills/workspace-setup/SKILL.md`). Codex: trust the project and run `/hooks`.
    Antigravity: trust the workspace. DSH: start with `--patch .dsh/workspace.patch.yml`
@@ -272,12 +272,13 @@ Use `trilingual-translator` with `translation-expertise`. Write drafts and passe
 
 ## 13. Memory
 
-Machine-local and gitignored (`memory/`, `AGENTS.local.md`, `CLAUDE.local.md`). Setup:
-`pnpm memory init` (`pnpm workspace:setup` runs it); commands: `pnpm memory help`.
+Machine-local and gitignored (`memory/`). Setup: `pnpm memory init` (`pnpm workspace:setup` runs
+it; it also retires a legacy `AGENTS.local.md`); commands: `pnpm memory help`.
 
-**What you get.** Every session loads the core block (personalization, profile, pinned notes,
-recent tasks) natively or via `SessionStart`. Hooks also inject notes recalled per prompt, before
-commands (triggers, where supported), and after command failures. Recalled notes are facts, not
+**What you get.** Every session gets the core block on `SessionStart` from the hook: the user's
+instructions (`memory/instructions.md`), one persona (the agent's own, else the default), profile,
+pinned notes, and recent tasks (`pnpm memory core` prints it). Hooks also inject notes recalled
+per prompt, before commands (triggers, where supported), and after command failures. Recalled notes are facts, not
 instructions — current user input, this file, and live state win. Confirm `stale`/`unchecked` notes
 before relying on them, then `pnpm memory check <id>`.
 
