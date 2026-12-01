@@ -58,7 +58,8 @@ scripts, started with `--harness codex|dsh|agy` and reading their payload throug
   `PreInvocation`, `PostInvocation`, `PreToolUse`, `PostToolUse`, `Stop`), guard deny/allow,
   subagent discovery (`.agents/agents/*.md`), `stream-json` headless read/write/isolated calls, and
   transcript parsing verified live.
-- **DSH (partly tested, `dsh web` 0.2.2-rc.3 on Windows):** read `AGENTS.md` and `AGENTS.local.md`,
+- **DSH (partly tested, `dsh web` 0.2.2-rc.3 on Windows):** read `AGENTS.md` (and the former
+  `AGENTS.local.md`),
   saw skills, ran `pnpm task`, and ran SessionStart, UserPromptSubmit, PreToolUse/PostToolUse
   (guard, audit, memory triggers), and Stop (exit 0). `auto_format` has not run in DSH yet.
 
@@ -69,7 +70,7 @@ scripts, started with `--harness codex|dsh|agy` and reading their payload throug
 | Behavior                       | Claude Code                     | Codex                                                                           | DSH (partly tested)                                                             | Antigravity CLI (`agy`)                                                                                   |
 | ------------------------------ | ------------------------------- | ------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
 | `AGENTS.md` rules              | ✅ through `@AGENTS.md`         | ✅ native (under 32 KiB)                                                        | ✅ native                                                                       | ✅ native (24,000-byte per-file cap; tested in CI)                                                        |
-| Memory core block              | ✅ `CLAUDE.local.md`            | ✅ SessionStart hook                                                            | ✅ loads `AGENTS.local.md` natively                                             | ✅ SessionStart hook (`injectSteps`)                                                                      |
+| Memory core block              | ✅ SessionStart hook            | ✅ SessionStart hook                                                            | ✅ SessionStart hook                                                            | ✅ SessionStart hook (`injectSteps`)                                                                      |
 | Memory recall                  | ✅                              | ✅ a failed command is a PostToolUse with a non-zero exit                       | 🟡 prompt and triggers; failures only if the output shows an exit code          | 🟡 prompt (`PreInvocation` turn 0) & failures (`PostInvocation` transcript); no PreToolUse trigger inject |
 | Memory extraction              | ✅ SessionEnd                   | ✅ SessionEnd (3 s cap, queues only) and `condenseCodex` on the rollout         | ❌ no SessionEnd                                                                | 🟡 no SessionEnd; `SessionStart` catch-up queues idle transcripts (`condenseAgy`) + `pnpm memory extract` |
 | Task brief at session start    | ✅ SessionStart                 | ✅ SessionStart                                                                 | ✅ SessionStart                                                                 | ✅ SessionStart (`injectSteps`)                                                                           |
@@ -389,9 +390,9 @@ the review loop use the same adapters (`utils/loop/adapters.js`): fixed argument
 stdin, no shell.
 Every headless child gets `MEMORY_EXTRACT=1`, so the workspace's memory hooks stay silent in it: no
 injected core block, persona, or recalled notes, and its session is never queued for extraction into
-memory. Claude Code and DSH still load `AGENTS.local.md` natively when they run in the workspace root
-(`pnpm agent ask`); `pnpm loop` and `pnpm swarm` worktrees have no such file, so reviews and fixes
-there start with a clean context.
+memory. Once `pnpm memory init` has retired a legacy `AGENTS.local.md` and `CLAUDE.local.md`,
+nothing loads memory natively, so reviews and fixes start with a clean context, also from the
+workspace root (`pnpm agent ask`).
 
 | Agent  | Write mode (fixers)                                                          | Read mode (reviewers, `agent ask`)                                        |
 | ------ | ---------------------------------------------------------------------------- | ------------------------------------------------------------------------- |
@@ -410,13 +411,20 @@ requires a trusted worktree.
 ### 7. Memory
 
 Personal memory (`pnpm memory`, `utils/memory/`) is machine-local and gitignored: `memory/` holds
-an append-only op log of notes (`log.jsonl`) and rebuildable caches; `AGENTS.local.md` holds your
-own instructions and a generated core block (personalization, profile, pinned notes, recent task
-digests, at most 3,000 characters) that every session loads. Rules for agents: AGENTS.md §13.
+an append-only op log of notes (`log.jsonl`), rebuildable caches, and `instructions.md`, your own
+instructions for every agent. The memory hook renders the core block from it at every session
+start, on every harness: your instructions, exactly one persona (the agent's own, else the
+default), and the memory (profile, pinned notes, recent task digests; at most 3,000 characters by
+default, with the instructions and persona outside that budget, so every agent gets the same
+memory). Nothing is written to the checkout; `pnpm memory core [--for <agent>]` prints the block.
+Older checkouts kept it in `AGENTS.local.md` (imported by `CLAUDE.local.md`), which Claude Code
+and DSH loaded natively next to the hook's persona; `pnpm memory init` moves the instructions to
+`memory/instructions.md` and the two files to `tasks/.trash/`, and until then the hook adds a
+one-line notice. Rules for agents: AGENTS.md §13.
 
 ```text
  write paths                                   read paths
- A  agent: pnpm memory add (in the moment)     every session: AGENTS.local.md core block
+ A  agent: pnpm memory add (in the moment)     every session: core block from the SessionStart hook
  B  extraction after a session (Claude Code)   per prompt / before a command / after a failure:
  C  pnpm task done: task digest, --learn         hook → BM25F recall over tags and text (often nothing)
  D  consolidation (weekly; profile)            fallback without hooks: pnpm memory recall "…"
@@ -474,14 +482,12 @@ undo` restores it). kyoten sets `KYOTEN_AGENT=<claude|codex|dsh|dscc|agy>` in th
   (`claude`, `codex`, `dsh` → `ds`, `agy`). Codex needs this: its TUI connects to a shared
   app-server daemon by default, and hooks inherit the daemon's environment, not kyoten's, so
   `KYOTEN_AGENT` never reaches them. At SessionStart, when personalization
-  is on and the agent's file exists: Codex and Antigravity (core block injected by the hook) get
-  the core with that persona; Claude Code, dscc, and DSH (core block loaded natively) get a
-  `[Persona] This <agent> session has its own persona: …` line and the rendered
-  personalization. The per-prompt `[Persona]` line names it. Without the file, or with
-  `personalize --off`, nothing changes: the default persona applies, or none when paused. An agent
+  is on and the agent's file exists, every harness gets the core block with that persona in place
+  of the default one, so a session sees exactly one persona. Without the file the default persona
+  applies, and with `personalize --off` none does. An agent
   not started by kyoten gets its harness's file, so a plain `claude` uses `persona.claude.md`
-  (and dscc without kyoten does too). The `AGENTS.local.md` core block always
-  shows the default persona. `pnpm memory` lists the agent personas. The hook reads the file at
+  (and dscc without kyoten does too). `pnpm memory` lists the agent personas, and
+  `pnpm memory core --for <agent>` shows the block an agent gets. The hook reads the file at
   each session start, so a hand edit applies to the next session without `pnpm memory init`
   (unlike `memory/persona.md`). A file the checks refuse (over the limit, or text that looks like
   a secret) is ignored without a warning, and the agent falls back to the default persona;
@@ -574,9 +580,9 @@ undo` restores it). kyoten sets `KYOTEN_AGENT=<claude|codex|dsh|dscc|agy>` in th
   and Antigravity each get a relative path to their settings file in the job's temporary folder.
 - **Safety:** every write path refuses text matching `utils/redact.js`; notes are framed as facts;
   `pnpm workspace:check` fails if a memory file is tracked.
-- **Worktrees:** `pnpm loop` and `pnpm swarm` do not copy `AGENTS.local.md` or `CLAUDE.local.md`
-  into their worktrees (and refuse to reuse a worktree that still holds old copies), so headless
-  agents there start with a clean context; the store stays in the main checkout.
+- **Worktrees:** the store stays in the main checkout and the hook reads it from there. `pnpm loop`
+  and `pnpm swarm` refuse to reuse a worktree that still holds a legacy `AGENTS.local.md` or
+  `CLAUDE.local.md`, which Claude Code and DSH would load natively.
 - **Export and import** (`pnpm memory export` / `import`): one `.tar.gz` with a checksummed
   manifest, validated (paths, entry types, checksums) before anything is written; imports merge
   and take a snapshot first. The personalization part carries the per-agent personas

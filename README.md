@@ -160,7 +160,7 @@ pnpm loop my-task --agent codex --review --reviewer claude   # + independent rev
 pnpm swarm my-task --agent claude --workers 2           # parallel workers, one worktree per step
 ```
 
-Every headless child runs with `MEMORY_EXTRACT=1` (keeping memory hooks silent and sessions out of the extraction queue), and `pnpm loop` / `pnpm swarm` worktrees omit `AGENTS.local.md` and `CLAUDE.local.md` so reviews and fixes always start with a clean context.
+Every headless child runs with `MEMORY_EXTRACT=1` (keeping memory hooks silent and sessions out of the extraction queue), and nothing loads memory natively, so reviews and fixes always start with a clean context.
 
 ## 📝 Tasks & Review Loop
 
@@ -188,7 +188,7 @@ Each session binds its own active task (with `tasks/.active` as the default for 
 
 ## 🧠 Local Personal Memory & Personalization
 
-Agents remember lasting preferences, machine workarounds, and repo facts across sessions and harnesses — strictly on your machine (`memory/`, `AGENTS.local.md`, and `CLAUDE.local.md` are git-ignored; nothing is ever pushed):
+Agents remember lasting preferences, machine workarounds, and repo facts across sessions and harnesses — strictly on your machine (`memory/` is git-ignored; nothing is ever pushed). The memory hook injects your instructions, one persona, and the memory at every session start on every harness:
 
 ```bash
 pnpm memory init                    # once (pnpm workspace:setup runs it)

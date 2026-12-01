@@ -243,6 +243,7 @@ describe('denied', () => {
     'notes.local.md',
     'a/b/config.local.json',
     'a/b/x.local.y.z',
+    'templates/memory/AGENTS.local.md',
     'Templates/memory/AGENTS.local.md',
     'other/templates/memory/AGENTS.local.md',
     '.npmrc',
@@ -279,7 +280,6 @@ describe('denied', () => {
     'a/environment.js',
     'a/keyboard.js',
     'a/id_rsa_notes/readme.md',
-    'templates/memory/AGENTS.local.md',
   ])('should allow %s', (file) => {
     expect(denied(file)).toBe(false);
   });

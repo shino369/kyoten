@@ -174,8 +174,14 @@ Usage: pnpm memory [command] [options]
 Status
   status                        (the default) Notes, core block size, personalization,
                                 saving on/off, warnings
-  init                          Create memory/, AGENTS.local.md, CLAUDE.local.md (idempotent);
+  init                          Create memory/ and memory/instructions.md (idempotent); moves
+                                an older AGENTS.local.md's instructions there and the old
+                                AGENTS.local.md and CLAUDE.local.md to tasks/.trash/;
                                 applies memory/persona.md when you keep one
+  core [--for claude|codex|ds|agy]
+                                Print the block the memory hook injects at session start
+                                (instructions, one persona, memory); --for shows the block
+                                that agent gets with its own persona
 
 Save and change
   add "<text>" --scope user|machine|repo --type preference|fact|howto|episode

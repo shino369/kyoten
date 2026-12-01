@@ -70,7 +70,7 @@ export const HOOKS = [
       { event: 'PreToolUse', matcher: 'Bash' },
       { event: 'PostToolUse', matcher: 'Bash' },
     ],
-    // DSH (bridge): no SessionEnd, so no extraction; it loads AGENTS.local.md.
+    // DSH (bridge): no SessionEnd, so no extraction.
     dsh: [
       { event: 'SessionStart', matcher: SESSION_SOURCES },
       { event: 'UserPromptSubmit' },
