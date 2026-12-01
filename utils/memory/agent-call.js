@@ -8,11 +8,7 @@
 import fs from 'fs';
 import path from 'path';
 import { stripVTControlCharacters } from 'util';
-import {
-  buildCommand,
-  codexMcpEmpty,
-  foreignHarnessForAgy,
-} from '../loop/adapters.js';
+import { buildCommand, codexMcpEmpty } from '../loop/adapters.js';
 import { writePrivate } from '../kyoten/dscc.js';
 import {
   envSecrets,
@@ -118,14 +114,6 @@ export function callAgent(
   prompt,
   { job = 'extraction', timeoutMs = AGENT_CALL_TIMEOUT_MS, cancel } = {}
 ) {
-  if (command.agent === 'agy') {
-    const caller = foreignHarnessForAgy(deps.env);
-    if (caller) {
-      throw new Error(
-        `Refusing to run the ${job} job on agy from another agent harness (${caller}): Google Antigravity Terms of Service prohibit invoking agy (headless or agy acp) from third-party agentic CLIs.\n${switchFix(job, 'agy')}`
-      );
-    }
-  }
   const execution = prepareAgentExecution({
     agent: command.provider ?? command.agent,
     command,

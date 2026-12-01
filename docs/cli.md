@@ -23,18 +23,16 @@ Run `pnpm docs:cli` to refresh this reference from the workspace CLI help. Run `
 ## `pnpm agent`
 
 ```text
-Usage: pnpm agent ask --agent claude|codex|dsh|dscc [options] "<prompt>" | -
+Usage: pnpm agent ask --agent claude|codex|dsh|agy|dscc [options] "<prompt>" | -
 
 Runs one headless turn of another coding agent in this repository and prints
 its answer: a second opinion, a review, or a delegated question. Which agents
 are installed here: pnpm tools list
-Note: agy is intentionally excluded (Google Antigravity ToS forbids calling agy
-from other agent harnesses; agy may call other agents, never the reverse).
 dscc runs the claude CLI against the DeepSeek profile (Fix if missing:
 kyoten dscc --set-key), so no Anthropic login is needed.
 
 Options
-  --agent <name>       claude | codex | dsh | dscc (required)
+  --agent <name>       claude | codex | dsh | agy | dscc (required)
   --write              Let the agent edit files (default: read-only). Prefer a
                        git worktree; in the main checkout it edits your tree
   --timeout-min <n>    Stop the agent after n minutes (default 10)
@@ -473,7 +471,7 @@ Options
 ```text
 Usage: pnpm tools <command> [options]
 
-What this machine can call: other agents (claude, codex, dsh), CLIs, runtimes,
+What this machine can call: other agents (claude, codex, dsh, agy), CLIs, runtimes,
 and source checkouts of reusable tools. tools/catalog.json (committed) lists
 tools worth having; tools/local.json (git-ignored) records what is here.
 
@@ -497,7 +495,7 @@ Options
   --json      Machine-readable output
   --help, -h  Show this help (also pnpm tools help)
 
-Call another agent: pnpm agent ask --agent claude|codex|dsh|dscc "…". Never put
+Call another agent: pnpm agent ask --agent claude|codex|dsh|agy|dscc "…". Never put
 secrets in the registry; --env records env var names only.
 ```
 

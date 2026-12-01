@@ -17,12 +17,7 @@ import { loadTask, resolveTaskName } from '../task/store.js';
 import { runCommands } from '../task/verify.js';
 import { commandFor } from '../tools/registry.js';
 import { ROOT_DIR } from '../workspace-config.js';
-import {
-  AGENTS,
-  assertAgyAllowed,
-  buildCommand,
-  runAgent,
-} from './adapters.js';
+import { AGENTS, buildCommand, runAgent } from './adapters.js';
 import { fingerprint, runLoop } from './driver.js';
 import { resolveReviewExecution } from '../task/review-run.js';
 import { runReviewLoop } from './review-loop.js';
@@ -240,7 +235,6 @@ export function main({ argv = process.argv.slice(2), deps = {} } = {}) {
       `--agent is required.\nFix: pnpm loop ${options.task ?? '<task>'} --agent ${AGENTS.join('|')}`
     );
   }
-  assertAgyAllowed(options.agent, d.env, 'pnpm loop --agent agy', options.bin);
   const command = buildCommand({
     agent: options.agent,
     bin: options.bin,
