@@ -71,6 +71,7 @@ describe('sync cli', () => {
       'home',
       '--mode',
       'full',
+      '--bootstrap',
       '--compartments=personal,home-private',
     ]);
     expect(initHomeRes.code).toBe(0);

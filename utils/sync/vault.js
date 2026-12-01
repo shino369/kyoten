@@ -65,21 +65,26 @@ import {
 
 export const SYNC_SUBDIR = 'sync';
 export const SYNC_MODES = /** @type {const} */ (['full', 'receive', 'off']);
+export const ENROLLED_MODES = /** @type {const} */ (['full', 'receive']);
 export const COMPARTMENTS = /** @type {const} */ ([
   'personal',
   'home-private',
   'work',
 ]);
 export const ZONES = /** @type {const} */ (['personal', 'work']);
+/** Maximum future wall-clock skew accepted from a remote peer's HLC (24h). */
+export const MAX_HLC_SKEW_MS = 24 * 60 * 60 * 1000;
 
 const DEVICES_FILE = 'devices.json';
 const DEVICES_SIG_FILE = 'devices.json.sig';
 const OPS_DIR = 'ops';
 const BATCH_FILE_RE = /^(\d+)-([a-z-]+)\.enc\.json$/;
 const LEGACY_ID_RE = /^([mt])([1-9]\d*)$/;
+const V2_ID_RE = /^([mt])-([0-9a-f]{4,8})-([1-9]\d*)$/;
 
 /**
  * @typedef {typeof SYNC_MODES[number]} SyncMode
+ * @typedef {typeof ENROLLED_MODES[number]} EnrolledMode
  * @typedef {typeof COMPARTMENTS[number]} Compartment
  * @typedef {typeof ZONES[number]} DeviceZone
  * @typedef {import('./crypto.js').PublicDevice} PublicDevice
@@ -209,6 +214,20 @@ function assertMode(mode) {
 }
 
 /**
+ * @param {string} mode
+ * @returns {EnrolledMode}
+ */
+function assertEnrolledMode(mode) {
+  if (!ENROLLED_MODES.includes(/** @type {any} */ (mode))) {
+    throw new SyncError(
+      `Unknown enrolled device mode "${mode}".`,
+      `Use one of: ${ENROLLED_MODES.join(', ')}`
+    );
+  }
+  return /** @type {EnrolledMode} */ (mode);
+}
+
+/**
  * @param {string} zone
  * @returns {DeviceZone}
  */
@@ -220,6 +239,87 @@ function assertZone(zone) {
     );
   }
   return /** @type {DeviceZone} */ (zone);
+}
+
+/**
+ * Zone-to-compartment policy: work-zone devices may never hold or receive
+ * the `home-private` compartment.
+ *
+ * @param {string} zone
+ * @param {string} compartment
+ * @returns {boolean}
+ */
+function isCompartmentAllowedForZone(zone, compartment) {
+  if (zone === 'work' && compartment === 'home-private') return false;
+  return COMPARTMENTS.includes(/** @type {any} */ (compartment));
+}
+
+/**
+ * @param {DeviceZone} zone
+ * @param {string[]} compartments
+ */
+function assertZoneCompartments(zone, compartments) {
+  for (const comp of compartments) {
+    if (!isCompartmentAllowedForZone(zone, comp)) {
+      throw new SyncError(
+        `Compartment "${comp}" is not allowed for devices in the "${zone}" zone.`,
+        'Grant "home-private" only to devices in the "personal" zone.'
+      );
+    }
+  }
+}
+
+/**
+ * Scopes allowed inside each compartment.
+ *
+ * @param {string} compartment
+ * @returns {Set<string>}
+ */
+function allowedScopesForCompartment(compartment) {
+  if (compartment === 'personal') return new Set(['user']);
+  if (compartment === 'home-private') return new Set(['repo']);
+  if (compartment === 'work') return new Set(['user', 'repo']);
+  return new Set();
+}
+
+/**
+ * Check that a created note id (`add` op) is a v2 id bound to `peerId`.
+ *
+ * @param {unknown} id
+ * @param {string} peerId
+ * @returns {boolean}
+ */
+function isNoteIdOwnedByPeer(id, peerId) {
+  if (typeof id !== 'string') return false;
+  const m = V2_ID_RE.exec(id);
+  if (!m) return false;
+  return peerId.startsWith(m[2]);
+}
+
+/**
+ * Clamp a remote op's HLC to `now + MAX_HLC_SKEW_MS` and bind its node id to `peerId`
+ * so a malicious or broken peer cannot inject an eternally-winning future timestamp.
+ *
+ * @param {unknown} rawHlc
+ * @param {unknown} rawAt
+ * @param {string} peerId
+ * @param {Date} now
+ * @returns {string}
+ */
+function clampRemoteHlc(rawHlc, rawAt, peerId, now) {
+  const maxMs = now.getTime() + MAX_HLC_SKEW_MS;
+  const parsed = parseHlc(rawHlc);
+  if (parsed) {
+    if (parsed.ms > maxMs) {
+      return formatHlc(maxMs, 0, peerId);
+    }
+    return formatHlc(parsed.ms, parsed.counter, peerId);
+  }
+  const atMs = typeof rawAt === 'string' ? Date.parse(rawAt) : NaN;
+  const ms = Number.isFinite(atMs)
+    ? Math.min(Math.max(0, atMs), maxMs)
+    : now.getTime();
+  return formatHlc(ms, 0, peerId);
 }
 
 /**
@@ -433,6 +533,7 @@ function writeJson(file, data, restrictMode = false) {
  *   rootPublicKey?: string,
  *   rootFingerprint?: string,
  *   trustVaultRoot?: boolean,
+ *   bootstrap?: boolean,
  *   now?: Date,
  *   run?: Spawn,
  *   mdmHint?: boolean,
@@ -450,6 +551,7 @@ export function initSync(
     rootPublicKey,
     rootFingerprint,
     trustVaultRoot = false,
+    bootstrap = false,
     now = new Date(),
     run = crossSpawn(),
     mdmHint = detectMdmHint(),
@@ -469,9 +571,11 @@ export function initSync(
     compartments ??
       (validZone === 'work' ? ['personal'] : ['personal', 'home-private'])
   );
+  assertZoneCompartments(validZone, resolvedCompartments);
   const { publicDevice, privateKeys } = generateDeviceIdentity({
     name,
     zone: validZone,
+    mode: resolvedMode === 'full' ? 'full' : 'receive',
     compartments: resolvedCompartments,
     now,
   });
@@ -508,7 +612,20 @@ export function initSync(
   let rootPrivateKey = null;
 
   try {
+    const trimmedKey =
+      typeof rootPublicKey === 'string' ? rootPublicKey.trim() : '';
+    const trimmedFp =
+      typeof rootFingerprint === 'string'
+        ? rootFingerprint.trim().toLowerCase()
+        : '';
+
     if (fs.existsSync(existingRegPath)) {
+      if (bootstrap === true) {
+        throw new SyncError(
+          'Vault already contains devices.json; refusing to bootstrap an existing vault.',
+          'Omit --bootstrap and pass --root-key or --root-fingerprint to join.'
+        );
+      }
       const existingReg = /** @type {DeviceRegistry} */ (
         readJsonOrNull(existingRegPath)
       );
@@ -516,12 +633,6 @@ export function initSync(
       if (!existingReg || !existingSig?.rootPublicKey) {
         throw new SyncError('Existing vault has an invalid devices registry.');
       }
-      const trimmedKey =
-        typeof rootPublicKey === 'string' ? rootPublicKey.trim() : '';
-      const trimmedFp =
-        typeof rootFingerprint === 'string'
-          ? rootFingerprint.trim().toLowerCase()
-          : '';
 
       if (trimmedKey) {
         const verified = verifyRegistryChain(
@@ -580,6 +691,24 @@ export function initSync(
         );
       }
     } else {
+      if (trimmedKey || trimmedFp || trustVaultRoot === true) {
+        throw new SyncError(
+          'Vault registry devices.json is missing; refusing to bootstrap while joining an existing vault.',
+          'Verify --vault points to the initialized vault repository.'
+        );
+      }
+      if (bootstrap !== true) {
+        throw new SyncError(
+          'Vault registry devices.json is missing; refusing to create and push a new vault without explicit --bootstrap.',
+          'Pass --bootstrap with --mode full to initialize a new vault, or check the --vault URL.'
+        );
+      }
+      if (resolvedMode !== 'full') {
+        throw new SyncError(
+          `Cannot bootstrap a new vault in "${resolvedMode}" mode (write-capable --mode full is required).`,
+          'Run with --bootstrap --mode full on a trusted personal owner machine.'
+        );
+      }
       isOwner = true;
       const rootKeys = generateRootKeyPair();
       pinnedRootKey = rootKeys.publicKey;
@@ -849,12 +978,16 @@ export function rotateRootKey(
 
 /**
  * Enroll a peer device's public bundle (`device-pub.json`) into the root-signed registry.
+ * Bundle zone, mode, and compartments are treated as untrusted requests; by default the
+ * owner grants least-privilege access (`zone: 'work'`, `mode: 'receive'`, `compartments: ['personal']`)
+ * unless explicitly widened by options.
  *
  * @param {string} rootDir
  * @param {{
  *   pubkey: PublicDevice | string,
  *   name?: string,
  *   zone?: string,
+ *   mode?: string,
  *   compartments?: string[],
  *   now?: Date,
  *   run?: Spawn,
@@ -863,7 +996,15 @@ export function rotateRootKey(
  */
 export function enrollDevice(
   rootDir,
-  { pubkey, name, zone, compartments, now = new Date(), run = crossSpawn() }
+  {
+    pubkey,
+    name,
+    zone,
+    mode,
+    compartments,
+    now = new Date(),
+    run = crossSpawn(),
+  }
 ) {
   const config = readSyncConfig(rootDir);
   const identity = readIdentity(rootDir);
@@ -893,18 +1034,32 @@ export function enrollDevice(
       `Device id "${rawPub.deviceId}" does not match ed25519PublicKey fingerprint "${expectedDeviceId}".`
     );
   }
+  const grantedZone = zone !== undefined ? assertZone(zone) : 'work';
+  const grantedMode = mode !== undefined ? assertEnrolledMode(mode) : 'receive';
+  const grantedCompartments =
+    compartments !== undefined
+      ? normalizeCompartments(compartments)
+      : ['personal'];
+  assertZoneCompartments(grantedZone, grantedCompartments);
+
   const vDir = vaultDir(rootDir);
   gitPullIfReady(run, vDir);
   const loaded = loadVerifiedRegistry(rootDir, vDir, config);
   const reg = loaded.registry;
   /** @type {PublicDevice} */
   const device = {
-    ...rawPub,
-    name: name ?? rawPub.name,
-    zone: zone ? assertZone(zone) : assertZone(rawPub.zone ?? 'personal'),
-    compartments: normalizeCompartments(
-      compartments ?? rawPub.compartments ?? ['personal']
-    ),
+    deviceId: rawPub.deviceId,
+    name: (name ?? rawPub.name ?? rawPub.deviceId).trim(),
+    zone: grantedZone,
+    mode: grantedMode,
+    compartments: grantedCompartments,
+    ed25519PublicKey: rawPub.ed25519PublicKey,
+    x25519PublicKey: rawPub.x25519PublicKey,
+    fingerprint: keyFingerprint(rawPub.ed25519PublicKey),
+    createdAt:
+      typeof rawPub.createdAt === 'string' && rawPub.createdAt
+        ? rawPub.createdAt
+        : now.toISOString(),
     revokedAt: null,
   };
   const nextDevices = reg.devices.filter((d) => d.deviceId !== device.deviceId);
@@ -1094,7 +1249,9 @@ function collectOutgoing(rootDir, config, cursors, now = new Date()) {
     const mappedId = exportNoteId(rawId, dev4);
     const opId =
       typeof op.opId === 'string' && op.opId
-        ? op.opId
+        ? op.opId.startsWith(`${config.deviceId}-`)
+          ? op.opId
+          : `${config.deviceId}-${op.opId}`
         : `${config.deviceId}-l${lineIdx}`;
     const parsedOpHlc = parseHlc(op.hlc);
     /** @type {string} */
@@ -1262,6 +1419,11 @@ export function pushSync(
       `This device (${config.deviceId}) is missing or revoked in the vault registry.`
     );
   }
+  if (me.mode && me.mode !== 'full') {
+    throw new SyncError(
+      `This device (${config.deviceId}) is enrolled in "${me.mode}" mode in the vault registry and cannot push.`
+    );
+  }
 
   const { byComp, nextLogOps, nextArtifacts, nextLastHlc } = collectOutgoing(
     rootDir,
@@ -1284,7 +1446,10 @@ export function pushSync(
     if (!hasChanges) continue;
 
     const recipients = registry.devices.filter(
-      (d) => !d.revokedAt && d.compartments.includes(comp)
+      (d) =>
+        !d.revokedAt &&
+        d.compartments.includes(comp) &&
+        isCompartmentAllowedForZone(d.zone, comp)
     );
     if (recipients.length === 0) continue;
 
@@ -1400,6 +1565,8 @@ export function pullSync(
   /** @type {Record<string, StreamCursor>} */
   const nextPulled = { ...cursors.pulled };
   let batchesDecrypted = 0;
+  /** @type {string[]} */
+  const preWarnings = [];
 
   for (const peerId of peerDirs) {
     const author = deviceMap.get(peerId);
@@ -1428,8 +1595,29 @@ export function pullSync(
         seq: 0,
         lastHash: GENESIS_HASH,
       };
-      for (const item of items) {
-        if (item.seq <= cursor.seq) continue;
+      const unpulled = items.filter((item) => item.seq > cursor.seq);
+      if (unpulled.length === 0) continue;
+
+      if (author.mode !== 'full') {
+        refused += unpulled.length;
+        preWarnings.push(
+          `Refused ${unpulled.length} batch(es) in ${streamKey}: device ${peerId} is enrolled as "${author.mode ?? 'receive'}" (not full).`
+        );
+        continue;
+      }
+      if (
+        !author.compartments.includes(comp) ||
+        !isCompartmentAllowedForZone(author.zone, comp)
+      ) {
+        refused += unpulled.length;
+        preWarnings.push(
+          `Refused ${unpulled.length} batch(es) in ${streamKey}: device ${peerId} is not authorized to write to compartment "${comp}".`
+        );
+        continue;
+      }
+
+      const compAllowedScopes = allowedScopesForCompartment(comp);
+      for (const item of unpulled) {
         if (item.seq !== cursor.seq + 1) {
           throw new SyncError(
             `Missing batch seq ${cursor.seq + 1} in stream ${streamKey} (found ${item.seq}).`
@@ -1480,14 +1668,33 @@ export function pullSync(
         const payload = /** @type {Record<string, any>} */ (
           decrypted.payload ?? {}
         );
-        for (const op of Array.isArray(payload.ops) ? payload.ops : []) {
-          if (!op || typeof op !== 'object') continue;
+        for (const rawOp of Array.isArray(payload.ops) ? payload.ops : []) {
+          if (!rawOp || typeof rawOp !== 'object') continue;
+          if (
+            rawOp.device !== peerId ||
+            typeof rawOp.opId !== 'string' ||
+            !rawOp.opId.startsWith(`${peerId}-`)
+          ) {
+            refused += 1;
+            continue;
+          }
+          const op = {
+            ...rawOp,
+            hlc: clampRemoteHlc(rawOp.hlc, rawOp.at, peerId, now),
+          };
           const scope = op.op === 'add' ? op.note?.scope : op.set?.scope;
           if (scope === 'machine') {
             refused += 1;
             continue;
           }
           if (op.op === 'add' && op.note) {
+            if (
+              !isNoteIdOwnedByPeer(op.note.id, peerId) ||
+              !compAllowedScopes.has(String(op.note.scope))
+            ) {
+              refused += 1;
+              continue;
+            }
             try {
               const fields = normalizeInput({
                 ...op.note,
@@ -1511,6 +1718,13 @@ export function pullSync(
               }
             }
           } else if (op.op === 'update' && op.set) {
+            if (
+              op.set.scope !== undefined &&
+              !compAllowedScopes.has(String(op.set.scope))
+            ) {
+              refused += 1;
+              continue;
+            }
             const texts = [
               ...(typeof op.set.text === 'string' ? [op.set.text] : []),
               ...(Array.isArray(op.set.tags) ? op.set.tags : []),
@@ -1540,61 +1754,77 @@ export function pullSync(
         }
 
         if (payload.personalization !== undefined) {
-          try {
-            const candidate = normalizePersonalization(payload.personalization);
-            const personaHits = candidate.persona
-              ? injectionsIn(candidate.persona)
-              : [];
-            const otherTexts = [
-              candidate.callMe,
-              candidate.aboutMe,
-              candidate.language,
-              candidate.tone,
-              candidate.extra,
-              ...(candidate.traits ?? []),
-            ].filter((v) => typeof v === 'string');
-            const instructionHit = otherTexts.some((t) =>
-              looksLikeInstruction(t)
-            );
-            if (personaHits.length > 0 || instructionHit) {
-              quarantined.push({
-                at: decrypted.header.createdAt,
-                op: 'personalization',
-                id: 'personalization',
-                changes: candidate,
-                reason: `sync: personalization looks like an instruction/override (${personaHits.join(', ') || 'instruction'}) from ${peerId}`,
-              });
-            } else {
-              nextPersonalization = candidate;
-            }
-          } catch {
+          if (comp !== 'personal') {
             refused += 1;
+            preWarnings.push(
+              `Refused personalization payload from non-personal compartment "${comp}" (${peerId}).`
+            );
+          } else {
+            try {
+              const candidate = normalizePersonalization(
+                payload.personalization
+              );
+              const personaHits = candidate.persona
+                ? injectionsIn(candidate.persona)
+                : [];
+              const otherTexts = [
+                candidate.callMe,
+                candidate.aboutMe,
+                candidate.language,
+                candidate.tone,
+                candidate.extra,
+                ...(candidate.traits ?? []),
+              ].filter((v) => typeof v === 'string');
+              const instructionHit = otherTexts.some((t) =>
+                looksLikeInstruction(t)
+              );
+              if (personaHits.length > 0 || instructionHit) {
+                quarantined.push({
+                  at: decrypted.header.createdAt,
+                  op: 'personalization',
+                  id: 'personalization',
+                  changes: candidate,
+                  reason: `sync: personalization looks like an instruction/override (${personaHits.join(', ') || 'instruction'}) from ${peerId}`,
+                });
+              } else {
+                nextPersonalization = candidate;
+              }
+            } catch {
+              refused += 1;
+            }
           }
         }
         if (payload.personas && typeof payload.personas === 'object') {
-          for (const [key, rawText] of Object.entries(payload.personas)) {
-            if (
-              !PERSONA_KEYS.includes(/** @type {any} */ (key)) ||
-              typeof rawText !== 'string'
-            ) {
-              continue;
+          if (comp !== 'personal') {
+            refused += Object.keys(payload.personas).length;
+            preWarnings.push(
+              `Refused persona payload from non-personal compartment "${comp}" (${peerId}).`
+            );
+          } else {
+            for (const [key, rawText] of Object.entries(payload.personas)) {
+              if (
+                !PERSONA_KEYS.includes(/** @type {any} */ (key)) ||
+                typeof rawText !== 'string'
+              ) {
+                continue;
+              }
+              if (findSecrets(rawText).length > 0) {
+                refused += 1;
+                continue;
+              }
+              const injections = injectionsIn(rawText);
+              if (injections.length > 0) {
+                quarantined.push({
+                  at: decrypted.header.createdAt,
+                  op: 'persona',
+                  id: key,
+                  changes: { text: rawText },
+                  reason: `sync: persona override (${injections.join(', ')}) from ${peerId}`,
+                });
+                continue;
+              }
+              nextPersonas[key] = rawText;
             }
-            if (findSecrets(rawText).length > 0) {
-              refused += 1;
-              continue;
-            }
-            const injections = injectionsIn(rawText);
-            if (injections.length > 0) {
-              quarantined.push({
-                at: decrypted.header.createdAt,
-                op: 'persona',
-                id: key,
-                changes: { text: rawText },
-                reason: `sync: persona override (${injections.join(', ')}) from ${peerId}`,
-              });
-              continue;
-            }
-            nextPersonas[key] = rawText;
           }
         }
       }
@@ -1604,8 +1834,6 @@ export function pullSync(
   const memDir = memoryDir(rootDir);
   /** @type {import('../memory/personalize.js').Personalization | null} */
   let mergedPersonalization = null;
-  /** @type {string[]} */
-  const preWarnings = [];
   if (nextPersonalization !== null) {
     let local = {};
     try {

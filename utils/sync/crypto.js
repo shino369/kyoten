@@ -26,6 +26,7 @@ const SCRYPT_MAXMEM = 67_108_864;
  * @property {string} deviceId
  * @property {string} name
  * @property {'personal' | 'work'} zone
+ * @property {'full' | 'receive'} [mode]
  * @property {string[]} compartments
  * @property {string} ed25519PublicKey
  * @property {string} x25519PublicKey
@@ -146,12 +147,13 @@ function decodeBase64Url(str) {
 /**
  * Generate a new device Ed25519 + X25519 identity.
  *
- * @param {{ name: string, zone?: 'personal' | 'work', compartments?: string[], now?: Date }} options
+ * @param {{ name: string, zone?: 'personal' | 'work', mode?: 'full' | 'receive', compartments?: string[], now?: Date }} options
  * @returns {{ publicDevice: PublicDevice, privateKeys: DevicePrivateKeys }}
  */
 export function generateDeviceIdentity({
   name,
   zone = 'personal',
+  mode = zone === 'work' ? 'receive' : 'full',
   compartments = ['personal'],
   now = new Date(),
 }) {
@@ -172,6 +174,7 @@ export function generateDeviceIdentity({
       deviceId: pubDigest.slice(0, 8),
       name: name.trim(),
       zone,
+      mode,
       compartments: [...compartments],
       ed25519PublicKey: ed.publicKey.toString('base64url'),
       x25519PublicKey: x.publicKey.toString('base64url'),

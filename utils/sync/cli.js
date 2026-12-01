@@ -27,7 +27,7 @@ Zero-trust E2EE Git Vault sync for personal memory and personas.
 
 Commands
   init --vault <url-or-path> [--name <name>] [--zone personal|work]
-       [--mode full|receive|off] [--compartments <list>]
+       [--mode full|receive|off] [--compartments <list>] [--bootstrap]
        [--root-key <b64> | --root-fingerprint <16-hex> | --trust-vault-root]
   status [--json]
   mode <full|receive|off>
@@ -39,7 +39,7 @@ Commands
   root rotate [--json]
   device list [--json]
   device add --pubkey <file-or-json> [--name <name>] [--zone personal|work]
-             [--compartments <list>]
+             [--mode full|receive] [--compartments <list>]
   device revoke <device-id>
   help
 
@@ -124,7 +124,7 @@ export function runCli(argv, deps = {}) {
         '--root-fingerprint': 'rootFingerprint',
         '--repo-allowlist': 'repoAllowlist',
       },
-      ['--trust-vault-root', '--json']
+      ['--trust-vault-root', '--bootstrap', '--json']
     );
     const result = initSync(rootDir, {
       vault: values.vault,
@@ -143,6 +143,7 @@ export function runCli(argv, deps = {}) {
       rootPublicKey: values.rootPublicKey,
       rootFingerprint: values.rootFingerprint,
       trustVaultRoot: flags.has('--trust-vault-root'),
+      bootstrap: flags.has('--bootstrap'),
       run,
     });
     if (flags.has('--json')) {
@@ -380,7 +381,7 @@ export function runCli(argv, deps = {}) {
         for (const d of status.devices) {
           const state = d.revokedAt ? `revoked (${d.revokedAt})` : 'active';
           out(
-            `${d.deviceId}  ${d.name}  zone=${d.zone}  compartments=${d.compartments.join(',')}  ${state}`
+            `${d.deviceId}  ${d.name}  zone=${d.zone}  mode=${d.mode ?? 'receive'}  compartments=${d.compartments.join(',')}  ${state}`
           );
         }
       }
@@ -393,6 +394,7 @@ export function runCli(argv, deps = {}) {
           '--pubkey': 'pubkey',
           '--name': 'name',
           '--zone': 'zone',
+          '--mode': 'mode',
           '--compartments': 'compartments',
         },
         ['--json']
@@ -409,6 +411,7 @@ export function runCli(argv, deps = {}) {
         pubkey: JSON.parse(raw),
         name: values.name,
         zone: values.zone,
+        mode: values.mode,
         compartments: values.compartments
           ? values.compartments.split(',')
           : undefined,
