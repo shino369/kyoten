@@ -34,8 +34,8 @@ Commands
   push [--dry-run] [--json]
   pull [--dry-run] [--json]
   root show [--json]
-  root export --out <file> [--passphrase <str> | --passphrase-env <var>] [--json]
-  root import --in <file> [--passphrase <str> | --passphrase-env <var>] [--json]
+  root export --out <file> [--passphrase-env <var> | --passphrase-stdin] [--json]
+  root import --in <file> [--passphrase-env <var> | --passphrase-stdin] [--json]
   root rotate [--json]
   device list [--json]
   device add --pubkey <file-or-json> [--name <name>] [--zone personal|work]
@@ -48,8 +48,32 @@ Options
   --json       Machine-readable JSON output`;
 
 /**
- * @typedef {{ rootDir?: string, cwd?: string, out?: (line: string) => void, run?: import('../spawn.js').Spawn, env?: NodeJS.ProcessEnv }} CliDeps
+ * @typedef {{ rootDir?: string, cwd?: string, out?: (line: string) => void, run?: import('../spawn.js').Spawn, env?: NodeJS.ProcessEnv, stdin?: string }} CliDeps
  */
+
+/**
+ * Read backup passphrase from stdin (`--passphrase-stdin`) or environment variable
+ * (never from CLI argv, so passphrases stay out of shell history and `ps`).
+ *
+ * @param {{ flags: Set<string>, values: Record<string, string>, env: NodeJS.ProcessEnv, stdin?: string }} input
+ * @returns {string}
+ */
+function resolvePassphrase({ flags, values, env, stdin }) {
+  let passphrase;
+  if (flags.has('--passphrase-stdin')) {
+    const raw = stdin !== undefined ? stdin : fs.readFileSync(0, 'utf-8');
+    passphrase = raw.replace(/\r?\n$/, '');
+  } else {
+    passphrase = env[values.passphraseEnv ?? 'KYOTEN_SYNC_PASSPHRASE'];
+  }
+  if (!passphrase) {
+    throw new SyncError(
+      'Backup passphrase is required.',
+      'Set KYOTEN_SYNC_PASSPHRASE (or pass --passphrase-env <VAR> / --passphrase-stdin).'
+    );
+  }
+  return passphrase;
+}
 
 /**
  * @param {string[]} argv
@@ -99,6 +123,7 @@ export function runCli(argv, deps = {}) {
     out = console.log,
     run,
     env = process.env,
+    stdin,
   } = deps;
   const [command, ...rest] = argv;
   if (
@@ -223,10 +248,9 @@ export function runCli(argv, deps = {}) {
         subRest,
         {
           '--out': 'outFile',
-          '--passphrase': 'passphrase',
           '--passphrase-env': 'passphraseEnv',
         },
-        ['--json']
+        ['--passphrase-stdin', '--json']
       );
       if (!values.outFile) {
         throw new SyncError(
@@ -234,15 +258,7 @@ export function runCli(argv, deps = {}) {
           'Run pnpm sync root export --out <file> --passphrase-env KYOTEN_SYNC_PASSPHRASE'
         );
       }
-      const passphrase =
-        values.passphrase ??
-        env[values.passphraseEnv ?? 'KYOTEN_SYNC_PASSPHRASE'];
-      if (!passphrase) {
-        throw new SyncError(
-          'Backup passphrase is required.',
-          'Pass --passphrase <str> or set KYOTEN_SYNC_PASSPHRASE (or --passphrase-env <VAR>).'
-        );
-      }
+      const passphrase = resolvePassphrase({ flags, values, env, stdin });
       const res = exportRootKey(rootDir, {
         passphrase,
         outFile: path.resolve(cwd, values.outFile),
@@ -260,10 +276,9 @@ export function runCli(argv, deps = {}) {
         subRest,
         {
           '--in': 'inFile',
-          '--passphrase': 'passphrase',
           '--passphrase-env': 'passphraseEnv',
         },
-        ['--json']
+        ['--passphrase-stdin', '--json']
       );
       if (!values.inFile) {
         throw new SyncError(
@@ -271,15 +286,7 @@ export function runCli(argv, deps = {}) {
           'Run pnpm sync root import --in <file> --passphrase-env KYOTEN_SYNC_PASSPHRASE'
         );
       }
-      const passphrase =
-        values.passphrase ??
-        env[values.passphraseEnv ?? 'KYOTEN_SYNC_PASSPHRASE'];
-      if (!passphrase) {
-        throw new SyncError(
-          'Backup passphrase is required.',
-          'Pass --passphrase <str> or set KYOTEN_SYNC_PASSPHRASE (or --passphrase-env <VAR>).'
-        );
-      }
+      const passphrase = resolvePassphrase({ flags, values, env, stdin });
       const backup = JSON.parse(
         fs.readFileSync(path.resolve(cwd, values.inFile), 'utf-8')
       );

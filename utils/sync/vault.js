@@ -115,6 +115,7 @@ const V2_ID_RE = /^([mt])-([0-9a-f]{4,8})-([1-9]\d*)$/;
  *
  * @typedef {object} SyncCursors
  * @property {number} pushedLogOps
+ * @property {string[]} [pushedOpIds]
  * @property {string | null} lastHlc
  * @property {RegistryWatermark | null} [registry]
  * @property {Record<string, string>} pushedArtifacts
@@ -493,6 +494,9 @@ function readCursors(rootDir) {
         : null;
     return {
       pushedLogOps: Number.isInteger(data.pushedLogOps) ? data.pushedLogOps : 0,
+      pushedOpIds: Array.isArray(data.pushedOpIds)
+        ? data.pushedOpIds.filter((id) => typeof id === 'string')
+        : undefined,
       lastHlc:
         typeof data.lastHlc === 'string' && parseHlc(data.lastHlc)
           ? data.lastHlc
@@ -505,6 +509,7 @@ function readCursors(rootDir) {
   }
   return {
     pushedLogOps: 0,
+    pushedOpIds: [],
     lastHlc: null,
     registry: null,
     pushedArtifacts: {},
@@ -621,15 +626,31 @@ function loadVerifiedRegistry(rootDir, vDir, config) {
 }
 
 /**
+ * Write JSON atomically. When `restrictMode` is true, creates the temp file
+ * directly with mode `0600` BEFORE writing key material so secrets are never
+ * exposed with default umask permissions.
+ *
  * @param {string} file
  * @param {unknown} data
  * @param {boolean} [restrictMode]
  */
 function writeJson(file, data, restrictMode = false) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  writeFileAtomic(file, `${JSON.stringify(data, null, 2)}\n`);
-  if (restrictMode && process.platform !== 'win32') {
-    fs.chmodSync(file, 0o600);
+  const content = `${JSON.stringify(data, null, 2)}\n`;
+  if (!restrictMode) {
+    writeFileAtomic(file, content);
+    return;
+  }
+  const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
+  try {
+    fs.writeFileSync(tmp, content, { encoding: 'utf-8', mode: 0o600 });
+    if (process.platform !== 'win32') {
+      fs.chmodSync(tmp, 0o600);
+    }
+    fs.renameSync(tmp, file);
+  } catch (error) {
+    fs.rmSync(tmp, { force: true });
+    throw error;
   }
 }
 
@@ -699,10 +720,12 @@ export function initSync(
   });
 
   const vDir = vaultDir(rootDir);
-  if (fs.existsSync(vDir)) {
-    fs.rmSync(vDir, { recursive: true, force: true });
-  }
   fs.mkdirSync(path.dirname(vDir), { recursive: true });
+  const stagingDir = path.join(
+    path.dirname(vDir),
+    `vault.staging.${process.pid}.${Date.now()}`
+  );
+  fs.rmSync(stagingDir, { recursive: true, force: true });
 
   const resolvedVault =
     fs.existsSync(vault) && path.isAbsolute(vault)
@@ -711,18 +734,6 @@ export function initSync(
         ? path.resolve(rootDir, vault)
         : vault;
 
-  git(run, ['clone', '-q', resolvedVault, vDir]);
-  // Ensure an unborn remote repository has an initial branch name.
-  const hasHead =
-    git(run, ['-C', vDir, 'rev-parse', '--verify', 'HEAD'], {
-      allowFail: true,
-    }).status === 0;
-  if (!hasHead) {
-    git(run, ['-C', vDir, 'checkout', '-q', '-b', 'main'], { allowFail: true });
-  }
-
-  const existingRegPath = path.join(vDir, DEVICES_FILE);
-  const existingSigPath = path.join(vDir, DEVICES_SIG_FILE);
   let isOwner = false;
   let trustedOnFirstUse = false;
   let pinnedRootKey = '';
@@ -732,6 +743,20 @@ export function initSync(
   let initialRegistryState = null;
 
   try {
+    git(run, ['clone', '-q', resolvedVault, stagingDir]);
+    // Ensure an unborn remote repository has an initial branch name.
+    const hasHead =
+      git(run, ['-C', stagingDir, 'rev-parse', '--verify', 'HEAD'], {
+        allowFail: true,
+      }).status === 0;
+    if (!hasHead) {
+      git(run, ['-C', stagingDir, 'checkout', '-q', '-b', 'main'], {
+        allowFail: true,
+      });
+    }
+
+    const existingRegPath = path.join(stagingDir, DEVICES_FILE);
+    const existingSigPath = path.join(stagingDir, DEVICES_SIG_FILE);
     const trimmedKey =
       typeof rootPublicKey === 'string' ? rootPublicKey.trim() : '';
     const trimmedFp =
@@ -855,7 +880,7 @@ export function initSync(
       writeJson(existingSigPath, sig);
       gitCommitAndPush(
         run,
-        vDir,
+        stagingDir,
         `chore(sync): initialize vault (${publicDevice.deviceId})`
       );
       initialRegistryState = {
@@ -863,8 +888,29 @@ export function initSync(
         hash: computeRegistryHash(registry),
       };
     }
+
+    // Swap staged checkout into place only after clone and verification succeed.
+    const backupDir = path.join(
+      path.dirname(vDir),
+      `vault.backup.${process.pid}.${Date.now()}`
+    );
+    const hadExisting = fs.existsSync(vDir);
+    if (hadExisting) {
+      fs.renameSync(vDir, backupDir);
+    }
+    try {
+      fs.renameSync(stagingDir, vDir);
+    } catch (swapError) {
+      if (hadExisting && fs.existsSync(backupDir)) {
+        fs.renameSync(backupDir, vDir);
+      }
+      throw swapError;
+    }
+    if (hadExisting) {
+      fs.rmSync(backupDir, { recursive: true, force: true });
+    }
   } catch (error) {
-    fs.rmSync(vDir, { recursive: true, force: true });
+    fs.rmSync(stagingDir, { recursive: true, force: true });
     throw error;
   }
 
@@ -890,6 +936,7 @@ export function initSync(
   /** @type {SyncCursors} */
   const cursors = {
     pushedLogOps: 0,
+    pushedOpIds: [],
     lastHlc: null,
     registry: initialRegistryState,
     pushedArtifacts: {},
@@ -1394,6 +1441,32 @@ function collectOutgoing(rootDir, config, cursors, now = new Date()) {
   const repoHashById = new Map();
   /** @type {Set<string>} */
   const exportedIds = new Set();
+
+  // Assign a stable opId to every log op (survives log rewrites from pnpm memory undo).
+  /** @type {Map<string, number>} */
+  const hashCounts = new Map();
+  const opIds = ops.map((op) => {
+    if (typeof op.opId === 'string' && op.opId) {
+      return op.opId.startsWith(`${config.deviceId}-`)
+        ? op.opId
+        : `${config.deviceId}-${op.opId}`;
+    }
+    const base = `${config.deviceId}-h${sha256Hex(canonicalJson(op)).slice(0, 12)}`;
+    const count = (hashCounts.get(base) ?? 0) + 1;
+    hashCounts.set(base, count);
+    return count === 1 ? base : `${base}-${count}`;
+  });
+
+  // Track already-pushed ops by opId (migrating smoothly from legacy pushedLogOps when absent).
+  /** @type {Set<string>} */
+  const pushedSet = new Set(
+    Array.isArray(cursors.pushedOpIds)
+      ? cursors.pushedOpIds
+      : opIds.slice(0, cursors.pushedLogOps)
+  );
+  /** @type {Set<string>} */
+  const nextPushedOpIds = new Set(pushedSet);
+
   for (let i = 0; i < ops.length; i += 1) {
     const op = ops[i];
     if (op.op === 'add' && typeof op.note?.id === 'string') {
@@ -1409,7 +1482,7 @@ function collectOutgoing(rootDir, config, cursors, now = new Date()) {
       );
       if (
         s !== 'machine' &&
-        (i < cursors.pushedLogOps || typeof op.syncedAt === 'string')
+        (pushedSet.has(opIds[i]) || typeof op.syncedAt === 'string')
       ) {
         exportedIds.add(op.note.id);
       }
@@ -1439,15 +1512,22 @@ function collectOutgoing(rootDir, config, cursors, now = new Date()) {
     'home-private': { ops: [] },
     work: { ops: [] },
   };
-  const newOps = ops.slice(cursors.pushedLogOps);
-  newOps.forEach((op, offset) => {
+  ops.forEach((op, idx) => {
+    const opId = opIds[idx];
+    if (pushedSet.has(opId)) return;
     // Do not re-export ops that arrived via remote sync pull.
-    if (typeof op.syncedAt === 'string') return;
+    if (typeof op.syncedAt === 'string') {
+      nextPushedOpIds.add(opId);
+      return;
+    }
     const rawId = op.op === 'add' ? /** @type {string} */ (op.note?.id) : op.id;
     if (typeof rawId !== 'string') return;
     const scope = scopeById.get(rawId);
     // Plane 3: machine-scoped notes never leave the machine.
-    if (!scope || scope === 'machine') return;
+    if (!scope || scope === 'machine') {
+      nextPushedOpIds.add(opId);
+      return;
+    }
     const repo = repoById.get(rawId) ?? null;
     const resolvedRepoHash =
       repoHashById.get(rawId) ??
@@ -1484,14 +1564,8 @@ function collectOutgoing(rootDir, config, cursors, now = new Date()) {
     }
     if (!config.compartments.includes(targetComp)) return;
 
-    const lineIdx = cursors.pushedLogOps + offset;
     const mappedId = exportNoteId(rawId, dev4);
-    const opId =
-      typeof op.opId === 'string' && op.opId
-        ? op.opId.startsWith(`${config.deviceId}-`)
-          ? op.opId
-          : `${config.deviceId}-${op.opId}`
-        : `${config.deviceId}-l${lineIdx}`;
+    nextPushedOpIds.add(opId);
     const parsedOpHlc = parseHlc(op.hlc);
     /** @type {string} */
     let opHlc;
@@ -1619,6 +1693,7 @@ function collectOutgoing(rootDir, config, cursors, now = new Date()) {
   return {
     byComp,
     nextLogOps: ops.length,
+    nextPushedOpIds: [...nextPushedOpIds],
     nextArtifacts,
     nextLastHlc: currentHlc,
   };
@@ -1669,12 +1744,8 @@ export function pushSync(
     );
   }
 
-  const { byComp, nextLogOps, nextArtifacts, nextLastHlc } = collectOutgoing(
-    rootDir,
-    config,
-    cursors,
-    now
-  );
+  const { byComp, nextLogOps, nextPushedOpIds, nextArtifacts, nextLastHlc } =
+    collectOutgoing(rootDir, config, cursors, now);
 
   /** @type {{ compartment: Compartment, seq: number, ops: number, hasPersonalization: boolean, personas: string[], recipients: string[] }[]} */
   const batches = [];
@@ -1747,6 +1818,7 @@ export function pushSync(
       ...cursors,
       registry: registryState,
       pushedLogOps: nextLogOps,
+      pushedOpIds: nextPushedOpIds,
       lastHlc: nextLastHlc,
       pushedArtifacts: nextArtifacts,
       pushed: nextPushed,
@@ -1864,7 +1936,11 @@ export function pullSync(
   for (const peerId of peerDirs) {
     const author = deviceMap.get(peerId);
     if (!author) {
-      throw new SyncError(`Unknown peer device "${peerId}" in vault ops/.`);
+      refused += 1;
+      preWarnings.push(
+        `Skipped unknown peer device "${peerId}" in vault ops/.`
+      );
+      continue;
     }
     const peerDir = path.join(opsRoot, peerId);
     /** @type {Map<string, { seq: number, file: string }[]>} */
@@ -1880,7 +1956,7 @@ export function pullSync(
     }
 
     for (const [comp, items] of [...streams.entries()].sort(([a], [b]) =>
-      a.localeCompare(b)
+      a < b ? -1 : a > b ? 1 : 0
     )) {
       items.sort((a, b) => a.seq - b.seq);
       const streamKey = `${peerId}:${comp}`;
@@ -1891,6 +1967,13 @@ export function pullSync(
       const unpulled = items.filter((item) => item.seq > cursor.seq);
       if (unpulled.length === 0) continue;
 
+      if (author.revokedAt) {
+        refused += unpulled.length;
+        preWarnings.push(
+          `Refused ${unpulled.length} batch(es) from revoked device ${peerId} (revoked ${author.revokedAt}).`
+        );
+        continue;
+      }
       if (author.mode !== 'full') {
         refused += unpulled.length;
         preWarnings.push(
@@ -1917,11 +2000,6 @@ export function pullSync(
           );
         }
         const envelope = /** @type {any} */ (readJsonOrNull(item.file));
-        if (author.revokedAt) {
-          throw new SyncError(
-            `Refused batch ${item.seq} from revoked device ${peerId} (revoked ${author.revokedAt}).`
-          );
-        }
 
         // Verify signature, hash chain, and vault path binding BEFORE checking recipient access
         // so late-enrolled or compartment-restricted devices can advance through authenticated

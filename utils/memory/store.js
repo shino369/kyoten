@@ -409,11 +409,11 @@ function parseNoteId(id) {
 export function compareNoteIds(a, b) {
   const pa = parseNoteId(a);
   const pb = parseNoteId(b);
-  if (!pa || !pb) return a.localeCompare(b);
-  const devDiff = pa.device.localeCompare(pb.device);
+  if (!pa || !pb) return asciiCompare(a, b);
+  const devDiff = asciiCompare(pa.device, pb.device);
   if (devDiff !== 0) return devDiff;
   if (pa.seq !== pb.seq) return pa.seq - pb.seq;
-  return pa.prefix.localeCompare(pb.prefix);
+  return asciiCompare(pa.prefix, pb.prefix);
 }
 
 /** @param {string} a @param {string} b */

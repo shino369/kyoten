@@ -29,14 +29,15 @@ function makeBareVault() {
   return dir;
 }
 
-/** @param {string} root @param {string[]} argv */
-function cli(root, argv) {
+/** @param {string} root @param {string[]} argv @param {Partial<import('../cli.js').CliDeps>} [extra] */
+function cli(root, argv, extra = {}) {
   /** @type {string[]} */
   const lines = [];
   const code = runCli(argv, {
     rootDir: root,
     cwd: root,
     out: (line) => lines.push(line),
+    ...extra,
   });
   return { code, lines, text: lines.join('\n') };
 }
@@ -114,26 +115,38 @@ describe('sync cli', () => {
     expect(addRes.text).toContain(`Enrolled device ${peerId}`);
     expect(cli(home, ['device', 'list']).text).toContain(peerId);
 
-    // Export root key backup, import on peer after enrolling, and rotate root key
+    // Export root key backup via env, import on peer via stdin, and rotate root key
     const backupFile = path.join(tmp, 'root-backup.json');
-    const exportRes = cli(home, [
-      'root',
-      'export',
-      '--out',
-      backupFile,
-      '--passphrase',
-      'recovery-pass-123',
-    ]);
+    const exportRes = cli(
+      home,
+      [
+        'root',
+        'export',
+        '--out',
+        backupFile,
+        '--passphrase-env',
+        'MY_SYNC_PASS',
+      ],
+      { env: { MY_SYNC_PASS: 'recovery-pass-123' } }
+    );
     expect(exportRes.text).toContain('Exported encrypted root key backup');
-    const importRes = cli(peer, [
-      'root',
-      'import',
-      '--in',
-      backupFile,
-      '--passphrase',
-      'recovery-pass-123',
-    ]);
+    const importRes = cli(
+      peer,
+      ['root', 'import', '--in', backupFile, '--passphrase-stdin'],
+      { stdin: 'recovery-pass-123\n' }
+    );
     expect(importRes.text).toContain('Imported root signing key');
+    // --passphrase CLI flag must be rejected to keep secrets out of shell history / ps
+    expect(() =>
+      cli(home, [
+        'root',
+        'export',
+        '--out',
+        backupFile,
+        '--passphrase',
+        'recovery-pass-123',
+      ])
+    ).toThrow(/Unknown option/);
     const rotateRes = cli(home, ['root', 'rotate']);
     expect(rotateRes.text).toContain('Rotated root key');
     expect(cli(peer, ['status']).text).toContain('Root fingerprint:');

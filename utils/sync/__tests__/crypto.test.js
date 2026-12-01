@@ -1,3 +1,4 @@
+import { vi } from 'vitest';
 import {
   GENESIS_HASH,
   ROOT_BACKUP_TYPE,
@@ -32,6 +33,20 @@ describe('sync crypto', () => {
     const b = canonicalJson({ a: { c: [3, { y: 2, z: 1 }], d: 2 }, b: 1 });
     expect(a).toBe(b);
     expect(canonicalJson([1, undefined, 'x'])).toBe('[1,null,"x"]');
+
+    // Code-point sorting must never depend on String.prototype.localeCompare
+    const localeSpy = vi
+      .spyOn(String.prototype, 'localeCompare')
+      .mockImplementation(() => {
+        throw new Error('localeCompare must not be used in canonicalJson');
+      });
+    try {
+      expect(canonicalJson({ zone: 'work', x25519PublicKey: 'k', Z: 1 })).toBe(
+        '{"Z":1,"x25519PublicKey":"k","zone":"work"}'
+      );
+    } finally {
+      localeSpy.mockRestore();
+    }
   });
 
   test('generateDeviceIdentity creates Ed25519 + X25519 keys and signs/verifies objects', () => {

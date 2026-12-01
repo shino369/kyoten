@@ -387,19 +387,19 @@ Zero-trust E2EE Git Vault sync for personal memory and personas.
 
 Commands
   init --vault <url-or-path> [--name <name>] [--zone personal|work]
-       [--mode full|receive|off] [--compartments <list>]
+       [--mode full|receive|off] [--compartments <list>] [--bootstrap]
        [--root-key <b64> | --root-fingerprint <16-hex> | --trust-vault-root]
   status [--json]
   mode <full|receive|off>
   push [--dry-run] [--json]
   pull [--dry-run] [--json]
   root show [--json]
-  root export --out <file> [--passphrase <str> | --passphrase-env <var>] [--json]
-  root import --in <file> [--passphrase <str> | --passphrase-env <var>] [--json]
+  root export --out <file> [--passphrase-env <var> | --passphrase-stdin] [--json]
+  root import --in <file> [--passphrase-env <var> | --passphrase-stdin] [--json]
   root rotate [--json]
   device list [--json]
   device add --pubkey <file-or-json> [--name <name>] [--zone personal|work]
-             [--compartments <list>]
+             [--mode full|receive] [--compartments <list>]
   device revoke <device-id>
   help
 

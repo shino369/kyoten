@@ -2,6 +2,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { vi } from 'vitest';
 import {
   readPersonalization,
   writePersonalization,
@@ -336,9 +337,14 @@ describe('sync vault (Track 1 E2EE Git Vault)', () => {
       JSON.stringify(rogueBatch, null, 2)
     );
 
-    expect(() =>
-      pullSync(homePc, { now: new Date('2026-11-27T08:00:00.000Z') })
-    ).toThrow(/revoked device/);
+    const revokedPull = pullSync(homePc, {
+      now: new Date('2026-11-27T08:00:00.000Z'),
+    });
+    expect(revokedPull.applied).toBe(0);
+    expect(revokedPull.refused).toBeGreaterThanOrEqual(1);
+    expect(revokedPull.warnings.some((w) => /revoked device/i.test(w))).toBe(
+      true
+    );
 
     // 10. Status & off-mode guards
     const status = syncStatus(homePc);
@@ -534,7 +540,12 @@ describe('sync vault (Track 1 E2EE Git Vault)', () => {
       JSON.stringify(backdated, null, 2)
     );
 
-    expect(() => pullSync(owner, { now: LATER })).toThrow(/revoked device/);
+    const backdatedPull = pullSync(owner, { now: LATER });
+    expect(backdatedPull.applied).toBe(0);
+    expect(backdatedPull.refused).toBeGreaterThanOrEqual(1);
+    expect(backdatedPull.warnings.some((w) => /revoked device/i.test(w))).toBe(
+      true
+    );
   }, 20_000);
 
   test('pushSync synthesizes full add op when a machine note is promoted to user scope', () => {
@@ -2139,5 +2150,203 @@ describe('sync vault (Track 1 E2EE Git Vault)', () => {
     expect(() => pullSync(peer, { now: LATER, run: noPullRun })).toThrow(
       /truncat/i
     );
+  }, 20_000);
+
+  test('should skip revoked peers and unknown ops directories without blocking healthy peers', () => {
+    const vault = initBareVault('skip-revoked.git');
+    const owner = makeWorkspace('owner-skip');
+    const badPeer = makeWorkspace('bad-peer-skip');
+    const goodPeer = makeWorkspace('good-peer-skip');
+
+    const ownerInit = initSync(owner, {
+      vault,
+      name: 'owner',
+      bootstrap: true,
+      now: NOW,
+      mdmHint: false,
+    });
+    const badInit = initSync(badPeer, {
+      vault,
+      name: 'bad',
+      zone: 'personal',
+      mode: 'full',
+      compartments: ['personal'],
+      rootFingerprint: ownerInit.rootFingerprint,
+      now: NOW,
+      mdmHint: false,
+    });
+    const goodInit = initSync(goodPeer, {
+      vault,
+      name: 'good',
+      zone: 'personal',
+      mode: 'full',
+      compartments: ['personal'],
+      rootFingerprint: ownerInit.rootFingerprint,
+      now: NOW,
+      mdmHint: false,
+    });
+    enrollDevice(owner, {
+      pubkey: badInit.publicDevice,
+      zone: 'personal',
+      mode: 'full',
+      compartments: ['personal'],
+      now: NOW,
+    });
+    enrollDevice(owner, {
+      pubkey: goodInit.publicDevice,
+      zone: 'personal',
+      mode: 'full',
+      compartments: ['personal'],
+      now: NOW,
+    });
+
+    // Bad peer pushes before revocation, then owner revokes bad peer before pulling
+    addNote(
+      memoryDir(badPeer),
+      {
+        scope: 'user',
+        type: 'fact',
+        text: 'Unpulled note from soon-revoked peer.',
+      },
+      { now: NOW }
+    );
+    pushSync(badPeer, { now: NOW });
+    revokeDevice(owner, badInit.config.deviceId, { now: LATER });
+
+    // Good peer pushes a legitimate note
+    addNote(
+      memoryDir(goodPeer),
+      {
+        scope: 'user',
+        type: 'fact',
+        text: 'Legitimate note from healthy peer.',
+      },
+      { now: LATER }
+    );
+    pushSync(goodPeer, { now: LATER });
+
+    // Also plant an unknown peer directory under ops/ in owner's vault
+    const unknownDir = path.join(syncDir(owner), 'vault', 'ops', 'deadbeef');
+    fs.mkdirSync(unknownDir, { recursive: true });
+    fs.writeFileSync(path.join(unknownDir, '000001-personal.enc.json'), '{}');
+
+    // Owner pull MUST NOT abort; it skips revoked & unknown peers and applies healthy peer's note
+    const res = pullSync(owner, { now: LATER });
+    expect(res.applied).toBe(1);
+    expect(res.refused).toBeGreaterThanOrEqual(2);
+    expect(res.warnings.some((w) => /revoked device/i.test(w))).toBe(true);
+    expect(res.warnings.some((w) => /unknown peer/i.test(w))).toBe(true);
+    expect(loadNotes(memoryDir(owner)).notes.map((n) => n.text)).toEqual([
+      'Legitimate note from healthy peer.',
+    ]);
+  }, 20_000);
+
+  test('should track pushed ops by opId so memory undo never stalls future pushes', () => {
+    const vault = initBareVault('opid-cursor.git');
+    const owner = makeWorkspace('owner-opid');
+    const peer = makeWorkspace('peer-opid');
+
+    const ownerInit = initSync(owner, {
+      vault,
+      name: 'owner',
+      bootstrap: true,
+      now: NOW,
+      mdmHint: false,
+    });
+    const peerInit = initSync(peer, {
+      vault,
+      name: 'peer',
+      zone: 'work',
+      mode: 'receive',
+      rootFingerprint: ownerInit.rootFingerprint,
+      now: NOW,
+      mdmHint: true,
+    });
+    enrollDevice(owner, { pubkey: peerInit.publicDevice, now: NOW });
+
+    // Push a note and an edit (2 log lines), then simulate pnpm memory undo removing the edit line
+    const first = addNote(
+      memoryDir(owner),
+      { scope: 'user', type: 'fact', text: 'First synced note.' },
+      { now: NOW }
+    );
+    updateNote(
+      memoryDir(owner),
+      first.note.id,
+      { text: 'First synced note edited.' },
+      { now: NOW }
+    );
+    expect(pushSync(owner, { now: NOW }).batches).toHaveLength(1);
+
+    // Truncate log.jsonl to keep only the first op (simulating pnpm memory undo removing lines)
+    const logPath = path.join(memoryDir(owner), 'log.jsonl');
+    const lines = fs.readFileSync(logPath, 'utf-8').trim().split('\n');
+    expect(lines).toHaveLength(2);
+    fs.writeFileSync(logPath, `${lines[0]}\n`, 'utf-8');
+
+    // Add a second note (log now has 2 lines, equal to old pushedLogOps = 2!)
+    addNote(
+      memoryDir(owner),
+      { scope: 'user', type: 'fact', text: 'Second note after log rewrite.' },
+      { now: LATER }
+    );
+
+    // opId-based cursor MUST detect and push the new note without re-pushing the first
+    const push2 = pushSync(owner, { now: LATER });
+    expect(push2.batches).toHaveLength(1);
+    expect(push2.batches[0].ops).toBe(1);
+
+    const peerPull = pullSync(peer, { now: LATER });
+    expect(
+      loadNotes(memoryDir(peer)).notes.some(
+        (n) => n.text === 'Second note after log rewrite.'
+      )
+    ).toBe(true);
+    expect(peerPull.applied).toBe(3);
+  }, 20_000);
+
+  test('should create identity.json atomically with 0600 mode and preserve working checkout on failed re-init', () => {
+    const vault = initBareVault('reinit-preserve.git');
+    const owner = makeWorkspace('owner-reinit');
+
+    const writeSpy = vi.spyOn(fs, 'writeFileSync');
+    let ownerInit;
+    try {
+      ownerInit = initSync(owner, {
+        vault,
+        name: 'owner',
+        bootstrap: true,
+        now: NOW,
+        mdmHint: false,
+      });
+      const identityCalls = writeSpy.mock.calls.filter(
+        ([file]) => typeof file === 'string' && file.includes('identity.json')
+      );
+      expect(identityCalls.length).toBeGreaterThan(0);
+      for (const [, , opts] of identityCalls) {
+        expect(/** @type {any} */ (opts)?.mode).toBe(0o600);
+      }
+    } finally {
+      writeSpy.mockRestore();
+    }
+
+    const vaultHeadBefore = path.join(syncDir(owner), 'vault', 'devices.json');
+    expect(fs.existsSync(vaultHeadBefore)).toBe(true);
+    const devicesBefore = fs.readFileSync(vaultHeadBefore, 'utf-8');
+
+    // Failed re-init (wrong fingerprint) MUST preserve original working checkout & config
+    expect(() =>
+      initSync(owner, {
+        vault,
+        name: 'owner-bad',
+        rootFingerprint: '0'.repeat(16),
+        now: LATER,
+        mdmHint: false,
+      })
+    ).toThrow(/fingerprint mismatch/);
+
+    expect(fs.existsSync(vaultHeadBefore)).toBe(true);
+    expect(fs.readFileSync(vaultHeadBefore, 'utf-8')).toBe(devicesBefore);
+    expect(syncStatus(owner).config?.deviceId).toBe(ownerInit.config.deviceId);
   }, 20_000);
 });
