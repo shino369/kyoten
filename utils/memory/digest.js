@@ -25,7 +25,7 @@ import {
   shorten,
   writerSource,
 } from './context.js';
-import { mainCheckout, repoName } from './repo.js';
+import { mainCheckout, repoIdentity, repoName } from './repo.js';
 import {
   LIMITS,
   MemoryError,
@@ -148,11 +148,19 @@ export function learnedNotes(lines, { env, rootDir, task, repoDir = null }) {
  * Add the task's digest, or replace the one an earlier close wrote.
  *
  * @param {string} dir
- * @param {{ task: string, text: string, tags: string[], now: Date }} digest
+ * @param {{ task: string, text: string, tags: string[], repo?: string | null, repoHash?: string | null, now: Date }} digest
  * @returns {{ action: 'added' | 'replaced', note: Note }}
  */
-function upsertDigest(dir, { task, text, tags, now }) {
-  const source = { via: 'digest', task };
+function upsertDigest(
+  dir,
+  { task, text, tags, repo = null, repoHash = null, now }
+) {
+  const source = {
+    via: 'digest',
+    task,
+    ...(repo ? { repo } : {}),
+    ...(repoHash ? { repoHash } : {}),
+  };
   const existing = loadNotes(dir).notes.find(
     (note) =>
       note.status === 'active' &&
@@ -201,6 +209,9 @@ export function saveTaskMemory({
     }
     if (digest) {
       const repo = digest.repoDir ? repoLabel(digest.repoDir) : null;
+      const repoHash = digest.repoDir
+        ? (repoIdentity(digest.repoDir)?.hash ?? null)
+        : null;
       result.digest = upsertDigest(dir, {
         task,
         text: digestText({
@@ -211,6 +222,8 @@ export function saveTaskMemory({
           learned: learned.map((input) => input.text),
         }),
         tags: digestTags(task, repo),
+        repo,
+        repoHash,
         now,
       });
     }

@@ -1490,6 +1490,45 @@ function exportNoteId(id, dev4) {
 }
 
 /**
+ * Check whether a repo name / canonical remote hash is explicitly opted in
+ * via `repoAllowlist` (empty list exports nothing).
+ *
+ * @param {string[]} repoAllowlist
+ * @param {string | null} repo
+ * @param {string | null} repoHash
+ * @returns {boolean}
+ */
+function isAllowedRepo(repoAllowlist, repo, repoHash) {
+  return (
+    repoAllowlist.length > 0 &&
+    Boolean(repo) &&
+    repoAllowlist.some(
+      (entry) =>
+        entry === repo ||
+        (repoHash !== null &&
+          (entry === repoHash || entry === `${repo}#${repoHash}`))
+    )
+  );
+}
+
+/**
+ * Extract the repository name from a task digest (`source.repo`, falling back
+ * to a `Repo: <name>.` clause in legacy digest text so older digests are never
+ * exported without allowlist opt-in).
+ *
+ * @param {import('../memory/store.js').Source | undefined} source
+ * @param {string | undefined} text
+ * @returns {string | null}
+ */
+function digestRepoName(source, text) {
+  if (typeof source?.repo === 'string' && source.repo.trim()) {
+    return source.repo.trim();
+  }
+  const match = /(?:^|\s)Repo:\s*([^.\n]+)\./m.exec(text ?? '');
+  return match ? match[1].trim() : null;
+}
+
+/**
  * @param {string} rootDir
  * @param {SyncConfig} config
  * @param {SyncCursors} cursors
@@ -1515,6 +1554,10 @@ function collectOutgoing(rootDir, config, cursors, now = new Date()) {
   const repoById = new Map();
   /** @type {Map<string, string | null>} */
   const repoHashById = new Map();
+  /** @type {Map<string, import('../memory/store.js').Source>} */
+  const sourceById = new Map();
+  /** @type {Map<string, string>} */
+  const textById = new Map();
   /** @type {Set<string>} */
   const exportedIds = new Set();
 
@@ -1550,6 +1593,15 @@ function collectOutgoing(rootDir, config, cursors, now = new Date()) {
       scopeById.set(op.note.id, s);
       const isDigest = isTaskDigest(op.note);
       if (isDigest) digestIds.add(op.note.id);
+      if (op.note.source && typeof op.note.source === 'object') {
+        sourceById.set(
+          op.note.id,
+          /** @type {import('../memory/store.js').Source} */ (op.note.source)
+        );
+      }
+      if (typeof op.note.text === 'string') {
+        textById.set(op.note.id, op.note.text);
+      }
       repoById.set(
         op.note.id,
         typeof op.note.repo === 'string' ? op.note.repo : null
@@ -1566,6 +1618,7 @@ function collectOutgoing(rootDir, config, cursors, now = new Date()) {
       }
     } else if (op.op === 'update' && typeof op.id === 'string' && op.set) {
       if (typeof op.set.scope === 'string') scopeById.set(op.id, op.set.scope);
+      if (typeof op.set.text === 'string') textById.set(op.id, op.set.text);
       if (op.set.repo !== undefined) {
         repoById.set(
           op.id,
@@ -1611,19 +1664,27 @@ function collectOutgoing(rootDir, config, cursors, now = new Date()) {
       (scope === 'repo' && repoId?.name === repo && repoId.hash
         ? repoId.hash
         : null);
-    if (scope === 'repo') {
-      // Repo notes require explicit opt-in via repoAllowlist (empty list exports no repo notes).
-      const allowed =
-        config.repoAllowlist.length > 0 &&
-        Boolean(repo) &&
-        config.repoAllowlist.some(
-          (entry) =>
-            entry === repo ||
-            (resolvedRepoHash !== null &&
-              (entry === resolvedRepoHash ||
-                entry === `${repo}#${resolvedRepoHash}`))
-        );
-      if (!allowed) return;
+    const digestSource =
+      op.op === 'add' && op.note?.source && typeof op.note.source === 'object'
+        ? /** @type {import('../memory/store.js').Source} */ (op.note.source)
+        : sourceById.get(rawId);
+    const digestRepo = isDigest
+      ? digestRepoName(
+          digestSource,
+          op.op === 'add' && typeof op.note?.text === 'string'
+            ? op.note.text
+            : textById.get(rawId)
+        )
+      : null;
+    const digestRepoHash = digestRepo
+      ? (digestSource?.repoHash ??
+        (repoId?.name === digestRepo && repoId.hash ? repoId.hash : null))
+      : null;
+    if (scope === 'repo' || digestRepo) {
+      // Repo notes and repo task digests require explicit opt-in via repoAllowlist.
+      const targetRepo = scope === 'repo' ? repo : digestRepo;
+      const targetHash = scope === 'repo' ? resolvedRepoHash : digestRepoHash;
+      if (!isAllowedRepo(config.repoAllowlist, targetRepo, targetHash)) return;
     }
 
     const mappedId = exportNoteId(rawId, dev4);

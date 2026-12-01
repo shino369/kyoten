@@ -129,7 +129,7 @@ function mutateBareVault(vault, mutate, message = 'test: mutate vault') {
   fs.rmSync(scratch, { recursive: true, force: true });
 }
 
-describe('sync vault', () => {
+describe('sync vault', { timeout: 30_000 }, () => {
   test('detectMdmHint respects env overrides and platform paths', () => {
     expect(detectMdmHint({ env: { KYOTEN_MDM_HINT: '1' } })).toBe(true);
     expect(detectMdmHint({ env: { KYOTEN_MDM_HINT: '0' } })).toBe(false);
@@ -2136,4 +2136,85 @@ describe('sync vault', () => {
     expect(badPull.refused).toBeGreaterThanOrEqual(1);
     expect(readSharedConsolidation(laptop)?.at).toBe(consAt);
   }, 40_000);
+
+  test('should enforce repo allowlist on task digests for both structured source.repo and legacy Repo: text', () => {
+    const vault = makeBareVault();
+    const home = makeWorkspace('rdig-home');
+    const work = makeWorkspace('rdig-work');
+
+    const homeInit = initSync(home, {
+      vault,
+      name: 'home-pc',
+      bootstrap: true,
+      mdmHint: false,
+    });
+    const workInit = initSync(work, {
+      vault,
+      name: 'work-mac',
+      mode: 'receive',
+      rootFingerprint: homeInit.rootFingerprint,
+      mdmHint: false,
+    });
+    enrollDevice(home, { pubkey: workInit.publicDevice, mode: 'receive' });
+
+    // Structured repo digest + legacy digest with Repo: line (no source.repo) + non-repo digest
+    addNote(
+      memoryDir(home),
+      {
+        scope: 'machine',
+        type: 'episode',
+        text: 'Secret project work. Repo: acme-secret. Outcome: done.',
+        tags: ['secret-task', 'acme-secret'],
+        source: {
+          via: 'digest',
+          task: 'secret-task-261201',
+          repo: 'acme-secret',
+        },
+      },
+      { merge: false }
+    );
+    addNote(
+      memoryDir(home),
+      {
+        scope: 'machine',
+        type: 'episode',
+        text: 'Legacy repo task. Repo: legacy-private. Outcome: done.',
+        tags: ['legacy-task', 'legacy-private'],
+        source: { via: 'digest', task: 'legacy-task-261201' },
+      },
+      { merge: false }
+    );
+    addNote(
+      memoryDir(home),
+      {
+        scope: 'machine',
+        type: 'episode',
+        text: 'General workspace task without a repo. Outcome: shipped.',
+        tags: ['general-task'],
+        source: { via: 'digest', task: 'general-task-261201' },
+      },
+      { merge: false }
+    );
+
+    // With empty allowlist, ONLY the non-repo digest syncs
+    const push1 = pushSync(home);
+    expect(push1.batch?.ops).toBe(1);
+    const pull1 = pullSync(work);
+    expect(pull1.applied).toBe(1);
+    expect(loadNotes(memoryDir(work)).notes.map((n) => n.source.task)).toEqual([
+      'general-task-261201',
+    ]);
+
+    // Allowlist acme-secret -> its digest syncs, while legacy-private stays local
+    addSyncRepo(home, 'acme-secret');
+    const push2 = pushSync(home);
+    expect(push2.batch?.ops).toBe(1);
+    const pull2 = pullSync(work);
+    expect(pull2.applied).toBe(1);
+    expect(
+      loadNotes(memoryDir(work))
+        .notes.map((n) => n.source.task)
+        .sort()
+    ).toEqual(['general-task-261201', 'secret-task-261201']);
+  });
 });

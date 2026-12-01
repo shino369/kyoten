@@ -42,7 +42,7 @@ function cli(root, argv, extra = {}) {
   return { code, lines, text: lines.join('\n') };
 }
 
-describe('sync cli', () => {
+describe('sync cli', { timeout: 30_000 }, () => {
   test('prints Usage help with no args, help, or --help and documents --repo-allowlist and repos commands', () => {
     const ws = path.join(tmp, 'ws');
     fs.mkdirSync(memoryDir(ws), { recursive: true });

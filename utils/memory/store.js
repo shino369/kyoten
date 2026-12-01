@@ -83,6 +83,8 @@ const SOURCE_FIELDS = /** @type {const} */ ([
   'session',
   'task',
   'machine',
+  'repo',
+  'repoHash',
 ]);
 
 /**
@@ -107,7 +109,7 @@ export function isTaskDigest(note) {
 }
 
 /**
- * @typedef {{ via: string, harness?: string, session?: string, task?: string, machine?: string }} Source
+ * @typedef {{ via: string, harness?: string, session?: string, task?: string, machine?: string, repo?: string, repoHash?: string }} Source
  *
  * @typedef {object} NoteFields
  * @property {string} text
