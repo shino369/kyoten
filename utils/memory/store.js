@@ -1305,6 +1305,11 @@ export function mergeSyncedOps(
         skipped += 1;
         continue;
       }
+      if (findSecrets(JSON.stringify(raw)).length > 0) {
+        refused += 1;
+        problems.push(`${raw.opId}: op contains a secret`);
+        continue;
+      }
       if (
         (raw.op === 'add' &&
           raw.note?.scope === 'machine' &&
@@ -1335,6 +1340,7 @@ export function mergeSyncedOps(
             unchecked: raw.note?.checked === null,
           });
           assertNoSecrets(normalized);
+          assertSpecificBlockingTriggers(normalized);
         } else {
           resolvedTargetId = resolveLocalTargetId(
             notes,
@@ -1377,6 +1383,7 @@ export function mergeSyncedOps(
                 : { ...note, ...changes };
             const next = normalizeInput(nextInput);
             assertNoSecrets(next);
+            assertSpecificBlockingTriggers(next);
           }
         }
       } catch (error) {
@@ -1526,6 +1533,13 @@ export function deleteNote(
 ) {
   const reason = why.trim();
   if (!reason) invalid(`Give a reason for deleting ${id} (-m "why").`);
+  const hits = findSecrets(reason);
+  if (hits.length > 0) {
+    throw new MemoryError(
+      'secret',
+      `Refused: delete reason matches secret rule (${hits.join(', ')}). Never save credentials or tokens to memory.`
+    );
+  }
   const by = normalizeSource(source);
   const device = resolveDeviceId(dir, deviceId);
   const at = now.toISOString();

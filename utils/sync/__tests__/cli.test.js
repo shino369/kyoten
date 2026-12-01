@@ -287,4 +287,21 @@ describe('sync cli', { timeout: 30_000 }, () => {
     );
     expect(() => cli(ws, ['root', 'bogus'])).toThrow(/Unknown root subcommand/);
   });
+
+  test('redacts userinfo credentials from vault URL in pnpm sync status', () => {
+    const vault = makeBareVault();
+    const ws = path.join(tmp, 'url-ws');
+    fs.mkdirSync(memoryDir(ws), { recursive: true });
+    cli(ws, ['init', '--vault', vault, '--name', 'home', '--bootstrap']);
+    const cfgPath = path.join(syncDir(ws), 'config.json');
+    const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf-8'));
+    cfg.vault = 'https://alice:super-secret-token@github.com/alice/vault.git';
+    fs.writeFileSync(cfgPath, JSON.stringify(cfg, null, 2));
+
+    const status = cli(ws, ['status']);
+    expect(status.text).toContain(
+      'https://[REDACTED]@github.com/alice/vault.git'
+    );
+    expect(status.text).not.toContain('super-secret-token');
+  });
 });

@@ -1508,5 +1508,60 @@ describe('memory store', () => {
       const replayed = replay([ops[1], ops[0]]);
       expect(replayed.notes[0].text).toBe('Causally newer edit from skewed B.');
     });
+
+    test('should refuse secrets in deleteNote why and on synced delete ops, and reject broad blocking triggers on receive', () => {
+      const { note } = addNote(dir, {
+        scope: 'user',
+        type: 'fact',
+        text: 'Normal user fact.',
+      });
+      expect(() =>
+        deleteNote(
+          dir,
+          note.id,
+          'Replaced by ghp_1234567890abcdefghijklmnopqrstuvwxyz'
+        )
+      ).toThrow(/secret/i);
+
+      // Synced delete op carrying a secret in `why` is refused
+      const secretDelete = mergeSyncedOps(dir, [
+        {
+          op: 'delete',
+          opId: 'peer1234-del-secret',
+          device: 'peer1234',
+          id: note.id,
+          at: '2026-12-01T12:00:00.000Z',
+          why: 'Token ghp_1234567890abcdefghijklmnopqrstuvwxyz',
+        },
+      ]);
+      expect(secretDelete.refused).toBe(1);
+      expect(secretDelete.applied).toBe(0);
+      expect(loadNotes(dir).notes[0].status).toBe('active');
+
+      // Synced add op with overly broad blocking trigger is rejected
+      const broadBlock = mergeSyncedOps(dir, [
+        {
+          op: 'add',
+          opId: 'peer1234-broad-block',
+          device: 'peer1234',
+          at: '2026-12-01T12:01:00.000Z',
+          note: {
+            id: 'm-peer-9',
+            scope: 'user',
+            repo: null,
+            type: 'howto',
+            text: 'Dangerous broad block.',
+            tags: [],
+            triggers: ['*'],
+            triggerMode: 'block',
+            source: { via: 'user' },
+            pinned: false,
+            supersedes: null,
+          },
+        },
+      ]);
+      expect(broadBlock.applied).toBe(0);
+      expect(broadBlock.skipped).toBe(1);
+    });
   });
 });

@@ -514,6 +514,22 @@ function clampRemoteHlc(rawHlc, rawAt, peerId, now) {
 }
 
 /**
+ * Clamp a remote op's ISO timestamp (`at`) to `now + MAX_HLC_SKEW_MS` so a peer
+ * cannot inject a far-future date onto Recent tasks or note metadata.
+ *
+ * @param {unknown} rawAt
+ * @param {Date} now
+ * @returns {string}
+ */
+function clampRemoteAt(rawAt, now) {
+  const maxMs = now.getTime() + MAX_HLC_SKEW_MS;
+  const parsed = typeof rawAt === 'string' ? Date.parse(rawAt) : NaN;
+  if (!Number.isFinite(parsed)) return now.toISOString();
+  if (parsed > maxMs) return new Date(maxMs).toISOString();
+  return /** @type {string} */ (rawAt);
+}
+
+/**
  * Run a git command against the vault repo (or target path), failing clearly on error.
  *
  * @param {Spawn} run
@@ -1011,7 +1027,7 @@ export function initSync(
   let preserveCursors = false;
 
   try {
-    git(run, ['clone', '-q', resolvedVault, stagingDir]);
+    git(run, ['clone', '-q', '--', resolvedVault, stagingDir]);
     // Ensure an unborn remote repository has an initial branch name.
     const hasHead =
       git(run, ['-C', stagingDir, 'rev-parse', '--verify', 'HEAD'], {
@@ -1846,6 +1862,26 @@ function collectOutgoing(rootDir, config, cursors, now = new Date()) {
 
   /** @type {{ ops: Op[], personalization?: unknown, personas?: Record<string, string>, instructions?: string }} */
   const payload = { ops: [] };
+  /** @type {string[]} */
+  const warnings = [];
+
+  /**
+   * Scan the complete serialized outgoing op for secrets before queueing it.
+   * Refused ops are NOT marked pushed so they can be fixed and retried.
+   *
+   * @param {Op} exportedOp
+   * @param {string} opId
+   * @returns {boolean}
+   */
+  const pushOutgoingOp = (exportedOp, opId) => {
+    if (findSecrets(JSON.stringify(exportedOp)).length > 0) {
+      warnings.push(`Skipped op ${opId}: contains a secret.`);
+      return false;
+    }
+    nextPushedOpIds.add(opId);
+    payload.ops.push(exportedOp);
+    return true;
+  };
 
   ops.forEach((op, idx) => {
     const opId = opIds[idx];
@@ -1895,7 +1931,6 @@ function collectOutgoing(rootDir, config, cursors, now = new Date()) {
     }
 
     const mappedId = exportNoteId(rawId, dev4);
-    nextPushedOpIds.add(opId);
     const parsedOpHlc = parseHlc(op.hlc);
     /** @type {string} */
     let opHlc;
@@ -1919,8 +1954,7 @@ function collectOutgoing(rootDir, config, cursors, now = new Date()) {
 
     if (op.op === 'add' && op.note) {
       if (op.note.scope === 'machine' && !isDigest) return;
-      exportedIds.add(rawId);
-      payload.ops.push({
+      const exportedOp = {
         ...op,
         opId,
         device: op.device ?? config.deviceId,
@@ -1932,7 +1966,8 @@ function collectOutgoing(rootDir, config, cursors, now = new Date()) {
             ? { repoHash: resolvedRepoHash }
             : {}),
         },
-      });
+      };
+      if (pushOutgoingOp(exportedOp, opId)) exportedIds.add(rawId);
       return;
     }
 
@@ -1941,9 +1976,8 @@ function collectOutgoing(rootDir, config, cursors, now = new Date()) {
     if (!exportedIds.has(rawId)) {
       const current = activeNoteById.get(rawId);
       if (!current || current.status === 'deleted') return;
-      exportedIds.add(rawId);
       const synthRepoHash = current.repoHash ?? resolvedRepoHash;
-      payload.ops.push({
+      const exportedOp = {
         op: 'add',
         at: op.at,
         opId,
@@ -1965,17 +1999,21 @@ function collectOutgoing(rootDir, config, cursors, now = new Date()) {
             ? { repoHash: synthRepoHash }
             : {}),
         },
-      });
+      };
+      if (pushOutgoingOp(exportedOp, opId)) exportedIds.add(rawId);
       return;
     }
 
-    payload.ops.push({
-      ...op,
-      opId,
-      device: op.device ?? config.deviceId,
-      hlc: opHlc,
-      id: mappedId,
-    });
+    pushOutgoingOp(
+      {
+        ...op,
+        opId,
+        device: op.device ?? config.deviceId,
+        hlc: opHlc,
+        id: mappedId,
+      },
+      opId
+    );
   });
 
   /** @type {Record<string, string>} */
@@ -2043,6 +2081,7 @@ function collectOutgoing(rootDir, config, cursors, now = new Date()) {
 
   return {
     payload,
+    warnings,
     nextLogOps: ops.length,
     nextPushedOpIds: [...nextPushedOpIds],
     changedArtifacts,
@@ -2112,6 +2151,7 @@ function pushSyncUnlocked(
 
   const {
     payload,
+    warnings,
     nextLogOps,
     nextPushedOpIds,
     changedArtifacts,
@@ -2149,6 +2189,7 @@ function pushSyncUnlocked(
       pushed: false,
       batch: null,
       consolidation: null,
+      warnings,
     };
   }
 
@@ -2251,6 +2292,7 @@ function pushSyncUnlocked(
     pushed: !dryRun,
     batch: batchSummary,
     consolidation: nextConsRecord,
+    warnings,
   };
 }
 
@@ -2480,8 +2522,13 @@ function pullSyncUnlocked(
           refused += 1;
           continue;
         }
+        if (findSecrets(JSON.stringify(rawOp)).length > 0) {
+          refused += 1;
+          continue;
+        }
         const op = {
           ...rawOp,
+          at: clampRemoteAt(rawOp.at, now),
           hlc: clampRemoteHlc(rawOp.hlc, rawOp.at, peerId, now),
         };
         const scope = op.op === 'add' ? op.note?.scope : op.set?.scope;

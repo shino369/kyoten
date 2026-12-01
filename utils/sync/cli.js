@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { runIfMain } from '../module-runner.js';
 import { mainCheckout } from '../memory/repo.js';
+import { redactSecrets } from '../redact.js';
 import { ROOT_DIR } from '../workspace-config.js';
 import {
   SyncError,
@@ -54,6 +55,19 @@ Options
 /**
  * @typedef {{ rootDir?: string, cwd?: string, out?: (line: string) => void, run?: import('../spawn.js').Spawn, env?: NodeJS.ProcessEnv, stdin?: string, confirm?: (prompt: string) => boolean }} CliDeps
  */
+
+/**
+ * Redact embedded URL credentials (`https://user:token@host/...`) and secret
+ * patterns before displaying a vault URL in CLI output.
+ *
+ * @param {string} vaultUrl
+ * @returns {string}
+ */
+function redactVaultUrl(vaultUrl) {
+  return redactSecrets(
+    vaultUrl.replace(/([a-z][a-z0-9+.-]*:\/\/)[^/@\s]+@/gi, '$1***@')
+  );
+}
 
 /**
  * Format a push result summary line (used for both dry-run previews and real pushes).
@@ -257,7 +271,7 @@ export function runCli(argv, deps = {}) {
         `Repo allowlist: ${config.repoAllowlist.length > 0 ? config.repoAllowlist.join(', ') : '(empty)'}`
       );
       out(
-        `Vault: ${config.vault} (epoch ${epoch}, ${devices.length} device(s))`
+        `Vault: ${redactVaultUrl(config.vault)} (epoch ${epoch}, ${devices.length} device(s))`
       );
     }
     return 0;

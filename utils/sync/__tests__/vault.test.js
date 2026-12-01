@@ -2604,4 +2604,134 @@ describe('sync vault', { timeout: 30_000 }, () => {
       'Overlapping note beta.',
     ]);
   });
+
+  test('should refuse secrets in delete why locally, skip secret ops on push, refuse them on receive, and clamp far-future op.at', () => {
+    const vault = makeBareVault();
+    const home = makeWorkspace('a3-home');
+    const peer = makeWorkspace('a3-peer');
+
+    const homeInit = initSync(home, {
+      vault,
+      name: 'home',
+      bootstrap: true,
+      mdmHint: false,
+    });
+    const peerInit = initSync(peer, {
+      vault,
+      name: 'peer',
+      mode: 'full',
+      rootFingerprint: homeInit.rootFingerprint,
+      mdmHint: false,
+    });
+    enrollDevice(home, { pubkey: peerInit.publicDevice, mode: 'full' });
+
+    const { note } = addNote(memoryDir(home), {
+      scope: 'user',
+      type: 'fact',
+      text: 'Fact to delete safely.',
+    });
+    pushSync(home);
+    pullSync(peer);
+
+    // Local deleteNote refuses secret in `why`
+    expect(() =>
+      deleteNote(
+        memoryDir(home),
+        note.id,
+        'token ghp_1234567890abcdefghijklmnopqrstuvwxyz'
+      )
+    ).toThrow(/secret/i);
+
+    // Even if a secret-bearing delete op is already in log.jsonl, pushSync skips it with a warning
+    const secretOp = {
+      op: 'delete',
+      id: note.id,
+      at: '2026-12-01T12:00:00.000Z',
+      opId: `${homeInit.config.deviceId}-raw-secret-del`,
+      device: homeInit.config.deviceId,
+      why: 'leaked ghp_1234567890abcdefghijklmnopqrstuvwxyz',
+      source: { via: 'user' },
+    };
+    fs.appendFileSync(
+      path.join(memoryDir(home), 'log.jsonl'),
+      `${JSON.stringify(secretOp)}\n`,
+      'utf-8'
+    );
+    const pushRes = pushSync(home);
+    expect(pushRes.pushed).toBe(false);
+    expect(pushRes.warnings.some((w) => /contains a secret/i.test(w))).toBe(
+      true
+    );
+
+    // Crafted peer batch with secret in delete `why` AND a valid note with far-future `op.at`
+    const now = new Date('2026-12-01T12:00:00.000Z');
+    const peerId = JSON.parse(
+      fs.readFileSync(path.join(syncDir(peer), 'identity.json'), 'utf-8')
+    );
+    const crafted = encryptBatch({
+      payload: {
+        ops: [
+          {
+            op: 'delete',
+            opId: `${peerInit.config.deviceId}-del-tok`,
+            device: peerInit.config.deviceId,
+            id: note.id,
+            at: now.toISOString(),
+            why: 'remove ghp_1234567890abcdefghijklmnopqrstuvwxyz',
+          },
+          {
+            op: 'add',
+            opId: `${peerInit.config.deviceId}-future-at`,
+            device: peerInit.config.deviceId,
+            at: '2099-01-01T00:00:00.000Z',
+            note: {
+              id: `t-${peerInit.config.deviceId.slice(0, 4)}-1`,
+              scope: 'machine',
+              repo: null,
+              type: 'episode',
+              text: 'Future dated task digest.',
+              tags: ['future-task'],
+              triggers: [],
+              source: { via: 'digest', task: 'future-task-261201' },
+              pinned: false,
+              supersedes: null,
+            },
+          },
+        ],
+      },
+      header: {
+        version: 1,
+        deviceId: peerInit.config.deviceId,
+        epoch: 2,
+        seq: 1,
+        prevHash: GENESIS_HASH,
+        createdAt: now.toISOString(),
+      },
+      recipients: [
+        {
+          deviceId: homeInit.config.deviceId,
+          x25519PublicKey: homeInit.publicDevice.x25519PublicKey,
+        },
+      ],
+      authorPrivateKey: peerId.ed25519PrivateKey,
+    });
+    mutateBareVault(vault, (dir) => {
+      const target = path.join(
+        dir,
+        'ops',
+        peerInit.config.deviceId,
+        '000001.enc.json'
+      );
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.writeFileSync(target, JSON.stringify(crafted, null, 2));
+    });
+
+    const pullRes = pullSync(home, { now });
+    expect(pullRes.refused).toBeGreaterThanOrEqual(1);
+    expect(pullRes.applied).toBe(1);
+    const homeDigest = loadNotes(memoryDir(home)).notes.find((n) =>
+      n.id.startsWith('t-')
+    );
+    expect(homeDigest?.updated).toBe('2026-12-02');
+  });
 });
