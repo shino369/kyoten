@@ -111,10 +111,12 @@ function recentTaskLines(notes) {
       (a, b) => b.updated.localeCompare(a.updated) || compareNoteIds(b.id, a.id)
     )
     .slice(0, RECENT_TASKS)
-    .map(
-      (note) =>
-        `- ${note.id} ${note.source.task} (${note.updated}): ${shorten(note.text, TASK_CHARS)}`
-    );
+    .map((note) => {
+      const meta = note.source.machine
+        ? `${note.source.machine}, ${note.updated}`
+        : note.updated;
+      return `- ${note.id} ${note.source.task} (${meta}): ${shorten(note.text, TASK_CHARS)}`;
+    });
 }
 
 /**

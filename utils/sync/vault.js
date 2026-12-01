@@ -23,6 +23,7 @@ import {
   writePersonalization,
 } from '../memory/personalize.js';
 import { appendInbox } from '../memory/queue.js';
+import { INSTRUCTIONS_FILE, instructionsText } from '../memory/render.js';
 import { repoIdentity } from '../memory/repo.js';
 import { takeSnapshot } from '../memory/snapshot.js';
 import {
@@ -30,6 +31,7 @@ import {
   assertNoSecrets,
   compareHlc,
   formatHlc,
+  isTaskDigest,
   loadNotes,
   maxHlcFromOps,
   memoryDir,
@@ -1382,6 +1384,8 @@ function collectOutgoing(rootDir, config, cursors, now = new Date()) {
 
   /** @type {Map<string, string>} */
   const scopeById = new Map();
+  /** @type {Set<string>} */
+  const digestIds = new Set();
   /** @type {Map<string, string | null>} */
   const repoById = new Map();
   /** @type {Map<string, string | null>} */
@@ -1419,6 +1423,8 @@ function collectOutgoing(rootDir, config, cursors, now = new Date()) {
     if (op.op === 'add' && typeof op.note?.id === 'string') {
       const s = String(op.note.scope ?? 'machine');
       scopeById.set(op.note.id, s);
+      const isDigest = isTaskDigest(op.note);
+      if (isDigest) digestIds.add(op.note.id);
       repoById.set(
         op.note.id,
         typeof op.note.repo === 'string' ? op.note.repo : null
@@ -1428,7 +1434,7 @@ function collectOutgoing(rootDir, config, cursors, now = new Date()) {
         typeof op.note.repoHash === 'string' ? op.note.repoHash : null
       );
       if (
-        s !== 'machine' &&
+        (s !== 'machine' || isDigest) &&
         (pushedSet.has(opIds[i]) || typeof op.syncedAt === 'string')
       ) {
         exportedIds.add(op.note.id);
@@ -1453,7 +1459,7 @@ function collectOutgoing(rootDir, config, cursors, now = new Date()) {
     loadNotes(memDir).notes.map((note) => [note.id, note])
   );
 
-  /** @type {{ ops: Op[], personalization?: unknown, personas?: Record<string, string> }} */
+  /** @type {{ ops: Op[], personalization?: unknown, personas?: Record<string, string>, instructions?: string }} */
   const payload = { ops: [] };
 
   ops.forEach((op, idx) => {
@@ -1467,8 +1473,10 @@ function collectOutgoing(rootDir, config, cursors, now = new Date()) {
     const rawId = op.op === 'add' ? /** @type {string} */ (op.note?.id) : op.id;
     if (typeof rawId !== 'string') return;
     const scope = scopeById.get(rawId);
-    // Machine-scoped notes never leave the machine.
-    if (!scope || scope === 'machine') {
+    const isDigest =
+      digestIds.has(rawId) || (op.op === 'add' && isTaskDigest(op.note));
+    // Machine-scoped notes never leave the machine, except verified task digests.
+    if (!scope || (scope === 'machine' && !isDigest)) {
       nextPushedOpIds.add(opId);
       return;
     }
@@ -1517,7 +1525,7 @@ function collectOutgoing(rootDir, config, cursors, now = new Date()) {
     }
 
     if (op.op === 'add' && op.note) {
-      if (op.note.scope === 'machine') return;
+      if (op.note.scope === 'machine' && !isDigest) return;
       exportedIds.add(rawId);
       payload.ops.push({
         ...op,
@@ -1616,6 +1624,24 @@ function collectOutgoing(rootDir, config, cursors, now = new Date()) {
   if (Object.keys(changedPersonas).length > 0) {
     payload.personas = changedPersonas;
   }
+  const instRaw = readIfExists(path.join(memDir, INSTRUCTIONS_FILE));
+  if (
+    instRaw !== null &&
+    (instructionsText(instRaw).length > 0 ||
+      nextArtifacts.instructions !== undefined)
+  ) {
+    const secrets = findSecrets(instRaw);
+    if (secrets.length > 0) {
+      throw new SyncError(
+        `Refused to sync ${INSTRUCTIONS_FILE}: matches secret rule (${secrets.join(', ')}).`
+      );
+    }
+    const digest = sha256Hex(instRaw);
+    if (nextArtifacts.instructions !== digest) {
+      payload.instructions = instRaw;
+      nextArtifacts.instructions = digest;
+    }
+  }
 
   return {
     payload,
@@ -1677,7 +1703,8 @@ export function pushSync(
   const hasChanges =
     payload.ops.length > 0 ||
     payload.personalization !== undefined ||
-    payload.personas !== undefined;
+    payload.personas !== undefined ||
+    payload.instructions !== undefined;
 
   if (!hasChanges) {
     return {
@@ -1742,6 +1769,7 @@ export function pushSync(
       ops: payload.ops.length,
       hasPersonalization: payload.personalization !== undefined,
       personas: Object.keys(payload.personas ?? {}),
+      hasInstructions: payload.instructions !== undefined,
       recipients: recipients.map((r) => r.deviceId),
     },
   };
@@ -1796,6 +1824,8 @@ export function pullSync(
   let nextPersonalization = null;
   /** @type {Record<string, string>} */
   const nextPersonas = {};
+  /** @type {string | null} */
+  let nextInstructions = null;
   /** @type {Record<string, StreamCursor>} */
   const nextPulled = { ...cursors.pulled };
   let batchesDecrypted = 0;
@@ -1945,7 +1975,8 @@ export function pullSync(
           hlc: clampRemoteHlc(rawOp.hlc, rawOp.at, peerId, now),
         };
         const scope = op.op === 'add' ? op.note?.scope : op.set?.scope;
-        if (scope === 'machine') {
+        const isDigestAdd = op.op === 'add' && isTaskDigest(op.note);
+        if (scope === 'machine' && !isDigestAdd) {
           refused += 1;
           continue;
         }
@@ -1954,23 +1985,32 @@ export function pullSync(
             refused += 1;
             continue;
           }
+          // Stamp the authenticated sender device name onto synced task digests
+          // so peers cannot spoof another machine's origin.
+          const noteForStore = isDigestAdd
+            ? {
+                ...op.note,
+                source: { ...op.note.source, machine: author.name },
+              }
+            : op.note;
+          const stampedOp = isDigestAdd ? { ...op, note: noteForStore } : op;
           try {
             const fields = normalizeInput({
-              ...op.note,
-              unchecked: op.note.checked === null,
+              ...noteForStore,
+              unchecked: noteForStore.checked === null,
             });
             assertNoSecrets(fields);
             if (looksLikeInstruction(fields.text)) {
               quarantined.push({
                 at: op.at ?? now.toISOString(),
                 op: 'add',
-                id: op.note.id,
-                note: op.note,
+                id: noteForStore.id,
+                note: noteForStore,
                 reason: `sync: looks like an instruction (from ${peerId})`,
               });
               continue;
             }
-            safeOps.push(op);
+            safeOps.push(stampedOp);
           } catch (error) {
             if (error instanceof MemoryError && error.code === 'secret') {
               refused += 1;
@@ -2063,6 +2103,24 @@ export function pullSync(
           nextPersonas[key] = rawText;
         }
       }
+      if (typeof payload.instructions === 'string') {
+        if (findSecrets(payload.instructions).length > 0) {
+          refused += 1;
+        } else {
+          const injections = injectionsIn(payload.instructions);
+          if (injections.length > 0) {
+            quarantined.push({
+              at: decrypted.header.createdAt,
+              op: 'instructions',
+              id: INSTRUCTIONS_FILE,
+              changes: { text: payload.instructions },
+              reason: `sync: instructions override (${injections.join(', ')}) from ${peerId}`,
+            });
+          } else {
+            nextInstructions = payload.instructions;
+          }
+        }
+      }
     }
   }
 
@@ -2090,8 +2148,12 @@ export function pullSync(
 
   const willPersonalize = mergedPersonalization !== null;
   const personaKeys = Object.keys(nextPersonas);
+  const willInstructions = nextInstructions !== null;
   const storeWillChange =
-    safeOps.length > 0 || willPersonalize || personaKeys.length > 0;
+    safeOps.length > 0 ||
+    willPersonalize ||
+    personaKeys.length > 0 ||
+    willInstructions;
 
   if (dryRun) {
     return {
@@ -2104,6 +2166,7 @@ export function pullSync(
       refused,
       personalizationUpdated: willPersonalize,
       personasUpdated: personaKeys,
+      instructionsUpdated: willInstructions,
       snapshot: null,
       warnings: preWarnings,
     };
@@ -2132,11 +2195,17 @@ export function pullSync(
     skippedOps = merged.skipped;
     refused += merged.refused;
   }
+  /** @type {Record<string, string>} */
+  const nextPushedArtifacts = { ...cursors.pushedArtifacts };
   if (mergedPersonalization !== null) {
     const before = storedPersona(memDir);
     const written = writePersonalization(memDir, mergedPersonalization);
     if (written.persona !== before) {
       syncPersonaFile(memDir, written.persona);
+    }
+    const rawPers = readIfExists(path.join(memDir, 'personalization.json'));
+    if (rawPers !== null) {
+      nextPushedArtifacts.personalization = sha256Hex(rawPers);
     }
   }
   for (const key of personaKeys) {
@@ -2144,6 +2213,11 @@ export function pullSync(
       path.join(memDir, agentPersonaFile(/** @type {any} */ (key))),
       nextPersonas[key]
     );
+    nextPushedArtifacts[`persona:${key}`] = sha256Hex(nextPersonas[key]);
+  }
+  if (nextInstructions !== null) {
+    writeFileAtomic(path.join(memDir, INSTRUCTIONS_FILE), nextInstructions);
+    nextPushedArtifacts.instructions = sha256Hex(nextInstructions);
   }
   if (quarantined.length > 0) {
     appendInbox(memDir, quarantined);
@@ -2164,6 +2238,7 @@ export function pullSync(
     ...cursors,
     registry: registryState,
     lastHlc: nextLastHlc,
+    pushedArtifacts: nextPushedArtifacts,
     pulled: nextPulled,
   });
 
@@ -2178,6 +2253,7 @@ export function pullSync(
     refused,
     personalizationUpdated: willPersonalize,
     personasUpdated: personaKeys,
+    instructionsUpdated: willInstructions,
     snapshot,
     warnings,
   };

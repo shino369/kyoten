@@ -12,6 +12,7 @@
  * come back as warnings. Writes go to the main checkout's store, also from
  * a `pnpm loop` or `pnpm swarm` worktree.
  */
+import fs from 'fs';
 import path from 'path';
 import { sessionFromEnv } from '../task/store.js';
 import { DATE_SUFFIX_RE } from '../task/state.js';
@@ -220,6 +221,45 @@ export function saveTaskMemory({
     );
   }
   return result;
+}
+
+/**
+ * Look up a synced task digest from another machine matching `query` (exact
+ * task name, task slug without `-YYMMDD`, or digest note id). Returns null
+ * when memory is absent, unreadable, or holds no matching remote digest.
+ *
+ * @param {string} rootDir
+ * @param {string} query
+ * @returns {{ task: string, machine: string, id: string } | null}
+ */
+export function findRemoteTaskDigest(rootDir, query) {
+  const target = query.trim();
+  if (!target) return null;
+  try {
+    const dir = memoryDir(mainCheckout(rootDir));
+    if (!fs.existsSync(dir)) return null;
+    const match = loadNotes(dir)
+      .notes.filter(
+        (note) =>
+          note.status !== 'deleted' &&
+          note.source.via === 'digest' &&
+          typeof note.source.task === 'string' &&
+          typeof note.source.machine === 'string' &&
+          note.source.machine.length > 0 &&
+          (note.source.task === target ||
+            note.source.task.replace(DATE_SUFFIX_RE, '') === target ||
+            note.id === target)
+      )
+      .sort((a, b) => b.updated.localeCompare(a.updated))[0];
+    if (!match || !match.source.task || !match.source.machine) return null;
+    return {
+      task: match.source.task,
+      machine: match.source.machine,
+      id: match.id,
+    };
+  } catch {
+    return null;
+  }
 }
 
 /**
