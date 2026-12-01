@@ -21,6 +21,7 @@ import { redactSecrets } from '../redact.js';
 import { writeFileAtomic } from '../task/store.js';
 import { ROOT_DIR } from '../workspace-config.js';
 import {
+  VAULT_LOCKED_RE,
   isFirstPushConfirmed,
   pullSync,
   pushSync,
@@ -152,10 +153,11 @@ export function consumeSyncNotice(rootDir) {
 }
 
 /**
- * Run a background pull when sync is active (`full` or `receive`). Never throws.
+ * Run a background pull when sync is active (`full` or `receive`). Skips
+ * quietly when another sync operation holds the vault lock. Never throws.
  *
  * @param {string} rootDir
- * @param {{ pull?: (rootDir: string, opts?: { now?: Date }) => any, now?: () => Date }} [deps]
+ * @param {{ pull?: (rootDir: string, opts?: { now?: Date, lockTimeoutMs?: number }) => any, now?: () => Date }} [deps]
  */
 export function runAutoPull(
   rootDir,
@@ -167,7 +169,7 @@ export function runAutoPull(
   }
   const timestamp = now();
   try {
-    const result = pull(rootDir, { now: timestamp });
+    const result = pull(rootDir, { now: timestamp, lockTimeoutMs: 0 });
     logAutoEvent(rootDir, {
       action: 'pull',
       ok: true,
@@ -177,6 +179,9 @@ export function runAutoPull(
     return { ran: true, ok: true, result };
   } catch (error) {
     const msg = error instanceof Error ? error.message : String(error);
+    if (VAULT_LOCKED_RE.test(msg)) {
+      return { ran: false, ok: true, reason: 'locked' };
+    }
     logAutoEvent(rootDir, {
       action: 'pull',
       ok: false,

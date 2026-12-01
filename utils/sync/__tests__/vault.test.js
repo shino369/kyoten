@@ -1,7 +1,8 @@
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import {
   agentPersonaFile,
   readPersonalization,
@@ -2529,5 +2530,78 @@ describe('sync vault', { timeout: 30_000 }, () => {
       '[Sync] Automatic pull failed. Details: memory/sync/auto.log, or run pnpm sync pull.'
     );
     expect(notice).not.toContain('Ignore previous instructions');
+  });
+
+  test('should serialize overlapping pushes under vault lock into one valid hash chain and skip auto pull while locked', async () => {
+    const vault = makeBareVault();
+    const home = makeWorkspace('a2-home');
+    const peer = makeWorkspace('a2-peer');
+
+    const homeInit = initSync(home, {
+      vault,
+      name: 'home',
+      bootstrap: true,
+      mdmHint: false,
+    });
+    const peerInit = initSync(peer, {
+      vault,
+      name: 'peer',
+      mode: 'receive',
+      rootFingerprint: homeInit.rootFingerprint,
+      mdmHint: false,
+    });
+    enrollDevice(home, { pubkey: peerInit.publicDevice, mode: 'receive' });
+
+    // Hold the vault-op lock and confirm automatic pull skips quietly without logging a failure
+    const lockDir = path.join(syncDir(home), 'vault-op');
+    fs.mkdirSync(lockDir, { recursive: true });
+    const lockFile = path.join(lockDir, '.lock');
+    fs.writeFileSync(lockFile, '');
+    const skipped = runAutoPull(home);
+    expect(skipped).toEqual({ ran: false, ok: true, reason: 'locked' });
+    expect(consumeSyncNotice(home)).toBeNull();
+    fs.rmSync(lockFile, { force: true });
+
+    // Launch two overlapping processes pushing from the same workspace simultaneously
+    const vaultModUrl = pathToFileURL(path.resolve('utils/sync/vault.js')).href;
+    const storeModUrl = pathToFileURL(
+      path.resolve('utils/memory/store.js')
+    ).href;
+    const runChild = (/** @type {string} */ label) =>
+      new Promise((resolve, reject) => {
+        const script = [
+          `import { addNote, memoryDir } from ${JSON.stringify(storeModUrl)};`,
+          `import { pushSync } from ${JSON.stringify(vaultModUrl)};`,
+          `addNote(memoryDir(${JSON.stringify(home)}), { scope: 'user', type: 'fact', text: ${JSON.stringify(`Overlapping note ${label}.`)} });`,
+          `pushSync(${JSON.stringify(home)});`,
+        ].join('\n');
+        const child = spawn(
+          process.execPath,
+          ['--input-type=module', '-e', script],
+          { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }
+        );
+        let stderr = '';
+        child.stderr.on('data', (d) => {
+          stderr += String(d);
+        });
+        child.on('error', reject);
+        child.on('close', (code) => {
+          if (code === 0) resolve(0);
+          else reject(new Error(`child ${label} exited ${code}: ${stderr}`));
+        });
+      });
+
+    await Promise.all([runChild('alpha'), runChild('beta')]);
+
+    // Peer pulls and verifies the entire hash chain cleanly with both notes present
+    const pulled = pullSync(peer);
+    expect(pulled.applied).toBe(2);
+    const texts = loadNotes(memoryDir(peer))
+      .notes.map((n) => n.text)
+      .sort();
+    expect(texts).toEqual([
+      'Overlapping note alpha.',
+      'Overlapping note beta.',
+    ]);
   });
 });

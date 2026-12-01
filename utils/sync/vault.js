@@ -76,6 +76,9 @@ const DEVICES_SIG_FILE = 'devices.json.sig';
 const CONSOLIDATION_DIR = 'consolidation';
 const LEGACY_CONSOLIDATION_FILE = 'consolidation.json';
 const OPS_DIR = 'ops';
+const VAULT_LOCK_DIR = 'vault-op';
+const VAULT_LOCK_TIMEOUT_MS = 30_000;
+export const VAULT_LOCKED_RE = /^Sync is locked by another process/;
 const BATCH_FILE_RE = /^(\d+)\.enc\.json$/;
 const LEGACY_ID_RE = /^([mt])([1-9]\d*)$/;
 const V2_ID_RE = /^([mt])-([0-9a-f]{4,8})-([1-9]\d*)$/;
@@ -195,6 +198,28 @@ export function readSharedConsolidation(rootDir) {
     return { at: sc.at, deviceId: sc.deviceId, deviceName: sc.deviceName };
   }
   return null;
+}
+
+/**
+ * Serialize whole vault operations (`pushSync`, `pullSync`, `enrollDevice`,
+ * `revokeDevice`, `importRootKey`) under a dedicated lock directory separate
+ * from the cursor lock so overlapping commands never race on git or batch seq
+ * numbers and never deadlock with `updateCursors`.
+ *
+ * @template T
+ * @param {string} rootDir
+ * @param {() => T} fn
+ * @param {{ timeoutMs?: number }} [options]
+ * @returns {T}
+ */
+function withVaultLock(
+  rootDir,
+  fn,
+  { timeoutMs = VAULT_LOCK_TIMEOUT_MS } = {}
+) {
+  const lockDir = path.join(syncDir(rootDir), VAULT_LOCK_DIR);
+  fs.mkdirSync(lockDir, { recursive: true });
+  return withLock(lockDir, fn, { label: 'Sync', timeoutMs });
 }
 
 /**
@@ -1427,26 +1452,29 @@ export function importRootKey(
   rootDir,
   { backup, passphrase, run = crossSpawn() }
 ) {
-  const config = readSyncConfig(rootDir);
-  const identity = readIdentity(rootDir);
-  const vDir = vaultDir(rootDir);
-  gitPullIfReady(run, vDir);
-  const loaded = loadVerifiedRegistry(rootDir, vDir, config);
-  const decrypted = decryptRootKeyBackup({ backup, passphrase });
-  if (decrypted.rootPublicKey !== loaded.rootPublicKey) {
-    throw new SyncError(
-      `Backup root key (${decrypted.rootFingerprint}) does not match this vault's current root key (${keyFingerprint(loaded.rootPublicKey)}).`
+  readSyncConfig(rootDir);
+  return withVaultLock(rootDir, () => {
+    const config = readSyncConfig(rootDir);
+    const identity = readIdentity(rootDir);
+    const vDir = vaultDir(rootDir);
+    gitPullIfReady(run, vDir);
+    const loaded = loadVerifiedRegistry(rootDir, vDir, config);
+    const decrypted = decryptRootKeyBackup({ backup, passphrase });
+    if (decrypted.rootPublicKey !== loaded.rootPublicKey) {
+      throw new SyncError(
+        `Backup root key (${decrypted.rootFingerprint}) does not match this vault's current root key (${keyFingerprint(loaded.rootPublicKey)}).`
+      );
+    }
+    writeJson(
+      identityFile(rootDir),
+      { ...identity, rootPrivateKey: decrypted.rootPrivateKey },
+      true
     );
-  }
-  writeJson(
-    identityFile(rootDir),
-    { ...identity, rootPrivateKey: decrypted.rootPrivateKey },
-    true
-  );
-  return {
-    rootPublicKey: decrypted.rootPublicKey,
-    rootFingerprint: decrypted.rootFingerprint,
-  };
+    return {
+      rootPublicKey: decrypted.rootPublicKey,
+      rootFingerprint: decrypted.rootFingerprint,
+    };
+  });
 }
 
 /**
@@ -1465,6 +1493,27 @@ export function importRootKey(
  * @returns {{ device: PublicDevice, epoch: number }}
  */
 export function enrollDevice(
+  rootDir,
+  { pubkey, name, mode, now = new Date(), run = crossSpawn() }
+) {
+  readSyncConfig(rootDir);
+  return withVaultLock(rootDir, () =>
+    enrollDeviceUnlocked(rootDir, { pubkey, name, mode, now, run })
+  );
+}
+
+/**
+ * @param {string} rootDir
+ * @param {{
+ *   pubkey: PublicDevice | string,
+ *   name?: string,
+ *   mode?: string,
+ *   now?: Date,
+ *   run?: Spawn,
+ * }} options
+ * @returns {{ device: PublicDevice, epoch: number }}
+ */
+function enrollDeviceUnlocked(
   rootDir,
   { pubkey, name, mode, now = new Date(), run = crossSpawn() }
 ) {
@@ -1564,6 +1613,22 @@ export function enrollDevice(
  * @param {{ now?: Date, run?: Spawn }} [options]
  */
 export function revokeDevice(
+  rootDir,
+  targetDeviceId,
+  { now = new Date(), run = crossSpawn() } = {}
+) {
+  readSyncConfig(rootDir);
+  return withVaultLock(rootDir, () =>
+    revokeDeviceUnlocked(rootDir, targetDeviceId, { now, run })
+  );
+}
+
+/**
+ * @param {string} rootDir
+ * @param {string} targetDeviceId
+ * @param {{ now?: Date, run?: Spawn }} [options]
+ */
+function revokeDeviceUnlocked(
   rootDir,
   targetDeviceId,
   { now = new Date(), run = crossSpawn() } = {}
@@ -1987,12 +2052,27 @@ function collectOutgoing(rootDir, config, cursors, now = new Date()) {
 
 /**
  * Encrypt and push memory/persona changes to the E2EE Git vault.
- * Refuses in `off` or `receive` mode.
+ * Refuses in `off` or `receive` mode. Serialized under `vault-op/.lock`.
  *
+ * @param {string} rootDir
+ * @param {{ dryRun?: boolean, now?: Date, run?: Spawn, consolidationAt?: string, lockTimeoutMs?: number }} [options]
+ */
+export function pushSync(rootDir, options = {}) {
+  readSyncConfig(rootDir);
+  return withVaultLock(
+    rootDir,
+    () => pushSyncUnlocked(rootDir, options),
+    options.lockTimeoutMs !== undefined
+      ? { timeoutMs: options.lockTimeoutMs }
+      : undefined
+  );
+}
+
+/**
  * @param {string} rootDir
  * @param {{ dryRun?: boolean, now?: Date, run?: Spawn, consolidationAt?: string }} [options]
  */
-export function pushSync(
+function pushSyncUnlocked(
   rootDir,
   { dryRun = false, now = new Date(), run = crossSpawn(), consolidationAt } = {}
 ) {
@@ -2176,12 +2256,27 @@ export function pushSync(
 
 /**
  * Pull, verify, decrypt, and quarantine-filter remote vault batches into local memory.
- * Works in both `full` and `receive` modes.
+ * Works in both `full` and `receive` modes. Serialized under `vault-op/.lock`.
  *
+ * @param {string} rootDir
+ * @param {{ dryRun?: boolean, now?: Date, run?: Spawn, lockTimeoutMs?: number }} [options]
+ */
+export function pullSync(rootDir, options = {}) {
+  readSyncConfig(rootDir);
+  return withVaultLock(
+    rootDir,
+    () => pullSyncUnlocked(rootDir, options),
+    options.lockTimeoutMs !== undefined
+      ? { timeoutMs: options.lockTimeoutMs }
+      : undefined
+  );
+}
+
+/**
  * @param {string} rootDir
  * @param {{ dryRun?: boolean, now?: Date, run?: Spawn }} [options]
  */
-export function pullSync(
+function pullSyncUnlocked(
   rootDir,
   { dryRun = false, now = new Date(), run = crossSpawn() } = {}
 ) {
