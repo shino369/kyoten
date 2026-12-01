@@ -113,6 +113,7 @@ const V2_ID_RE = /^([mt])-([0-9a-f]{4,8})-([1-9]\d*)$/;
  * @property {RegistryWatermark | null} [registry]
  * @property {SharedConsolidation | null} [sharedConsolidation]
  * @property {string | null} [pendingConsolidationAt]
+ * @property {boolean} [firstPushConfirmed]
  * @property {Record<string, string>} pushedArtifacts
  * @property {StreamCursor} pushed
  * @property {Record<string, StreamCursor>} pulled
@@ -208,6 +209,18 @@ export function recordPendingConsolidation(rootDir, at) {
   }
   const cursors = readCursors(rootDir);
   writeJson(cursorsFile(rootDir), { ...cursors, pendingConsolidationAt: at });
+}
+
+/**
+ * Whether this machine has already confirmed and completed (or approved) its
+ * first push. Purely local file read — never touches git or network.
+ *
+ * @param {string} rootDir
+ * @returns {boolean}
+ */
+export function isFirstPushConfirmed(rootDir) {
+  if (!fs.existsSync(configFile(rootDir))) return false;
+  return Boolean(readCursors(rootDir).firstPushConfirmed);
 }
 
 /**
@@ -560,6 +573,7 @@ function readCursors(rootDir) {
             deviceName: data.sharedConsolidation.deviceName,
           }
         : null;
+    const pushed = normalizeStreamCursor(data.pushed);
     return {
       pushedLogOps: Number.isInteger(data.pushedLogOps) ? data.pushedLogOps : 0,
       pushedOpIds: Array.isArray(data.pushedOpIds)
@@ -576,8 +590,9 @@ function readCursors(rootDir) {
         Number.isFinite(Date.parse(data.pendingConsolidationAt))
           ? data.pendingConsolidationAt
           : null,
+      firstPushConfirmed: Boolean(data.firstPushConfirmed || pushed.seq > 0),
       pushedArtifacts: data.pushedArtifacts ?? {},
-      pushed: normalizeStreamCursor(data.pushed),
+      pushed,
       pulled: data.pulled ?? {},
     };
   }
@@ -588,6 +603,7 @@ function readCursors(rootDir) {
     registry: null,
     sharedConsolidation: null,
     pendingConsolidationAt: null,
+    firstPushConfirmed: false,
     pushedArtifacts: {},
     pushed: { seq: 0, lastHash: GENESIS_HASH },
     pulled: {},
@@ -1920,6 +1936,7 @@ export function pushSync(
       registry: registryState,
       sharedConsolidation: effectiveShared,
       pendingConsolidationAt: null,
+      firstPushConfirmed: true,
       pushedLogOps: nextLogOps,
       pushedOpIds: nextPushedOpIds,
       lastHlc: nextLastHlc,

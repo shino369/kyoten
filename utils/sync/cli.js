@@ -14,6 +14,7 @@ import {
   exportRootKey,
   importRootKey,
   initSync,
+  isFirstPushConfirmed,
   listSyncRepos,
   pullSync,
   pushSync,
@@ -33,7 +34,7 @@ Commands
        [--root-key <b64> | --root-fingerprint <16-hex> | --trust-vault-root]
   status [--json]
   mode <full|receive|off>
-  push [--dry-run] [--json]
+  push [--dry-run] [--yes] [--json]
   pull [--dry-run] [--json]
   repos list [--json]
   repos add <repo> [--json]
@@ -51,8 +52,51 @@ Options
   --json       Machine-readable JSON output`;
 
 /**
- * @typedef {{ rootDir?: string, cwd?: string, out?: (line: string) => void, run?: import('../spawn.js').Spawn, env?: NodeJS.ProcessEnv, stdin?: string }} CliDeps
+ * @typedef {{ rootDir?: string, cwd?: string, out?: (line: string) => void, run?: import('../spawn.js').Spawn, env?: NodeJS.ProcessEnv, stdin?: string, confirm?: (prompt: string) => boolean }} CliDeps
  */
+
+/**
+ * Format a push result summary line (used for both dry-run previews and real pushes).
+ *
+ * @param {ReturnType<typeof pushSync>} result
+ */
+function formatPushSummary(result) {
+  if (!result.batch && !result.consolidation) return 'Nothing new to push.';
+  const prefix = result.dryRun ? '[dry-run] Would push' : 'Pushed';
+  if (!result.batch) {
+    return `${prefix} shared consolidation record (${result.consolidation?.at}).`;
+  }
+  const b = result.batch;
+  return `${prefix} seq=${b.seq} (${b.ops} op(s), personalization=${b.hasPersonalization}, personas=${b.personas.length}, instructions=${b.hasInstructions}) to [${b.recipients.join(', ')}].`;
+}
+
+/**
+ * Prompt once on the first push of a machine.
+ *
+ * @param {{ prompt: string, yes: boolean, stdin?: string, confirm?: (prompt: string) => boolean }} input
+ * @returns {{ confirmed: boolean, nonInteractive: boolean }}
+ */
+function confirmFirstPush({ prompt, yes, stdin, confirm }) {
+  if (yes) return { confirmed: true, nonInteractive: false };
+  if (confirm)
+    return { confirmed: Boolean(confirm(prompt)), nonInteractive: false };
+  if (stdin !== undefined) {
+    return {
+      confirmed: /^\s*y(es)?\s*$/i.test(stdin),
+      nonInteractive: false,
+    };
+  }
+  /* c8 ignore start - interactive TTY prompt; unit tests pass stdin or confirm */
+  if (!process.stdin.isTTY) {
+    return { confirmed: false, nonInteractive: true };
+  }
+  process.stdout.write(prompt);
+  const buf = Buffer.alloc(64);
+  const bytes = fs.readSync(0, buf, 0, buf.length, null);
+  const answer = buf.subarray(0, bytes).toString('utf-8');
+  return { confirmed: /^\s*y(es)?\s*$/i.test(answer), nonInteractive: false };
+  /* c8 ignore stop */
+}
 
 /**
  * Read backup passphrase from stdin (`--passphrase-stdin`) or environment variable
@@ -127,6 +171,7 @@ export function runCli(argv, deps = {}) {
     run,
     env = process.env,
     stdin,
+    confirm,
   } = deps;
   const [command, ...rest] = argv;
   if (
@@ -378,21 +423,53 @@ export function runCli(argv, deps = {}) {
   }
 
   if (command === 'push') {
-    const { flags } = parseOptions(rest, {}, ['--dry-run', '--json']);
-    const result = pushSync(rootDir, {
-      dryRun: flags.has('--dry-run'),
-      run,
-    });
+    const { flags } = parseOptions(rest, {}, [
+      '--dry-run',
+      '--yes',
+      '-y',
+      '--json',
+    ]);
+    const dryRun = flags.has('--dry-run');
+    if (!dryRun && !isFirstPushConfirmed(rootDir)) {
+      const preview = pushSync(rootDir, { dryRun: true, run });
+      if (!preview.batch && !preview.consolidation) {
+        if (flags.has('--json')) out(JSON.stringify(preview, null, 2));
+        else out('Nothing new to push.');
+        return 0;
+      }
+      if (!flags.has('--json')) {
+        out(formatPushSummary(preview));
+      }
+      const { confirmed, nonInteractive } = confirmFirstPush({
+        prompt: 'Proceed with first push? [y/N] ',
+        yes: flags.has('--yes') || flags.has('-y'),
+        stdin,
+        confirm,
+      });
+      if (!confirmed) {
+        if (flags.has('--json')) {
+          out(
+            JSON.stringify(
+              { cancelled: true, nonInteractive, preview },
+              null,
+              2
+            )
+          );
+        } else {
+          out(
+            nonInteractive
+              ? 'First push cancelled (non-interactive terminal; re-run with --yes to confirm).'
+              : 'First push cancelled.'
+          );
+        }
+        return 1;
+      }
+    }
+    const result = pushSync(rootDir, { dryRun, run });
     if (flags.has('--json')) {
       out(JSON.stringify(result, null, 2));
-    } else if (!result.batch) {
-      out('Nothing new to push.');
     } else {
-      const prefix = result.dryRun ? '[dry-run] Would push' : 'Pushed';
-      const b = result.batch;
-      out(
-        `${prefix} seq=${b.seq} (${b.ops} op(s), personalization=${b.hasPersonalization}, personas=${b.personas.length}) to [${b.recipients.join(', ')}].`
-      );
+      out(formatPushSummary(result));
     }
     return 0;
   }

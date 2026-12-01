@@ -1,0 +1,186 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { vi } from 'vitest';
+import { EXTRACT_ENV } from '../../memory/extract-env.js';
+import { memoryDir } from '../../memory/store.js';
+import {
+  AUTO_LOG_FILE,
+  AUTO_SCRIPT,
+  consumeSyncNotice,
+  kickSyncPull,
+  logAutoEvent,
+  readAutoStatus,
+  runAutoPull,
+  runAutoPush,
+} from '../auto.js';
+import { syncDir } from '../vault.js';
+
+/** @type {string} */
+let root;
+
+beforeEach(() => {
+  root = fs.realpathSync(
+    fs.mkdtempSync(path.join(os.tmpdir(), 'kyoten-sync-auto-'))
+  );
+  fs.mkdirSync(memoryDir(root), { recursive: true });
+});
+
+afterEach(() => {
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+/** @param {'full' | 'receive' | 'off'} mode @param {object} [cursors] */
+function seedSync(mode, cursors = {}) {
+  const dir = syncDir(root);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(
+    path.join(dir, 'config.json'),
+    JSON.stringify({ version: 1, deviceId: 'aaaa1111', mode })
+  );
+  fs.writeFileSync(path.join(dir, 'cursors.json'), JSON.stringify(cursors));
+}
+
+describe('sync auto triggers', () => {
+  test('runAutoPull and runAutoPush do nothing when sync is uninitialized or off', () => {
+    const pull = vi.fn();
+    const push = vi.fn();
+    expect(runAutoPull(root, { pull })).toEqual({
+      ran: false,
+      ok: true,
+      reason: 'inactive',
+    });
+    expect(runAutoPush(root, { push })).toEqual({
+      ran: false,
+      ok: true,
+      reason: 'inactive',
+    });
+    expect(consumeSyncNotice(root)).toBeNull();
+    expect(pull).not.toHaveBeenCalled();
+    expect(push).not.toHaveBeenCalled();
+
+    seedSync('off');
+    expect(runAutoPull(root, { pull }).ran).toBe(false);
+    expect(runAutoPush(root, { push }).ran).toBe(false);
+    expect(consumeSyncNotice(root)).toBeNull();
+  });
+
+  test('runAutoPull logs failures with redacted secrets, never throws, and shows notice once', () => {
+    seedSync('receive');
+
+    const okPull = vi.fn(() => ({ applied: 2, batchesDecrypted: 1 }));
+    expect(runAutoPull(root, { pull: okPull }).ok).toBe(true);
+    expect(consumeSyncNotice(root)).toBeNull();
+
+    const failPull = vi.fn(() => {
+      throw new Error(
+        'auth failed for token ghp_1234567890abcdefghijklmnopqrstuvwxyz\nline 2'
+      );
+    });
+    const res = runAutoPull(root, { pull: failPull });
+    expect(res.ran).toBe(true);
+    expect(res.ok).toBe(false);
+
+    const status = readAutoStatus(root);
+    expect(status?.ok).toBe(false);
+    expect(status?.shown).toBe(false);
+    expect(status?.message).not.toContain(
+      'ghp_1234567890abcdefghijklmnopqrstuvwxyz'
+    );
+
+    const notice = consumeSyncNotice(root);
+    expect(notice).toMatch(/^\[Sync\] Auto pull failed:/);
+    expect(notice).not.toContain('\n');
+    expect(notice).not.toContain('ghp_1234567890abcdefghijklmnopqrstuvwxyz');
+    // Shown only once
+    expect(consumeSyncNotice(root)).toBeNull();
+
+    const logText = fs.readFileSync(
+      path.join(syncDir(root), AUTO_LOG_FILE),
+      'utf-8'
+    );
+    expect(logText.trim().split('\n')).toHaveLength(2);
+  });
+
+  test('runAutoPush skips unconfirmed first push, pushes once confirmed, and catches errors', () => {
+    seedSync('receive', { firstPushConfirmed: true });
+    const push = vi.fn();
+    expect(runAutoPush(root, { push })).toEqual({
+      ran: false,
+      ok: true,
+      reason: 'receive',
+    });
+    expect(push).not.toHaveBeenCalled();
+
+    // Full mode before first push confirmation -> does not push, surfaces one-line notice
+    seedSync('full', { firstPushConfirmed: false });
+    const unconfirmed = runAutoPush(root, { push });
+    expect(unconfirmed).toEqual({
+      ran: false,
+      ok: false,
+      reason: 'unconfirmed-first-push',
+    });
+    expect(push).not.toHaveBeenCalled();
+    expect(consumeSyncNotice(root)).toMatch(/pnpm sync push/);
+
+    // Once confirmed -> pushes cleanly
+    seedSync('full', { firstPushConfirmed: true });
+    push.mockReturnValueOnce({ pushed: true, batch: { seq: 1, ops: 2 } });
+    expect(runAutoPush(root, { push }).ok).toBe(true);
+    expect(push).toHaveBeenCalledTimes(1);
+
+    // Errors during push are caught and logged
+    push.mockImplementationOnce(() => {
+      throw new Error('network unreachable');
+    });
+    const failed = runAutoPush(root, { push });
+    expect(failed.ok).toBe(false);
+    expect(consumeSyncNotice(root)).toMatch(
+      /\[Sync\] Auto push failed: network unreachable/
+    );
+  });
+
+  test('kickSyncPull spawns detached auto script with EXTRACT_ENV=1 and unrefs', () => {
+    const unref = vi.fn();
+    const on = vi.fn();
+    const spawn = vi.fn(() => /** @type {any} */ ({ unref, on }));
+
+    kickSyncPull({
+      rootDir: root,
+      env: { PATH: 'x' },
+      spawn,
+      execPath: '/bin/node',
+    });
+
+    expect(spawn).toHaveBeenCalledWith(
+      '/bin/node',
+      [AUTO_SCRIPT, 'pull'],
+      expect.objectContaining({
+        cwd: root,
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: true,
+        env: expect.objectContaining({ [EXTRACT_ENV]: '1' }),
+      })
+    );
+    expect(unref).toHaveBeenCalledTimes(1);
+    expect(on).toHaveBeenCalledWith('error', expect.any(Function));
+  });
+
+  test('logAutoEvent writes status and appends to auto.log', () => {
+    seedSync('full');
+    logAutoEvent(root, {
+      action: 'pull',
+      ok: false,
+      message: 'offline',
+      at: '2026-12-01T00:00:00.000Z',
+    });
+    expect(readAutoStatus(root)).toEqual({
+      action: 'pull',
+      ok: false,
+      message: 'offline',
+      at: '2026-12-01T00:00:00.000Z',
+      shown: false,
+    });
+  });
+});

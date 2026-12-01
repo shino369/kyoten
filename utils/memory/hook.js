@@ -85,6 +85,8 @@ import {
   recordHits,
 } from './store.js';
 import { recentAgyFailures } from './transcript.js';
+import { consumeSyncNotice, kickSyncPull } from '../sync/auto.js';
+import { isFirstPushConfirmed, readSyncMode } from '../sync/vault.js';
 
 export const SESSIONS_DIR = 'sessions';
 /** Session records older than this are pruned at SessionStart. */
@@ -165,7 +167,7 @@ export const REMINDER_LANGUAGE_CHARS = 200;
  * @typedef {Record<string, any>} HookInput
  * @typedef {{ hookSpecificOutput: { hookEventName: string, additionalContext?: string, permissionDecision?: 'deny', permissionDecisionReason?: string }, systemMessage?: string }} StandardHookOutput
  * @typedef {StandardHookOutput | import('../harness/input.js').AgyInjectOutput} HookOutput
- * @typedef {{ harness?: Harness, rootDir?: string, now?: Date, env?: NodeJS.ProcessEnv, kick?: typeof kickWorker }} HookOptions
+ * @typedef {{ harness?: Harness, rootDir?: string, now?: Date, env?: NodeJS.ProcessEnv, kick?: typeof kickWorker, kickSync?: typeof kickSyncPull }} HookOptions
  * @typedef {{ dir: string, session: string | null, now: Date }} HookStore
  * @typedef {{ injected: Set<string>, blocked: Set<string> }} SessionMemory
  */
@@ -463,7 +465,7 @@ function consolidationNotice(due, config, workerEnv) {
 /**
  * @template {Harness} [H='claude']
  * @param {HookInput} input
- * @param {{ harness?: H, rootDir?: string, now?: Date, env?: NodeJS.ProcessEnv, kick?: typeof kickWorker }} [options]
+ * @param {{ harness?: H, rootDir?: string, now?: Date, env?: NodeJS.ProcessEnv, kick?: typeof kickWorker, kickSync?: typeof kickSyncPull }} [options]
  * @returns {(H extends 'agy' ? import('../harness/input.js').AgyInjectOutput : StandardHookOutput) | null}
  */
 export function handleHook(
@@ -474,6 +476,7 @@ export function handleHook(
     now = new Date(),
     env = process.env,
     kick = kickWorker,
+    kickSync = kickSyncPull,
   } = {}
 ) {
   const normalized = normalizeHookInput(input, harness);
@@ -533,16 +536,25 @@ export function handleHook(
     // Headless runs (--no-session-persistence) leave no transcript to read.
     const saved =
       typeof entry.transcript === 'string' && fs.existsSync(entry.transcript);
-    if (saved && enqueue(dir, entry)) {
+    const queued = saved && enqueue(dir, entry);
+    const syncFullReady =
+      readSyncMode(home) === 'full' && isFirstPushConfirmed(home);
+    if (queued) {
       const config = readConfig(dir);
       const due = consolidationDue(home, { now });
       startWorker(
         config,
-        due !== null &&
-          !savingOff(config, session) &&
-          consolidationAgent(config, workerEnv) !== null &&
-          consolidationNotice(due, config, workerEnv) === null
+        syncFullReady ||
+          (due !== null &&
+            !savingOff(config, session) &&
+            consolidationAgent(config, workerEnv) !== null &&
+            consolidationNotice(due, config, workerEnv) === null)
       );
+    } else if (syncFullReady && !workerRunning(dir)) {
+      kick({
+        rootDir: home,
+        env: workerEnv,
+      });
     }
     return null;
   }
@@ -566,6 +578,12 @@ export function handleHook(
         !savingOff(config, session) &&
         consolidationAgent(config, workerEnv) !== null
     );
+    const syncMode = readSyncMode(home);
+    let syncNotice = null;
+    if (syncMode === 'full' || syncMode === 'receive') {
+      kickSync({ rootDir: home, env: workerEnv });
+      syncNotice = consumeSyncNotice(home);
+    }
     const news = announcement(dir);
     const off = savingOff(config, session);
     const parts = [
@@ -592,9 +610,18 @@ export function handleHook(
               : `${notice}\nMention this to the user in one line.`,
           ]
         : []),
+      ...(syncNotice
+        ? [
+            harness === 'claude'
+              ? syncNotice
+              : `${syncNotice}\nMention this to the user in one line.`,
+          ]
+        : []),
     ].filter(Boolean);
     const output = contextOutput(event, parts.join('\n\n'), harness);
-    const claudeMessage = [news, notice].filter(Boolean).join('\n\n');
+    const claudeMessage = [news, notice, syncNotice]
+      .filter(Boolean)
+      .join('\n\n');
     return /** @type {any} */ (
       output && claudeMessage && harness === 'claude'
         ? { ...output, systemMessage: claudeMessage }

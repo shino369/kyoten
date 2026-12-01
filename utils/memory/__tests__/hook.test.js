@@ -108,15 +108,22 @@ beforeEach(() => {
 /**
  * @template {'claude' | 'codex' | 'dsh' | 'agy'} [H='claude']
  * @param {Record<string, unknown>} input
- * @param {{ harness?: H, env?: NodeJS.ProcessEnv }} [options]
+ * @param {{ harness?: H, env?: NodeJS.ProcessEnv, kickSync?: any }} [options]
  */
 const hook = (
   input,
-  { harness = /** @type {H} */ ('claude'), env = {} } = {}
+  { harness = /** @type {H} */ ('claude'), env = {}, kickSync } = {}
 ) =>
   handleHook(
     { session_id: SESSION, cwd: root, ...input },
-    { harness, rootDir: root, now: NOW, env, kick }
+    {
+      harness,
+      rootDir: root,
+      now: NOW,
+      env,
+      kick,
+      ...(kickSync ? { kickSync } : {}),
+    }
   );
 
 /** @param {ReturnType<typeof hook>} output */
@@ -1872,5 +1879,68 @@ describe('per-agent personas', () => {
     expect(first).toContain(note.id);
     expect(readInjected(dir, SESSION).has(note.id)).toBe(true);
     expect(second).not.toContain(note.id);
+  });
+
+  test('should not start sync pull or extra worker when sync is uninitialized or off', () => {
+    const kickSync = vi.fn();
+    hook({ hook_event_name: 'SessionStart', source: 'startup' }, { kickSync });
+    hook({ hook_event_name: 'SessionEnd' }, { kickSync });
+    expect(kickSync).not.toHaveBeenCalled();
+    expect(kick).not.toHaveBeenCalled();
+
+    const syncRoot = path.join(dir, 'sync');
+    fs.mkdirSync(syncRoot, { recursive: true });
+    fs.writeFileSync(
+      path.join(syncRoot, 'config.json'),
+      JSON.stringify({ version: 1, deviceId: 'aaaa1111', mode: 'off' })
+    );
+    hook({ hook_event_name: 'SessionStart', source: 'startup' }, { kickSync });
+    hook({ hook_event_name: 'SessionEnd' }, { kickSync });
+    expect(kickSync).not.toHaveBeenCalled();
+    expect(kick).not.toHaveBeenCalled();
+  });
+
+  test('should start background sync pull at SessionStart, show one-line failure notice, and kick push worker at SessionEnd in full mode', () => {
+    const syncRoot = path.join(dir, 'sync');
+    fs.mkdirSync(syncRoot, { recursive: true });
+    fs.writeFileSync(
+      path.join(syncRoot, 'config.json'),
+      JSON.stringify({ version: 1, deviceId: 'aaaa1111', mode: 'receive' })
+    );
+    fs.writeFileSync(
+      path.join(syncRoot, 'auto-status.json'),
+      JSON.stringify({
+        action: 'pull',
+        ok: false,
+        message: 'Auto pull failed: vault unreachable',
+        at: NOW.toISOString(),
+        shown: false,
+      })
+    );
+
+    const kickSync = vi.fn();
+    const out = hook(
+      { hook_event_name: 'SessionStart', source: 'startup' },
+      { kickSync }
+    );
+    expect(kickSync).toHaveBeenCalledTimes(1);
+    expect(context(out)).toContain(
+      '[Sync] Auto pull failed: vault unreachable'
+    );
+    // Receive mode does not kick worker at SessionEnd without a transcript
+    hook({ hook_event_name: 'SessionEnd' }, { kickSync });
+    expect(kick).not.toHaveBeenCalled();
+
+    // Full mode with confirmed first push kicks worker at SessionEnd to auto-push
+    fs.writeFileSync(
+      path.join(syncRoot, 'config.json'),
+      JSON.stringify({ version: 1, deviceId: 'aaaa1111', mode: 'full' })
+    );
+    fs.writeFileSync(
+      path.join(syncRoot, 'cursors.json'),
+      JSON.stringify({ firstPushConfirmed: true })
+    );
+    hook({ hook_event_name: 'SessionEnd' }, { kickSync });
+    expect(kick).toHaveBeenCalledTimes(1);
   });
 });

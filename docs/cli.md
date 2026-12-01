@@ -395,7 +395,7 @@ Commands
        [--root-key <b64> | --root-fingerprint <16-hex> | --trust-vault-root]
   status [--json]
   mode <full|receive|off>
-  push [--dry-run] [--json]
+  push [--dry-run] [--yes] [--json]
   pull [--dry-run] [--json]
   repos list [--json]
   repos add <repo> [--json]

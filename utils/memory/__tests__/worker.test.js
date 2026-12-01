@@ -130,7 +130,9 @@ test('should pull before weekly consolidation in full sync mode, skip if already
   );
   expect(syncPullRecent).toHaveBeenCalledTimes(1);
   expect(skippedRuns).toEqual([]);
-  expect(syncPushSkipped).not.toHaveBeenCalled();
+  expect(syncPushSkipped).not.toHaveBeenCalledWith(
+    expect.objectContaining({ consolidationAt: expect.any(String) })
+  );
 
   // Case 2: local cache is stale (> 7 days) and pull still shows > 7 days ago -> runs consolidation and pushes at once
   fs.rmSync(path.join(syncRoot, 'cursors.json'));
@@ -155,4 +157,17 @@ test('should pull before weekly consolidation in full sync mode, skip if already
   expect(syncPushRan).toHaveBeenCalledWith(
     expect.objectContaining({ consolidationAt: NOW.toISOString() })
   );
+});
+
+test('should run automatic sync push after extraction in full sync mode', () => {
+  const syncRoot = path.join(memoryDir(root), 'sync');
+  fs.mkdirSync(syncRoot, { recursive: true });
+  fs.writeFileSync(
+    path.join(syncRoot, 'config.json'),
+    JSON.stringify({ version: 1, deviceId: 'aaaa1111', mode: 'full' })
+  );
+  const syncPush = vi.fn();
+
+  expect(work(deps({ syncPush }))).toEqual([]);
+  expect(syncPush).toHaveBeenCalledTimes(1);
 });

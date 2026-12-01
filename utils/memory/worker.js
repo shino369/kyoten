@@ -5,7 +5,8 @@
  * due (consolidate.js), each under the worker lock, and exits.
  */
 import { runIfMain } from '../module-runner.js';
-import { pullSync, pushSync, readSyncMode } from '../sync/vault.js';
+import { runAutoPull, runAutoPush } from '../sync/auto.js';
+import { readSyncMode } from '../sync/vault.js';
 import { consolidateLocked, consolidationDue } from './consolidate.js';
 import { defaultExtractDeps, runWorker } from './extract.js';
 
@@ -23,35 +24,55 @@ import { defaultExtractDeps, runWorker } from './extract.js';
 export function work(deps) {
   const runs = runWorker(deps);
   if (runs === null) return null;
-  if (!consolidationDue(deps.rootDir, { now: deps.now() })) return runs;
   const syncMode = readSyncMode(deps.rootDir);
-  if (syncMode === 'full') {
-    try {
-      if (deps.syncPull) deps.syncPull();
-      else pullSync(deps.rootDir, { now: deps.now() });
-    } catch {
-      // Pull failure must never crash the detached worker; continue best-effort.
+  /** @type {import('./extract.js').Run | null} */
+  let consolidated = null;
+  let pushedAfterConsolidation = false;
+
+  if (consolidationDue(deps.rootDir, { now: deps.now() })) {
+    let stillDue = true;
+    if (syncMode === 'full') {
+      try {
+        if (deps.syncPull) deps.syncPull();
+        else runAutoPull(deps.rootDir, { now: deps.now });
+      } catch {
+        // Pull failure must never crash the detached worker; continue best-effort.
+      }
+      stillDue = Boolean(consolidationDue(deps.rootDir, { now: deps.now() }));
     }
-    if (!consolidationDue(deps.rootDir, { now: deps.now() })) return runs;
-  }
-  const consolidated = consolidateLocked(deps);
-  if (
-    syncMode === 'full' &&
-    consolidated &&
-    (consolidated.status === 'consolidated' ||
-      consolidated.status === 'nothing')
-  ) {
-    try {
-      const opts =
-        typeof consolidated.at === 'string'
-          ? { consolidationAt: consolidated.at }
-          : undefined;
-      if (deps.syncPush) deps.syncPush(opts);
-      else pushSync(deps.rootDir, { now: deps.now(), ...opts });
-    } catch {
-      // Push failure is retried later; never crash the worker.
+    if (stillDue) {
+      consolidated = consolidateLocked(deps);
+      if (
+        syncMode === 'full' &&
+        consolidated &&
+        (consolidated.status === 'consolidated' ||
+          consolidated.status === 'nothing')
+      ) {
+        pushedAfterConsolidation = true;
+        try {
+          const opts =
+            typeof consolidated.at === 'string'
+              ? { consolidationAt: consolidated.at }
+              : undefined;
+          if (deps.syncPush) deps.syncPush(opts);
+          else runAutoPush(deps.rootDir, { now: deps.now, ...opts });
+        } catch {
+          // Push failure is logged and retried later; never crash the worker.
+        }
+      }
     }
   }
+
+  // Automatic push after extraction at SessionEnd in `full` sync mode.
+  if (syncMode === 'full' && !pushedAfterConsolidation) {
+    try {
+      if (deps.syncPush) deps.syncPush();
+      else runAutoPush(deps.rootDir, { now: deps.now });
+    } catch {
+      // Push failure is logged and never crashes the worker.
+    }
+  }
+
   return [...runs, consolidated].filter((run) => run !== null);
 }
 

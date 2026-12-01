@@ -192,10 +192,31 @@ describe('sync cli', () => {
     expect(cli(home, ['push', '--dry-run']).text).toContain(
       '[dry-run] Would push'
     );
-    expect(cli(home, ['push']).text).toContain('Pushed seq=1');
+    // First push shows dry-run preview and asks once: declining cancels without pushing
+    const declined = cli(home, ['push'], { stdin: 'n\n' });
+    expect(declined.code).toBe(1);
+    expect(declined.text).toContain('[dry-run] Would push');
+    expect(declined.text).toContain('First push cancelled.');
+    expect(cli(peer, ['pull']).text).toContain('Applied 0 op(s)');
+
+    // Confirming first push succeeds and marks confirmed so subsequent pushes do not prompt
+    const firstPush = cli(home, ['push'], { stdin: 'y\n' });
+    expect(firstPush.code).toBe(0);
+    expect(firstPush.text).toContain('[dry-run] Would push');
+    expect(firstPush.text).toContain('Pushed seq=1');
+
+    // Second push does not prompt even with empty stdin
+    addNote(memoryDir(home), {
+      scope: 'user',
+      type: 'fact',
+      text: 'Second shared fact without prompt.',
+    });
+    const secondPush = cli(home, ['push'], { stdin: '' });
+    expect(secondPush.code).toBe(0);
+    expect(secondPush.text).toContain('Pushed seq=2');
 
     const pullRes = cli(peer, ['pull']);
-    expect(pullRes.text).toContain('Applied 1 op(s)');
+    expect(pullRes.text).toContain('Applied 2 op(s)');
 
     expect(cli(home, ['mode', 'receive']).text).toBe(
       'Sync mode set to receive.'
