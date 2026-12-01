@@ -339,23 +339,37 @@ const COMMANDS = {
     return 0;
   },
 
-  /** @param {Deps} deps */
-  check(deps) {
-    let ok = checkClaude(deps);
+  /** @param {Deps} deps @param {string[]} [args] */
+  check(deps, args = []) {
+    if (
+      args.length > 1 ||
+      (args.length === 1 && args[0] !== '--verbose' && args[0] !== '-v')
+    ) {
+      throw new Error('Usage: pnpm harness check [--verbose]');
+    }
+    const verbose = args.length === 1;
+    const claudeOk = checkClaude(deps);
+    let generatedOk = true;
+    let current = 0;
     for (const generated of generatedFiles({ rootDir: deps.rootDir })) {
       const actual = readIfExists(path.join(deps.rootDir, generated.file));
       const state = fileState(actual, generated);
       if (state === 'current') {
-        deps.log(`✓ ${generated.file}`);
+        current += 1;
+        if (verbose) deps.log(`✓ ${generated.file}`);
         continue;
       }
-      ok = false;
+      generatedOk = false;
       deps.log(
         `✗ ${generated.file} is ${state === 'missing' ? 'missing' : 'out of date'}`
       );
-      deps.log('Fix: pnpm harness sync');
     }
-    return ok ? 0 : 1;
+    if (!generatedOk) {
+      deps.log('Fix: pnpm harness sync');
+    } else if (!verbose) {
+      deps.log(`✓ ${current} generated files up to date`);
+    }
+    return claudeOk && generatedOk ? 0 : 1;
   },
 
   /** @param {Deps} deps */
@@ -363,10 +377,10 @@ const COMMANDS = {
     deps.log(
       [
         'Usage:',
-        `  pnpm harness sync    write the Codex/DSH/Antigravity files generated from ${MANIFEST}`,
-        `  pnpm harness check   fail when a generated file or ${CLAUDE_SETTINGS} hooks differ from it`,
+        `  pnpm harness sync               write the Codex/DSH/Antigravity files generated from ${MANIFEST}`,
+        `  pnpm harness check [--verbose]  fail when a generated file or ${CLAUDE_SETTINGS} hooks differ from it`,
         "  pnpm harness level [default|high]  show or set this checkout's native subagent level",
-        '  pnpm harness help    show this help (the default)',
+        '  pnpm harness help               show this help (the default)',
       ].join('\n')
     );
     return 0;

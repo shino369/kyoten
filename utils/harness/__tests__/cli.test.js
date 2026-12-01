@@ -198,29 +198,51 @@ describe('the Codex command rules', () => {
 });
 
 describe('pnpm harness check', () => {
-  test('should pass when every config matches the manifest', () => {
+  test('should print a compact summary by default when every config matches', () => {
     run(['sync']);
     lines = [];
     expect(run(['check'])).toBe(0);
     expect(lines).toEqual([
       '✓ .claude/settings.json hooks match utils/harness/hooks.js',
-      '✓ .codex/hooks.json',
-      '✓ .dsh/hooks.json',
-      '✓ .dsh/workspace.patch.yml',
-      '✓ .agents/hooks.json',
-      '✓ .codex/rules/workspace.rules',
+      '✓ 5 generated files up to date',
     ]);
   });
 
-  test('should fail on a missing or stale generated file, without writing it', () => {
+  test('should list every generated file with --verbose or -v', () => {
+    run(['sync']);
+    for (const flag of ['--verbose', '-v']) {
+      lines = [];
+      expect(run(['check', flag])).toBe(0);
+      expect(lines).toEqual([
+        '✓ .claude/settings.json hooks match utils/harness/hooks.js',
+        '✓ .codex/hooks.json',
+        '✓ .dsh/hooks.json',
+        '✓ .dsh/workspace.patch.yml',
+        '✓ .agents/hooks.json',
+        '✓ .codex/rules/workspace.rules',
+      ]);
+    }
+  });
+
+  test('should reject unknown flags for check', () => {
+    expect(() => run(['check', '--unknown'])).toThrow(
+      'Usage: pnpm harness check [--verbose]'
+    );
+    expect(() => run(['check', '--verbose', '--verbose'])).toThrow(
+      'Usage: pnpm harness check [--verbose]'
+    );
+  });
+
+  test('should fail on a missing or stale generated file, without writing it, and print Fix once', () => {
     expect(run(['check'])).toBe(1);
     expect(lines).toContain('✗ .codex/hooks.json is missing');
-    expect(lines).toContain('Fix: pnpm harness sync');
+    expect(lines.filter((l) => l === 'Fix: pnpm harness sync')).toHaveLength(1);
     expect(fs.existsSync(path.join(root, '.codex/hooks.json'))).toBe(false);
     writeJson('.codex/hooks.json', { hooks: {} });
     lines = [];
     expect(run(['check'])).toBe(1);
     expect(lines).toContain('✗ .codex/hooks.json is out of date');
+    expect(lines.filter((l) => l === 'Fix: pnpm harness sync')).toHaveLength(1);
   });
 
   test('should list Claude hook entries that are missing or extra', () => {
