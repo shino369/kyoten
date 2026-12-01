@@ -1314,4 +1314,179 @@ describe('sync vault (Track 1 E2EE Git Vault)', () => {
     const pushRes2 = pushSync(owner, { now: LATER });
     expect(pushRes2.batches[0].recipients).toEqual([ownerInit.config.deviceId]);
   }, 20_000);
+
+  test('should reject devices.json rollback to lower epoch or equivocating hash at same epoch', () => {
+    const vault = initBareVault('rollback.git');
+    const owner = makeWorkspace('owner-rb');
+    const work = makeWorkspace('work-rb');
+    const phone = makeWorkspace('phone-rb');
+
+    const ownerInit = initSync(owner, {
+      vault,
+      name: 'owner',
+      bootstrap: true,
+      now: NOW,
+      mdmHint: false,
+    });
+    const workInit = initSync(work, {
+      vault,
+      name: 'work',
+      zone: 'work',
+      mode: 'receive',
+      rootFingerprint: ownerInit.rootFingerprint,
+      now: NOW,
+      mdmHint: true,
+    });
+    const phoneInit = initSync(phone, {
+      vault,
+      name: 'phone',
+      zone: 'personal',
+      mode: 'full',
+      compartments: ['personal', 'home-private'],
+      rootFingerprint: ownerInit.rootFingerprint,
+      now: NOW,
+      mdmHint: false,
+    });
+
+    enrollDevice(owner, { pubkey: workInit.publicDevice, now: NOW });
+    enrollDevice(owner, {
+      pubkey: phoneInit.publicDevice,
+      zone: 'personal',
+      mode: 'full',
+      compartments: ['personal', 'home-private'],
+      now: NOW,
+    });
+
+    // Snapshot epoch 3 devices.json + sig before revoking work
+    const ownerVault = path.join(syncDir(owner), 'vault');
+    const epoch3Reg = fs.readFileSync(
+      path.join(ownerVault, 'devices.json'),
+      'utf-8'
+    );
+    const epoch3Sig = fs.readFileSync(
+      path.join(ownerVault, 'devices.json.sig'),
+      'utf-8'
+    );
+
+    // Revoke work at epoch 4; phone pulls and records epoch 4 high-water mark
+    revokeDevice(owner, workInit.config.deviceId, { now: LATER });
+    pullSync(phone, { now: LATER });
+
+    // Compromised host rolls back phone's vault copy to epoch 3 (un-revoking work)
+    const phoneVault = path.join(syncDir(phone), 'vault');
+    fs.writeFileSync(path.join(phoneVault, 'devices.json'), epoch3Reg);
+    fs.writeFileSync(path.join(phoneVault, 'devices.json.sig'), epoch3Sig);
+
+    // Both pullSync and pushSync MUST refuse lower epoch
+    expect(() =>
+      pullSync(phone, {
+        now: LATER,
+        run: (cmd, args, opts) => {
+          // Skip remote pull so the rolled-back local files stay in place
+          if (args.includes('pull') || args.includes('ls-remote')) {
+            return { status: 0, stdout: '', stderr: '' };
+          }
+          return spawnSync(cmd, args, opts);
+        },
+      })
+    ).toThrow(/rollback/i);
+
+    addNote(
+      memoryDir(phone),
+      { scope: 'user', type: 'fact', text: 'Should never wrap for revoked.' },
+      { now: LATER }
+    );
+    expect(() =>
+      pushSync(phone, {
+        now: LATER,
+        run: (cmd, args, opts) => {
+          if (args.includes('pull') || args.includes('ls-remote')) {
+            return { status: 0, stdout: '', stderr: '' };
+          }
+          return spawnSync(cmd, args, opts);
+        },
+      })
+    ).toThrow(/rollback/i);
+
+    // Equivocation test: signed epoch 4 with altered device list -> hash mismatch
+    const ownerId = JSON.parse(
+      fs.readFileSync(path.join(syncDir(owner), 'identity.json'), 'utf-8')
+    );
+    const altEpoch4 = JSON.parse(epoch3Reg);
+    altEpoch4.epoch = 4;
+    const altSig = signRegistry(
+      altEpoch4,
+      ownerId.rootPrivateKey,
+      ownerInit.rootPublicKey,
+      LATER
+    );
+    fs.writeFileSync(
+      path.join(phoneVault, 'devices.json'),
+      JSON.stringify(altEpoch4, null, 2)
+    );
+    fs.writeFileSync(
+      path.join(phoneVault, 'devices.json.sig'),
+      JSON.stringify(altSig, null, 2)
+    );
+    expect(() => syncStatus(phone)).toThrow(/equivocation|mismatch/i);
+  }, 20_000);
+
+  test('should persist new root key before committing rotation and resume after push failure', () => {
+    const vault = initBareVault('rotate-fail.git');
+    const owner = makeWorkspace('owner-rotfail');
+    const peer = makeWorkspace('peer-rotfail');
+
+    const ownerInit = initSync(owner, {
+      vault,
+      name: 'owner',
+      bootstrap: true,
+      now: NOW,
+      mdmHint: false,
+    });
+    const peerInit = initSync(peer, {
+      vault,
+      name: 'peer',
+      mode: 'receive',
+      rootFingerprint: ownerInit.rootFingerprint,
+      now: NOW,
+      mdmHint: false,
+    });
+
+    // Simulate git push failing right after local commit during root rotation
+    const failPush = (
+      /** @type {string} */ cmd,
+      /** @type {string[]} */ args,
+      /** @type {any} */ opts
+    ) => {
+      if (args.includes('push')) {
+        return {
+          status: 1,
+          stdout: '',
+          stderr: 'fatal: simulated network error',
+        };
+      }
+      return spawnSync(cmd, args, opts);
+    };
+
+    expect(() => rotateRootKey(owner, { now: LATER, run: failPush })).toThrow(
+      /simulated network error/
+    );
+
+    // Even if syncStatus runs before retrying rotation, owner MUST NOT lose rootPrivateKey!
+    const midStatus = syncStatus(owner);
+    expect(midStatus.isOwner).toBe(true);
+
+    // Retrying rotateRootKey resumes and pushes the pending rotation cleanly
+    const resumed = rotateRootKey(owner, { now: LATER });
+    expect(resumed.previousFingerprint).toBe(ownerInit.rootFingerprint);
+    expect(resumed.rootFingerprint).not.toBe(ownerInit.rootFingerprint);
+    expect(
+      fs.existsSync(path.join(syncDir(owner), 'pending-root-rotation.json'))
+    ).toBe(false);
+
+    // Owner still holds root authority and can enroll peer; peer verifies rotated root
+    enrollDevice(owner, { pubkey: peerInit.publicDevice, now: LATER });
+    pullSync(peer, { now: LATER });
+    expect(syncStatus(peer).rootFingerprint).toBe(resumed.rootFingerprint);
+  }, 20_000);
 });

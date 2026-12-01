@@ -48,6 +48,7 @@ import { readIfExists, writeFileAtomic } from '../task/store.js';
 import {
   GENESIS_HASH,
   SyncCryptoError,
+  canonicalJson,
   createRootRotation,
   decryptBatch,
   decryptRootKeyBackup,
@@ -110,10 +111,12 @@ const V2_ID_RE = /^([mt])-([0-9a-f]{4,8})-([1-9]\d*)$/;
  * @property {string | null} rootPrivateKey
  *
  * @typedef {{ seq: number, lastHash: string }} StreamCursor
+ * @typedef {{ epoch: number, hash: string }} RegistryWatermark
  *
  * @typedef {object} SyncCursors
  * @property {number} pushedLogOps
  * @property {string | null} lastHlc
+ * @property {RegistryWatermark | null} [registry]
  * @property {Record<string, string>} pushedArtifacts
  * @property {Record<string, StreamCursor>} pushed
  * @property {Record<string, StreamCursor>} pulled
@@ -145,6 +148,12 @@ const identityFile = (rootDir) => path.join(syncDir(rootDir), 'identity.json');
 const cursorsFile = (rootDir) => path.join(syncDir(rootDir), 'cursors.json');
 /** @param {string} rootDir */
 const pubFile = (rootDir) => path.join(syncDir(rootDir), 'device-pub.json');
+/** @param {string} rootDir */
+const pendingRotationFile = (rootDir) =>
+  path.join(syncDir(rootDir), 'pending-root-rotation.json');
+
+/** @param {DeviceRegistry} registry */
+const computeRegistryHash = (registry) => sha256Hex(canonicalJson(registry));
 
 /**
  * Best-effort read-only MDM presence hint (suggests `receive` mode on managed machines).
@@ -357,24 +366,28 @@ function git(run, args, { cwd, allowFail = false } = {}) {
  * @param {Spawn} run
  * @param {string} vDir
  * @param {string} message
+ * @param {{ pushIfClean?: boolean }} [options]
  */
-function gitCommitAndPush(run, vDir, message) {
+function gitCommitAndPush(run, vDir, message, { pushIfClean = false } = {}) {
   git(run, ['-C', vDir, 'add', '-A']);
   const diff = git(run, ['-C', vDir, 'status', '--porcelain']);
-  if (!diff.stdout.trim()) return false;
-  git(run, [
-    '-C',
-    vDir,
-    '-c',
-    'user.name=kyoten-sync',
-    '-c',
-    'user.email=sync@kyoten.local',
-    'commit',
-    '-q',
-    '--no-gpg-sign',
-    '-m',
-    message,
-  ]);
+  const hasChanges = Boolean(diff.stdout.trim());
+  if (!hasChanges && !pushIfClean) return false;
+  if (hasChanges) {
+    git(run, [
+      '-C',
+      vDir,
+      '-c',
+      'user.name=kyoten-sync',
+      '-c',
+      'user.email=sync@kyoten.local',
+      'commit',
+      '-q',
+      '--no-gpg-sign',
+      '-m',
+      message,
+    ]);
+  }
   const remotes = git(run, ['-C', vDir, 'remote']).stdout.trim();
   if (remotes) {
     git(run, ['-C', vDir, 'push', '-q', 'origin', 'HEAD']);
@@ -432,12 +445,21 @@ function readCursors(rootDir) {
     readJsonOrNull(cursorsFile(rootDir))
   );
   if (data && typeof data === 'object') {
+    const reg =
+      data.registry &&
+      Number.isInteger(data.registry.epoch) &&
+      data.registry.epoch >= 1 &&
+      typeof data.registry.hash === 'string' &&
+      data.registry.hash.length === 64
+        ? { epoch: data.registry.epoch, hash: data.registry.hash }
+        : null;
     return {
       pushedLogOps: Number.isInteger(data.pushedLogOps) ? data.pushedLogOps : 0,
       lastHlc:
         typeof data.lastHlc === 'string' && parseHlc(data.lastHlc)
           ? data.lastHlc
           : null,
+      registry: reg,
       pushedArtifacts: data.pushedArtifacts ?? {},
       pushed: data.pushed ?? {},
       pulled: data.pulled ?? {},
@@ -446,6 +468,7 @@ function readCursors(rootDir) {
   return {
     pushedLogOps: 0,
     lastHlc: null,
+    registry: null,
     pushedArtifacts: {},
     pushed: {},
     pulled: {},
@@ -453,20 +476,26 @@ function readCursors(rootDir) {
 }
 
 /**
- * Load and verify `devices.json` + `devices.json.sig`, following any dual-signed
- * `rootHistory` key rotations and persisting the rotated root public key locally.
+ * Load and verify `devices.json` + `devices.json.sig`, enforcing monotonic
+ * registry epoch/hash anti-rollback, following any dual-signed `rootHistory`
+ * key rotations, and preserving pending local root rotation keys.
  *
  * @param {string} rootDir
  * @param {string} vDir
  * @param {SyncConfig} config
- * @returns {{ registry: DeviceRegistry, rootPublicKey: string, rotated: boolean }}
+ * @returns {{ registry: DeviceRegistry, rootPublicKey: string, rotated: boolean, registryState: RegistryWatermark }}
  */
 function loadVerifiedRegistry(rootDir, vDir, config) {
   const registry = /** @type {DeviceRegistry | null} */ (
     readJsonOrNull(path.join(vDir, DEVICES_FILE))
   );
   const sig = readJsonOrNull(path.join(vDir, DEVICES_SIG_FILE));
-  if (!registry || !Array.isArray(registry.devices)) {
+  if (
+    !registry ||
+    !Array.isArray(registry.devices) ||
+    !Number.isInteger(registry.epoch) ||
+    registry.epoch < 1
+  ) {
     throw new SyncError('Vault registry devices.json is missing or invalid.');
   }
   const verified = verifyRegistryChain(registry, sig, config.rootPublicKey);
@@ -474,6 +503,27 @@ function loadVerifiedRegistry(rootDir, vDir, config) {
     throw new SyncError(
       'Vault registry signature check failed (devices.json.sig does not match pinned root key or valid rotation chain).'
     );
+  }
+  const hash = computeRegistryHash(registry);
+  const cursors = readCursors(rootDir);
+  if (cursors.registry) {
+    if (registry.epoch < cursors.registry.epoch) {
+      throw new SyncError(
+        `Vault registry rollback detected: epoch ${registry.epoch} is lower than last seen epoch ${cursors.registry.epoch}.`
+      );
+    }
+    if (
+      registry.epoch === cursors.registry.epoch &&
+      hash !== cursors.registry.hash
+    ) {
+      throw new SyncError(
+        `Vault registry equivocation detected at epoch ${registry.epoch}: digest mismatch.`
+      );
+    }
+  }
+  const registryState = { epoch: registry.epoch, hash };
+  if (!cursors.registry || registry.epoch > cursors.registry.epoch) {
+    writeJson(cursorsFile(rootDir), { ...cursors, registry: registryState });
   }
   if (verified.rotated) {
     config.rootPublicKey = verified.currentRootPublicKey;
@@ -491,7 +541,36 @@ function loadVerifiedRegistry(rootDir, vDir, config) {
         matches = false;
       }
       if (!matches) {
-        writeJson(identityFile(rootDir), { ...id, rootPrivateKey: null }, true);
+        const pending = /** @type {any} */ (
+          readJsonOrNull(pendingRotationFile(rootDir))
+        );
+        let pendingMatches = false;
+        if (
+          pending &&
+          typeof pending.newRootPrivateKey === 'string' &&
+          pending.newRootPublicKey === verified.currentRootPublicKey
+        ) {
+          try {
+            pendingMatches =
+              deriveEd25519PublicKey(pending.newRootPrivateKey) ===
+              verified.currentRootPublicKey;
+          } catch {
+            pendingMatches = false;
+          }
+        }
+        if (pendingMatches) {
+          writeJson(
+            identityFile(rootDir),
+            { ...id, rootPrivateKey: pending.newRootPrivateKey },
+            true
+          );
+        } else {
+          writeJson(
+            identityFile(rootDir),
+            { ...id, rootPrivateKey: null },
+            true
+          );
+        }
       }
     }
   }
@@ -499,6 +578,7 @@ function loadVerifiedRegistry(rootDir, vDir, config) {
     registry,
     rootPublicKey: verified.currentRootPublicKey,
     rotated: verified.rotated,
+    registryState,
   };
 }
 
@@ -610,6 +690,8 @@ export function initSync(
   let pinnedRootKey = '';
   /** @type {string | null} */
   let rootPrivateKey = null;
+  /** @type {RegistryWatermark | null} */
+  let initialRegistryState = null;
 
   try {
     const trimmedKey =
@@ -630,7 +712,12 @@ export function initSync(
         readJsonOrNull(existingRegPath)
       );
       const existingSig = /** @type {any} */ (readJsonOrNull(existingSigPath));
-      if (!existingReg || !existingSig?.rootPublicKey) {
+      if (
+        !existingReg ||
+        !existingSig?.rootPublicKey ||
+        !Number.isInteger(existingReg.epoch) ||
+        existingReg.epoch < 1
+      ) {
         throw new SyncError('Existing vault has an invalid devices registry.');
       }
 
@@ -690,6 +777,10 @@ export function initSync(
           'Run pnpm sync root show on the owner machine, then pass --root-key <b64> or --root-fingerprint <16-hex> (or pass --trust-vault-root to explicitly accept TOFU).'
         );
       }
+      initialRegistryState = {
+        epoch: existingReg.epoch,
+        hash: computeRegistryHash(existingReg),
+      };
     } else {
       if (trimmedKey || trimmedFp || trustVaultRoot === true) {
         throw new SyncError(
@@ -729,6 +820,10 @@ export function initSync(
         vDir,
         `chore(sync): initialize vault (${publicDevice.deviceId})`
       );
+      initialRegistryState = {
+        epoch: registry.epoch,
+        hash: computeRegistryHash(registry),
+      };
     }
   } catch (error) {
     fs.rmSync(vDir, { recursive: true, force: true });
@@ -758,6 +853,7 @@ export function initSync(
   const cursors = {
     pushedLogOps: 0,
     lastHlc: null,
+    registry: initialRegistryState,
     pushedArtifacts: {},
     pushed: {},
     pulled: {},
@@ -910,13 +1006,59 @@ export function rotateRootKey(
 ) {
   const config = readSyncConfig(rootDir);
   const identity = readIdentity(rootDir);
+  const vDir = vaultDir(rootDir);
+  const pendingPath = pendingRotationFile(rootDir);
+  const pending = /** @type {any} */ (readJsonOrNull(pendingPath));
+
+  if (
+    pending &&
+    typeof pending.oldRootPublicKey === 'string' &&
+    typeof pending.newRootPublicKey === 'string' &&
+    typeof pending.newRootPrivateKey === 'string' &&
+    pending.registry &&
+    pending.sig
+  ) {
+    const fingerprint = keyFingerprint(pending.newRootPublicKey);
+    writeJson(path.join(vDir, DEVICES_FILE), pending.registry);
+    writeJson(path.join(vDir, DEVICES_SIG_FILE), pending.sig);
+    gitCommitAndPush(
+      run,
+      vDir,
+      `chore(sync): rotate root key (${fingerprint})`,
+      { pushIfClean: true }
+    );
+    writeJson(configFile(rootDir), {
+      ...config,
+      rootPublicKey: pending.newRootPublicKey,
+    });
+    writeJson(
+      identityFile(rootDir),
+      { ...identity, rootPrivateKey: pending.newRootPrivateKey },
+      true
+    );
+    const cursors = readCursors(rootDir);
+    writeJson(cursorsFile(rootDir), {
+      ...cursors,
+      registry: {
+        epoch: pending.registry.epoch,
+        hash: computeRegistryHash(pending.registry),
+      },
+    });
+    fs.rmSync(pendingPath, { force: true });
+    return {
+      previousFingerprint: keyFingerprint(pending.oldRootPublicKey),
+      rootPublicKey: pending.newRootPublicKey,
+      rootFingerprint: fingerprint,
+      epoch: pending.registry.epoch,
+    };
+  }
+
   if (!identity.rootPrivateKey) {
     throw new SyncError(
       'This machine does not hold the vault root signing key.',
       'Run pnpm sync root import --in <backup.json> first.'
     );
   }
-  const vDir = vaultDir(rootDir);
   gitPullIfReady(run, vDir);
   const loaded = loadVerifiedRegistry(rootDir, vDir, config);
   const oldPub = loaded.rootPublicKey;
@@ -950,12 +1092,30 @@ export function rotateRootKey(
     nextRoot.publicKey,
     now
   );
+
+  // Persist pending rotation with the new root private key BEFORE mutating the vault repo
+  // so a failed git commit or push never loses root authority and can be resumed cleanly.
+  writeJson(
+    pendingPath,
+    {
+      oldRootPublicKey: oldPub,
+      newRootPublicKey: nextRoot.publicKey,
+      newRootPrivateKey: nextRoot.privateKey,
+      epoch: nextEpoch,
+      rotatedAt: now.toISOString(),
+      registry: nextReg,
+      sig,
+    },
+    true
+  );
+
   writeJson(path.join(vDir, DEVICES_FILE), nextReg);
   writeJson(path.join(vDir, DEVICES_SIG_FILE), sig);
   gitCommitAndPush(
     run,
     vDir,
-    `chore(sync): rotate root key (${nextRoot.fingerprint})`
+    `chore(sync): rotate root key (${nextRoot.fingerprint})`,
+    { pushIfClean: true }
   );
 
   writeJson(configFile(rootDir), {
@@ -967,6 +1127,12 @@ export function rotateRootKey(
     { ...identity, rootPrivateKey: nextRoot.privateKey },
     true
   );
+  const cursors = readCursors(rootDir);
+  writeJson(cursorsFile(rootDir), {
+    ...cursors,
+    registry: { epoch: nextEpoch, hash: computeRegistryHash(nextReg) },
+  });
+  fs.rmSync(pendingPath, { force: true });
 
   return {
     previousFingerprint: keyFingerprint(oldPub),
@@ -1081,6 +1247,11 @@ export function enrollDevice(
   writeJson(path.join(vDir, DEVICES_FILE), nextReg);
   writeJson(path.join(vDir, DEVICES_SIG_FILE), sig);
   gitCommitAndPush(run, vDir, `chore(sync): enroll device ${device.deviceId}`);
+  const cursors = readCursors(rootDir);
+  writeJson(cursorsFile(rootDir), {
+    ...cursors,
+    registry: { epoch: nextReg.epoch, hash: computeRegistryHash(nextReg) },
+  });
   return { device, epoch: nextReg.epoch };
 }
 
@@ -1137,6 +1308,11 @@ export function revokeDevice(
   writeJson(path.join(vDir, DEVICES_FILE), nextReg);
   writeJson(path.join(vDir, DEVICES_SIG_FILE), sig);
   gitCommitAndPush(run, vDir, `chore(sync): revoke device ${targetDeviceId}`);
+  const cursors = readCursors(rootDir);
+  writeJson(cursorsFile(rootDir), {
+    ...cursors,
+    registry: { epoch: nextReg.epoch, hash: computeRegistryHash(nextReg) },
+  });
   return { deviceId: targetDeviceId, revokedAt, epoch: nextReg.epoch };
 }
 
@@ -1409,10 +1585,14 @@ export function pushSync(
     );
   }
   const identity = readIdentity(rootDir);
-  const cursors = readCursors(rootDir);
   const vDir = vaultDir(rootDir);
   gitPullIfReady(run, vDir);
-  const { registry } = loadVerifiedRegistry(rootDir, vDir, config);
+  const { registry, registryState } = loadVerifiedRegistry(
+    rootDir,
+    vDir,
+    config
+  );
+  const cursors = readCursors(rootDir);
   const me = registry.devices.find((d) => d.deviceId === config.deviceId);
   if (!me || me.revokedAt) {
     throw new SyncError(
@@ -1501,6 +1681,7 @@ export function pushSync(
     );
     writeJson(cursorsFile(rootDir), {
       ...cursors,
+      registry: registryState,
       pushedLogOps: nextLogOps,
       lastHlc: nextLastHlc,
       pushedArtifacts: nextArtifacts,
@@ -1534,10 +1715,14 @@ export function pullSync(
     );
   }
   const identity = readIdentity(rootDir);
-  const cursors = readCursors(rootDir);
   const vDir = vaultDir(rootDir);
   gitPullIfReady(run, vDir);
-  const { registry } = loadVerifiedRegistry(rootDir, vDir, config);
+  const { registry, registryState } = loadVerifiedRegistry(
+    rootDir,
+    vDir,
+    config
+  );
+  const cursors = readCursors(rootDir);
   const deviceMap = new Map(registry.devices.map((d) => [d.deviceId, d]));
 
   const opsRoot = path.join(vDir, OPS_DIR);
@@ -1924,6 +2109,7 @@ export function pullSync(
   }
   writeJson(cursorsFile(rootDir), {
     ...cursors,
+    registry: registryState,
     lastHlc: nextLastHlc,
     pulled: nextPulled,
   });

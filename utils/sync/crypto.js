@@ -922,6 +922,11 @@ export function verifyRegistryChain(registry, sigObj, pinnedRootPublicKey) {
     lastEpoch = /** @type {number} */ (r.epoch);
   }
 
+  const regEpoch = /** @type {Record<string, unknown>} */ (registry).epoch;
+  if (typeof regEpoch === 'number' && lastEpoch > regEpoch) {
+    return { valid: false, currentRootPublicKey: null, rotated: false };
+  }
+
   const valid = verifyObject(registry, sig.signature, currentKey);
   return {
     valid,
