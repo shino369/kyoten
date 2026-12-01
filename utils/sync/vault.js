@@ -44,7 +44,7 @@ import {
 } from '../memory/store.js';
 import { findSecrets } from '../redact.js';
 import { crossSpawn } from '../spawn.js';
-import { readIfExists, writeFileAtomic } from '../task/store.js';
+import { readIfExists, withLock, writeFileAtomic } from '../task/store.js';
 import {
   GENESIS_HASH,
   canonicalJson,
@@ -197,6 +197,62 @@ export function readSharedConsolidation(rootDir) {
 }
 
 /**
+ * Re-read `cursors.json` under the sync directory lock and merge only the keys
+ * owned by the caller so overlapping pulls and pushes never write back stale
+ * cursors.
+ *
+ * @param {string} rootDir
+ * @param {(latest: SyncCursors) => SyncCursors} change
+ * @returns {SyncCursors}
+ */
+function updateCursors(rootDir, change) {
+  const dir = syncDir(rootDir);
+  fs.mkdirSync(dir, { recursive: true });
+  return withLock(
+    dir,
+    () => {
+      const next = change(readCursors(rootDir));
+      writeJson(cursorsFile(rootDir), next);
+      return next;
+    },
+    { label: 'Sync cursors' }
+  );
+}
+
+/**
+ * @param {RegistryWatermark | null | undefined} a
+ * @param {RegistryWatermark | null | undefined} b
+ * @returns {RegistryWatermark | null}
+ */
+function newerRegistry(a, b) {
+  if (!a) return b ?? null;
+  if (!b) return a;
+  return b.epoch > a.epoch ? b : a;
+}
+
+/**
+ * @param {string | null | undefined} a
+ * @param {string | null | undefined} b
+ * @returns {string | null}
+ */
+function newerHlc(a, b) {
+  if (!a) return b ?? null;
+  if (!b) return a;
+  return compareHlc(b, a) > 0 ? b : a;
+}
+
+/**
+ * @param {SharedConsolidation | null | undefined} a
+ * @param {SharedConsolidation | null | undefined} b
+ * @returns {SharedConsolidation | null}
+ */
+function newerConsolidation(a, b) {
+  if (!a) return b ?? null;
+  if (!b) return a;
+  return Date.parse(b.at) > Date.parse(a.at) ? b : a;
+}
+
+/**
  * Mark a local consolidation timestamp to be published as a signed record on
  * the next `pushSync`. Best-effort no-op if sync is not initialized.
  *
@@ -207,8 +263,10 @@ export function recordPendingConsolidation(rootDir, at) {
   if (!fs.existsSync(configFile(rootDir)) || !Number.isFinite(Date.parse(at))) {
     return;
   }
-  const cursors = readCursors(rootDir);
-  writeJson(cursorsFile(rootDir), { ...cursors, pendingConsolidationAt: at });
+  updateCursors(rootDir, (latest) => ({
+    ...latest,
+    pendingConsolidationAt: at,
+  }));
 }
 
 /**
@@ -656,7 +714,10 @@ function loadVerifiedRegistry(rootDir, vDir, config) {
   }
   const registryState = { epoch: registry.epoch, hash };
   if (!cursors.registry || registry.epoch > cursors.registry.epoch) {
-    writeJson(cursorsFile(rootDir), { ...cursors, registry: registryState });
+    updateCursors(rootDir, (latest) => ({
+      ...latest,
+      registry: newerRegistry(latest.registry, registryState),
+    }));
   }
   return {
     registry,
@@ -1119,7 +1180,14 @@ export function initSync(
   writeJson(identityFile(rootDir), identity, true);
   writeJson(pubFile(rootDir), publicDevice);
   writeJson(configFile(rootDir), config);
-  writeJson(cursorsFile(rootDir), cursors);
+  if (preserveCursors) {
+    updateCursors(rootDir, (latest) => ({
+      ...latest,
+      registry: newerRegistry(latest.registry, initialRegistryState),
+    }));
+  } else {
+    writeJson(cursorsFile(rootDir), cursors);
+  }
 
   return {
     config,
@@ -1408,11 +1476,14 @@ export function enrollDevice(
   writeJson(path.join(vDir, DEVICES_FILE), nextReg);
   writeJson(path.join(vDir, DEVICES_SIG_FILE), sig);
   gitCommitAndPush(run, vDir, `chore(sync): enroll device ${device.deviceId}`);
-  const cursors = readCursors(rootDir);
-  writeJson(cursorsFile(rootDir), {
-    ...cursors,
-    registry: { epoch: nextReg.epoch, hash: computeRegistryHash(nextReg) },
-  });
+  const enrolledState = {
+    epoch: nextReg.epoch,
+    hash: computeRegistryHash(nextReg),
+  };
+  updateCursors(rootDir, (latest) => ({
+    ...latest,
+    registry: newerRegistry(latest.registry, enrolledState),
+  }));
   return { device, epoch: nextReg.epoch };
 }
 
@@ -1468,11 +1539,14 @@ export function revokeDevice(
   writeJson(path.join(vDir, DEVICES_FILE), nextReg);
   writeJson(path.join(vDir, DEVICES_SIG_FILE), sig);
   gitCommitAndPush(run, vDir, `chore(sync): revoke device ${targetDeviceId}`);
-  const cursors = readCursors(rootDir);
-  writeJson(cursorsFile(rootDir), {
-    ...cursors,
-    registry: { epoch: nextReg.epoch, hash: computeRegistryHash(nextReg) },
-  });
+  const revokedState = {
+    epoch: nextReg.epoch,
+    hash: computeRegistryHash(nextReg),
+  };
+  updateCursors(rootDir, (latest) => ({
+    ...latest,
+    registry: newerRegistry(latest.registry, revokedState),
+  }));
   return { deviceId: targetDeviceId, revokedAt, epoch: nextReg.epoch };
 }
 
@@ -1773,6 +1847,8 @@ function collectOutgoing(rootDir, config, cursors, now = new Date()) {
 
   /** @type {Record<string, string>} */
   const nextArtifacts = { ...cursors.pushedArtifacts };
+  /** @type {Record<string, string>} */
+  const changedArtifacts = {};
   const persFile = path.join(memDir, 'personalization.json');
   const persRaw = readIfExists(persFile);
   if (persRaw !== null) {
@@ -1787,6 +1863,7 @@ function collectOutgoing(rootDir, config, cursors, now = new Date()) {
     if (nextArtifacts.personalization !== digest) {
       payload.personalization = parsed;
       nextArtifacts.personalization = digest;
+      changedArtifacts.personalization = digest;
     }
   }
   /** @type {Record<string, string>} */
@@ -1805,6 +1882,7 @@ function collectOutgoing(rootDir, config, cursors, now = new Date()) {
     if (nextArtifacts[`persona:${key}`] !== digest) {
       changedPersonas[key] = raw;
       nextArtifacts[`persona:${key}`] = digest;
+      changedArtifacts[`persona:${key}`] = digest;
     }
   }
   if (Object.keys(changedPersonas).length > 0) {
@@ -1826,6 +1904,7 @@ function collectOutgoing(rootDir, config, cursors, now = new Date()) {
     if (nextArtifacts.instructions !== digest) {
       payload.instructions = instRaw;
       nextArtifacts.instructions = digest;
+      changedArtifacts.instructions = digest;
     }
   }
 
@@ -1833,7 +1912,7 @@ function collectOutgoing(rootDir, config, cursors, now = new Date()) {
     payload,
     nextLogOps: ops.length,
     nextPushedOpIds: [...nextPushedOpIds],
-    nextArtifacts,
+    changedArtifacts,
     nextLastHlc: currentHlc,
   };
 }
@@ -1883,8 +1962,13 @@ export function pushSync(
     );
   }
 
-  const { payload, nextLogOps, nextPushedOpIds, nextArtifacts, nextLastHlc } =
-    collectOutgoing(rootDir, config, cursors, now);
+  const {
+    payload,
+    nextLogOps,
+    nextPushedOpIds,
+    changedArtifacts,
+    nextLastHlc,
+  } = collectOutgoing(rootDir, config, cursors, now);
 
   const hasChanges =
     payload.ops.length > 0 ||
@@ -1992,18 +2076,29 @@ export function pushSync(
       existingVaultCons ??
       cursors.sharedConsolidation ??
       null;
-    writeJson(cursorsFile(rootDir), {
-      ...cursors,
-      registry: registryState,
-      sharedConsolidation: effectiveShared,
-      pendingConsolidationAt: null,
+    updateCursors(rootDir, (latest) => ({
+      ...latest,
+      registry: newerRegistry(latest.registry, registryState),
+      sharedConsolidation: newerConsolidation(
+        latest.sharedConsolidation,
+        effectiveShared
+      ),
+      pendingConsolidationAt:
+        latest.pendingConsolidationAt === candidateConsAt
+          ? null
+          : (latest.pendingConsolidationAt ?? null),
       firstPushConfirmed: true,
-      pushedLogOps: nextLogOps,
-      pushedOpIds: nextPushedOpIds,
-      lastHlc: nextLastHlc,
-      pushedArtifacts: nextArtifacts,
-      pushed: nextPushedCursor,
-    });
+      pushedLogOps: Math.max(latest.pushedLogOps, nextLogOps),
+      pushedOpIds: [
+        ...new Set([...(latest.pushedOpIds ?? []), ...nextPushedOpIds]),
+      ],
+      lastHlc: newerHlc(latest.lastHlc, nextLastHlc),
+      pushedArtifacts: { ...latest.pushedArtifacts, ...changedArtifacts },
+      pushed:
+        nextPushedCursor.seq > latest.pushed.seq
+          ? nextPushedCursor
+          : latest.pushed,
+    }));
   }
 
   return {
@@ -2066,8 +2161,11 @@ export function pullSync(
   const nextPersonas = {};
   /** @type {string | null} */
   let nextInstructions = null;
+  let nextInstructionsAt = '';
   /** @type {Record<string, StreamCursor>} */
   const nextPulled = { ...cursors.pulled };
+  /** @type {Record<string, StreamCursor>} */
+  const updatedPulled = {};
   let batchesDecrypted = 0;
   let skippedBatches = 0;
   /** @type {string[]} */
@@ -2201,6 +2299,7 @@ export function pullSync(
       cursor.seq = item.seq;
       cursor.lastHash = verifiedEnv.batchHash;
       nextPulled[peerId] = { ...cursor };
+      updatedPulled[peerId] = { ...cursor };
 
       if (!isRecipient) {
         skippedBatches += 1;
@@ -2379,7 +2478,19 @@ export function pullSync(
               reason: `sync: instructions override (${injections.join(', ')}) from ${peerId}`,
             });
           } else {
-            nextInstructions = payload.instructions;
+            const batchAt = decrypted.header.createdAt;
+            const batchMs = Date.parse(batchAt);
+            const prevMs = nextInstructionsAt
+              ? Date.parse(nextInstructionsAt)
+              : -Infinity;
+            if (
+              !nextInstructionsAt ||
+              (Number.isFinite(batchMs) && batchMs > prevMs) ||
+              (batchMs === prevMs && batchAt > nextInstructionsAt)
+            ) {
+              nextInstructions = payload.instructions;
+              nextInstructionsAt = batchAt;
+            }
           }
         }
       }
@@ -2387,6 +2498,25 @@ export function pullSync(
   }
 
   const memDir = memoryDir(rootDir);
+  if (nextInstructions !== null) {
+    const localInst = readIfExists(path.join(memDir, INSTRUCTIONS_FILE));
+    const localHasBody =
+      localInst !== null && instructionsText(localInst).length > 0;
+    if (
+      localHasBody &&
+      localInst !== nextInstructions &&
+      sha256Hex(localInst) !== cursors.pushedArtifacts?.instructions
+    ) {
+      quarantined.push({
+        at: nextInstructionsAt || now.toISOString(),
+        op: 'instructions',
+        id: INSTRUCTIONS_FILE,
+        changes: { text: nextInstructions },
+        reason: 'sync: local instructions.md has unpushed edits',
+      });
+      nextInstructions = null;
+    }
+  }
   /** @type {import('../memory/personalize.js').Personalization | null} */
   let mergedPersonalization = null;
   if (nextPersonalization !== null) {
@@ -2459,7 +2589,7 @@ export function pullSync(
     refused += merged.refused;
   }
   /** @type {Record<string, string>} */
-  const nextPushedArtifacts = { ...cursors.pushedArtifacts };
+  const pulledArtifacts = {};
   if (mergedPersonalization !== null) {
     const before = storedPersona(memDir);
     const written = writePersonalization(memDir, mergedPersonalization);
@@ -2468,7 +2598,7 @@ export function pullSync(
     }
     const rawPers = readIfExists(path.join(memDir, 'personalization.json'));
     if (rawPers !== null) {
-      nextPushedArtifacts.personalization = sha256Hex(rawPers);
+      pulledArtifacts.personalization = sha256Hex(rawPers);
     }
   }
   for (const key of personaKeys) {
@@ -2476,11 +2606,11 @@ export function pullSync(
       path.join(memDir, agentPersonaFile(/** @type {any} */ (key))),
       nextPersonas[key]
     );
-    nextPushedArtifacts[`persona:${key}`] = sha256Hex(nextPersonas[key]);
+    pulledArtifacts[`persona:${key}`] = sha256Hex(nextPersonas[key]);
   }
   if (nextInstructions !== null) {
     writeFileAtomic(path.join(memDir, INSTRUCTIONS_FILE), nextInstructions);
-    nextPushedArtifacts.instructions = sha256Hex(nextInstructions);
+    pulledArtifacts.instructions = sha256Hex(nextInstructions);
   }
   if (quarantined.length > 0) {
     appendInbox(memDir, quarantined);
@@ -2489,21 +2619,25 @@ export function pullSync(
     ...preWarnings,
     ...(storeWillChange ? refreshAfterWrite(rootDir) : []),
   ];
-  let nextLastHlc = cursors.lastHlc;
   const pulledMaxHlc = maxHlcFromOps(safeOps);
-  if (
-    pulledMaxHlc &&
-    (!nextLastHlc || compareHlc(pulledMaxHlc, nextLastHlc) > 0)
-  ) {
-    nextLastHlc = pulledMaxHlc;
-  }
-  writeJson(cursorsFile(rootDir), {
-    ...cursors,
-    registry: registryState,
-    sharedConsolidation: nextSharedConsolidation,
-    lastHlc: nextLastHlc,
-    pushedArtifacts: nextPushedArtifacts,
-    pulled: nextPulled,
+  updateCursors(rootDir, (latest) => {
+    const mergedPulled = { ...latest.pulled };
+    for (const [peer, cur] of Object.entries(updatedPulled)) {
+      if (!mergedPulled[peer] || cur.seq > mergedPulled[peer].seq) {
+        mergedPulled[peer] = cur;
+      }
+    }
+    return {
+      ...latest,
+      registry: newerRegistry(latest.registry, registryState),
+      sharedConsolidation: newerConsolidation(
+        latest.sharedConsolidation,
+        nextSharedConsolidation
+      ),
+      lastHlc: newerHlc(latest.lastHlc, pulledMaxHlc),
+      pushedArtifacts: { ...latest.pushedArtifacts, ...pulledArtifacts },
+      pulled: mergedPulled,
+    };
   });
 
   return {

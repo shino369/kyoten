@@ -1987,7 +1987,7 @@ describe('sync vault', { timeout: 30_000 }, () => {
 
     const homeInst = path.join(memoryDir(home), INSTRUCTIONS_FILE);
     const workInst = path.join(memoryDir(work), INSTRUCTIONS_FILE);
-    fs.writeFileSync(workInst, 'Original work instructions.\n', 'utf-8');
+    fs.writeFileSync(workInst, INSTRUCTIONS_TEMPLATE, 'utf-8');
 
     // Untouched template is not pushed
     fs.writeFileSync(homeInst, INSTRUCTIONS_TEMPLATE, 'utf-8');
@@ -2006,9 +2006,7 @@ describe('sync vault', { timeout: 30_000 }, () => {
 
     // `pnpm memory undo` restores prior instructions.md cleanly
     expect(undoLast(work)).not.toBeNull();
-    expect(fs.readFileSync(workInst, 'utf-8')).toBe(
-      'Original work instructions.\n'
-    );
+    expect(fs.readFileSync(workInst, 'utf-8')).toBe(INSTRUCTIONS_TEMPLATE);
 
     // Secrets in instructions.md are refused on push
     fs.writeFileSync(
@@ -2028,9 +2026,7 @@ describe('sync vault', { timeout: 30_000 }, () => {
     const pullInject = pullSync(work);
     expect(pullInject.quarantined).toBe(1);
     expect(pullInject.instructionsUpdated).toBe(false);
-    expect(fs.readFileSync(workInst, 'utf-8')).toBe(
-      'Original work instructions.\n'
-    );
+    expect(fs.readFileSync(workInst, 'utf-8')).toBe(INSTRUCTIONS_TEMPLATE);
     expect(
       readInbox(memoryDir(work)).some((i) => i.op === 'instructions')
     ).toBe(true);
@@ -2216,5 +2212,163 @@ describe('sync vault', { timeout: 30_000 }, () => {
         .notes.map((n) => n.source.task)
         .sort()
     ).toEqual(['general-task-261201', 'secret-task-261201']);
+  });
+
+  test('should preserve concurrent push cursors when an overlapping pull finishes writing cursors', () => {
+    const vault = makeBareVault();
+    const home = makeWorkspace('race-home');
+    const peer = makeWorkspace('race-peer');
+
+    const homeInit = initSync(home, {
+      vault,
+      name: 'home-pc',
+      bootstrap: true,
+      mdmHint: false,
+    });
+    const peerInit = initSync(peer, {
+      vault,
+      name: 'peer',
+      mode: 'full',
+      rootFingerprint: homeInit.rootFingerprint,
+      mdmHint: false,
+    });
+    enrollDevice(home, { pubkey: peerInit.publicDevice, mode: 'full' });
+
+    addNote(memoryDir(peer), {
+      scope: 'user',
+      type: 'fact',
+      text: 'Peer note pulled while home pushes concurrently.',
+    });
+    pushSync(peer);
+
+    // Simulate a concurrent pull advancing cursors.pulled AFTER pushSync read cursors
+    // (during push's git push), and verify pushSync does not overwrite it with stale cursors.
+    addNote(memoryDir(home), {
+      scope: 'user',
+      type: 'fact',
+      text: 'Home note pushed while a pull updates cursors.pulled concurrently.',
+    });
+    let simulated = false;
+    const overlappingRun = (
+      /** @type {string} */ cmd,
+      /** @type {string[]} */ args,
+      /** @type {any} */ opts
+    ) => {
+      const res = spawnSync(cmd, args, opts);
+      if (!simulated && args.includes('push')) {
+        simulated = true;
+        const cPath = path.join(syncDir(home), 'cursors.json');
+        const cur = JSON.parse(fs.readFileSync(cPath, 'utf-8'));
+        cur.pulled = {
+          [peerInit.config.deviceId]: { seq: 7, lastHash: 'b'.repeat(64) },
+        };
+        fs.writeFileSync(cPath, JSON.stringify(cur, null, 2));
+      }
+      return res;
+    };
+
+    const pushed = pushSync(home, { run: overlappingRun });
+    expect(simulated).toBe(true);
+    expect(pushed.pushed).toBe(true);
+
+    const after = JSON.parse(
+      fs.readFileSync(path.join(syncDir(home), 'cursors.json'), 'utf-8')
+    );
+    expect(after.pushed.seq).toBe(1);
+    expect(after.pulled[peerInit.config.deviceId]).toEqual({
+      seq: 7,
+      lastHash: 'b'.repeat(64),
+    });
+  });
+
+  test('should resolve instructions.md by newest createdAt and quarantine incoming copy when local file has unpushed edits', () => {
+    const vault = makeBareVault();
+    const home = makeWorkspace('inst-rec-home');
+    const p1 = makeWorkspace('inst-rec-p1');
+    const p2 = makeWorkspace('inst-rec-p2');
+
+    const homeInit = initSync(home, {
+      vault,
+      name: 'home',
+      bootstrap: true,
+      mdmHint: false,
+    });
+    const p1Init = initSync(p1, {
+      vault,
+      name: 'p1',
+      mode: 'full',
+      rootFingerprint: homeInit.rootFingerprint,
+      mdmHint: false,
+    });
+    const p2Init = initSync(p2, {
+      vault,
+      name: 'p2',
+      mode: 'full',
+      rootFingerprint: homeInit.rootFingerprint,
+      mdmHint: false,
+    });
+    enrollDevice(home, { pubkey: p1Init.publicDevice, mode: 'full' });
+    enrollDevice(home, { pubkey: p2Init.publicDevice, mode: 'full' });
+
+    // Ensure the lexicographically earlier deviceId gets the NEWER createdAt
+    // so naive device-id iteration order would pick the older file.
+    const [earlierDir, laterDir] =
+      p1Init.config.deviceId < p2Init.config.deviceId ? [p1, p2] : [p2, p1];
+
+    const newerText = 'Newer instructions from earlier-sorted device.\n';
+    const olderText = 'Older instructions from later-sorted device.\n';
+    fs.writeFileSync(
+      path.join(memoryDir(laterDir), INSTRUCTIONS_FILE),
+      olderText,
+      'utf-8'
+    );
+    pushSync(laterDir, { now: new Date('2026-12-01T10:00:00.000Z') });
+
+    fs.writeFileSync(
+      path.join(memoryDir(earlierDir), INSTRUCTIONS_FILE),
+      newerText,
+      'utf-8'
+    );
+    pushSync(earlierDir, { now: new Date('2026-12-01T12:00:00.000Z') });
+
+    const pull1 = pullSync(home, { now: new Date('2026-12-01T13:00:00.000Z') });
+    expect(pull1.instructionsUpdated).toBe(true);
+    expect(
+      fs.readFileSync(path.join(memoryDir(home), INSTRUCTIONS_FILE), 'utf-8')
+    ).toBe(newerText);
+
+    // Home edits instructions.md locally without pushing; peer pushes another update
+    const localEdit = 'Local unpushed edit on home.\n';
+    fs.writeFileSync(
+      path.join(memoryDir(home), INSTRUCTIONS_FILE),
+      localEdit,
+      'utf-8'
+    );
+    const remoteUpdate = 'Remote update competing with local unpushed edit.\n';
+    fs.writeFileSync(
+      path.join(memoryDir(earlierDir), INSTRUCTIONS_FILE),
+      remoteUpdate,
+      'utf-8'
+    );
+    pushSync(earlierDir, { now: new Date('2026-12-01T14:00:00.000Z') });
+
+    const pull2 = pullSync(home, { now: new Date('2026-12-01T15:00:00.000Z') });
+    expect(pull2.instructionsUpdated).toBe(false);
+    expect(pull2.quarantined).toBe(1);
+    expect(
+      fs.readFileSync(path.join(memoryDir(home), INSTRUCTIONS_FILE), 'utf-8')
+    ).toBe(localEdit);
+    expect(
+      readInbox(memoryDir(home)).some(
+        (i) =>
+          i.op === 'instructions' && /unpushed edits/i.test(String(i.reason))
+      )
+    ).toBe(true);
+
+    // Local edit is still dirty and gets pushed on next pushSync
+    const pushHome = pushSync(home, {
+      now: new Date('2026-12-01T16:00:00.000Z'),
+    });
+    expect(pushHome.batch?.hasInstructions).toBe(true);
   });
 });
