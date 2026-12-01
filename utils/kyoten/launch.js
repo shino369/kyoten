@@ -14,7 +14,6 @@ import path from 'path';
 import {
   CALLER_HARNESS_ENV,
   DSH_PATCH,
-  assertAgyAllowed,
   dshDirProblem,
 } from '../loop/adapters.js';
 import { findGitDirs } from '../memory/repo.js';
@@ -347,7 +346,6 @@ export function prepareLaunch({
   canRun,
   registry,
 }) {
-  assertAgyAllowed(agent, env, 'kyoten agy');
   if (agent === 'dsh') {
     const problem = dshDirProblem(home, platform);
     if (problem) throw new Error(problem);

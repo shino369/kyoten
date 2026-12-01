@@ -6,12 +6,9 @@ import {
   AGY_READ_SETTINGS,
   AGY_WRITE_SETTINGS,
   CALLER_HARNESS_ENV,
-  assertAgyAllowed,
   buildCommand,
   dshDirProblem,
-  foreignHarnessForAgy,
   installHint,
-  isAgyBinary,
   parseAgyStreamJson,
   runAgent,
 } from '../adapters.js';
@@ -589,32 +586,6 @@ describe('dshDirProblem', () => {
   );
 });
 
-describe('isAgyBinary', () => {
-  test.each([
-    ['agy', true],
-    ['AGY', true],
-    ['agy acp', true],
-    ['agy.exe', true],
-    ['agy.CMD', true],
-    ['agy.ps1', true],
-    ['C:\\tools\\agy.exe', true],
-    ['C:/tools/agy', true],
-    ['tools/agy.bat', true],
-    ['claude', false],
-    ['myagy', false],
-    ['agy.txt', false],
-    ['npx -y @antigravity/agy', true],
-    ['npx -y somepkg', false],
-    ['', false],
-  ])('should classify %j as %s', (bin, expected) => {
-    expect(isAgyBinary(bin)).toBe(expected);
-  });
-
-  test('should treat a missing value as not agy', () => {
-    expect(isAgyBinary(undefined)).toBe(false);
-  });
-});
-
 describe('runAgent', () => {
   const command = buildCommand({ agent: 'codex' });
   let clock = 0;
@@ -882,32 +853,24 @@ describe('runAgent', () => {
     ).toThrow(/dsh was not found.*\nFix: pass --bin/s);
   });
 
-  test('should block headless agy from foreign harnesses while allowing agy -> others', () => {
+  test('should allow headless agy from other harnesses and isolate KYOTEN_AGENT across harnesses', () => {
     const agyCmd = buildCommand({ agent: 'agy', mode: 'read' });
     const spawn = vi.fn(() => ({ status: 0, stdout: 'ok', stderr: '' }));
-    for (const env of [
-      { CLAUDE_CODE_SESSION_ID: 'cc-1' },
-      { CLAUDECODE: '1' },
-      { CODEX_THREAD_ID: 'cx-1' },
-      { CODEX_SESSION_ID: 'cx-2' },
-      { DSH_SESSION_ID: 'dsh-1' },
-      { OPENCODE: '1' },
-      { KYOTEN_AGENT: 'dscc' },
-      { [CALLER_HARNESS_ENV]: 'codex' },
-      { ANTIGRAVITY_CONVERSATION_ID: 'agy-1', CLAUDECODE: '1' },
-    ]) {
-      expect(() =>
-        runAgent({
-          command: agyCmd,
-          cwd: '/wt',
-          prompt: 'p',
-          timeoutMs: 1000,
-          env,
-          spawn,
-        })
-      ).toThrow(/Terms of Service/);
-    }
-    expect(spawn).not.toHaveBeenCalled();
+    const callEnv = (/** @type {number} */ n) =>
+      /** @type {any} */ (spawn.mock.calls[n])?.[2]?.env;
+
+    // Foreign harness -> agy is allowed, strips foreign session markers and KYOTEN_AGENT.
+    runAgent({
+      command: agyCmd,
+      cwd: '/wt',
+      prompt: 'p',
+      timeoutMs: 1000,
+      env: { CLAUDE_CODE_SESSION_ID: 'cc-1', KYOTEN_AGENT: 'dscc' },
+      spawn,
+    });
+    expect(callEnv(0).KYOTEN_AGENT).toBeUndefined();
+    expect(callEnv(0).CLAUDE_CODE_SESSION_ID).toBeUndefined();
+    expect(callEnv(0)[CALLER_HARNESS_ENV]).toBe('agy');
 
     // agy -> others is allowed, and does not leak KYOTEN_AGENT=agy to the child.
     runAgent({
@@ -918,11 +881,8 @@ describe('runAgent', () => {
       env: { ANTIGRAVITY_CONVERSATION_ID: 'agy-1', KYOTEN_AGENT: 'agy' },
       spawn,
     });
-    expect(spawn).toHaveBeenCalledTimes(1);
-    const callEnv = (/** @type {number} */ n) =>
-      /** @type {any} */ (spawn.mock.calls[n])?.[2]?.env;
-    expect(callEnv(0).KYOTEN_AGENT).toBeUndefined();
-    expect(callEnv(0)[CALLER_HARNESS_ENV]).toBe('codex');
+    expect(callEnv(1).KYOTEN_AGENT).toBeUndefined();
+    expect(callEnv(1)[CALLER_HARNESS_ENV]).toBe('codex');
 
     // dscc -> claude keeps KYOTEN_AGENT=dscc; agy -> agy keeps KYOTEN_AGENT=agy.
     runAgent({
@@ -933,7 +893,7 @@ describe('runAgent', () => {
       env: { KYOTEN_AGENT: 'dscc' },
       spawn,
     });
-    expect(callEnv(1).KYOTEN_AGENT).toBe('dscc');
+    expect(callEnv(2).KYOTEN_AGENT).toBe('dscc');
 
     runAgent({
       command: agyCmd,
@@ -943,36 +903,11 @@ describe('runAgent', () => {
       env: { ANTIGRAVITY_CONVERSATION_ID: 'agy-1', KYOTEN_AGENT: 'agy' },
       spawn,
     });
-    expect(callEnv(2).KYOTEN_AGENT).toBe('agy');
-    expect(foreignHarnessForAgy({})).toBeNull();
-    expect(
-      foreignHarnessForAgy({
-        ANTIGRAVITY_CONVERSATION_ID: 'agy-1',
-        KYOTEN_AGENT: 'agy',
-        [CALLER_HARNESS_ENV]: 'agy',
-      })
-    ).toBeNull();
-    expect(() => assertAgyAllowed('codex', { CLAUDECODE: '1' })).not.toThrow();
+    expect(callEnv(3).KYOTEN_AGENT).toBe('agy');
+    expect(callEnv(3)[CALLER_HARNESS_ENV]).toBe('agy');
   });
 
-  test('should block an agy executable passed with --bin from a foreign harness', () => {
-    const spawn = vi.fn(() => ({ status: 0, stdout: '', stderr: '' }));
-    for (const bin of ['agy', 'agy acp', 'AGY.EXE', 'C:\\tools\\agy.cmd']) {
-      expect(() =>
-        runAgent({
-          command: buildCommand({ agent: 'claude', bin }),
-          cwd: '/wt',
-          prompt: 'p',
-          timeoutMs: 1000,
-          env: { CLAUDE_CODE_SESSION_ID: 'cc-1' },
-          spawn,
-        })
-      ).toThrow(/Terms of Service/);
-    }
-    expect(spawn).not.toHaveBeenCalled();
-  });
-
-  test('should not treat another executable passed with --bin as agy', () => {
+  test('should strip CLAUDECODE when spawning a custom --bin executable', () => {
     const spawn = vi.fn(() => ({ status: 0, stdout: '', stderr: '' }));
     runAgent({
       command: buildCommand({ agent: 'claude', bin: 'myclaude' }),

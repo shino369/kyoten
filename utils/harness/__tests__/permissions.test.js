@@ -658,7 +658,7 @@ describe('the committed rules', () => {
     ).toBe(renderCodexRules(readPermissions(settings)));
   });
 
-  test('should deny headless agy and agy acp commands in settings and Codex rules', () => {
+  test('should allow headless agy and agy acp commands in settings and Codex rules', () => {
     const settings = JSON.parse(
       fs.readFileSync(path.join(ROOT_DIR, '.claude/settings.json'), 'utf-8')
     );
@@ -679,16 +679,12 @@ describe('the committed rules', () => {
           perms,
           { harness: 'dsh', ...where }
         )
-      ).toMatchObject({
-        decision: 'deny',
-        reason: expect.stringContaining('Terms of Service'),
-      });
+      ).toBeNull();
     }
     const codexRules = fs.readFileSync(
       path.join(ROOT_DIR, '.codex/rules/workspace.rules'),
       'utf-8'
     );
-    expect(codexRules).toContain('pattern = ["agy"]');
-    expect(codexRules).toContain('decision = "forbidden"');
+    expect(codexRules).not.toContain('pattern = ["agy"]');
   });
 });

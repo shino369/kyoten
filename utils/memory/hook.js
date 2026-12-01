@@ -37,7 +37,7 @@ import {
   agyInjectOutput,
   normalizeHookInput,
 } from '../harness/input.js';
-import { CALLER_HARNESS_ENV, foreignHarnessForAgy } from '../loop/adapters.js';
+import { CALLER_HARNESS_ENV } from '../loop/adapters.js';
 import { runIfMain } from '../module-runner.js';
 import {
   SESSION_ID_RE,
@@ -46,7 +46,6 @@ import {
   writeFileAtomic,
 } from '../task/store.js';
 import { ROOT_DIR } from '../workspace-config.js';
-import { CALL_AGENTS } from './agent-call.js';
 import { memoryPolicyKey, readConfig, savingOff } from './config.js';
 import {
   consolidationAgent,
@@ -460,8 +459,8 @@ function triggerOutput(store, harness, matches) {
 }
 
 /**
- * One-line warning when consolidation is due but cannot run automatically from
- * this session (either blocked by Antigravity ToS or turned off for this agent).
+ * One-line warning when consolidation is due but auto-consolidation is turned
+ * off for this agent.
  *
  * @param {'weekly' | 'over budget' | null} due
  * @param {import('./config.js').MemoryConfig} config
@@ -472,16 +471,6 @@ function consolidationNotice(due, config, workerEnv) {
   if (!due) return null;
   const agent = consolidationAgent(config, workerEnv);
   if (agent === null) return null;
-  if (agent === 'agy') {
-    const caller = foreignHarnessForAgy(workerEnv);
-    if (caller) {
-      const alt =
-        CALL_AGENTS.includes(/** @type {any} */ (caller)) && caller !== 'agy'
-          ? caller
-          : 'claude';
-      return `[Memory] Consolidation is due (${due}), but it is configured for agy and cannot run from ${caller} (Antigravity ToS). Fix: pnpm memory set --extract-agent ${alt} — or run from an agy session or plain terminal.`;
-    }
-  }
   const policyKey = consolidationPolicyKey(agent, workerEnv);
   if (!config.autoConsolidate[policyKey]) {
     return `[Memory] Consolidation is due (${due}), but auto-consolidation is off for ${policyKey}. Fix: pnpm memory set --auto-consolidate ${policyKey}=on — or run once: pnpm memory consolidate --allow-cross-side`;

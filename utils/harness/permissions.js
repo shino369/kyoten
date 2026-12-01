@@ -24,7 +24,6 @@ const RULE_RE = /^(\w+)\((.*)\)$/;
 const ALTERNATIVES = {
   rm: 'Use pnpm task rm <path> instead: it moves files to tasks/.trash/ (AGENTS.md §1).',
   npm: 'Use pnpm instead (AGENTS.md §1).',
-  agy: 'Calling agy (headless or agy acp) from another agent harness is forbidden by Google Antigravity Terms of Service (AGENTS.md §1).',
 };
 const DENIED =
   'Not allowed in this workspace (.claude/settings.json permissions.deny; AGENTS.md §1).';
@@ -546,11 +545,9 @@ export function guardDecision(
     return protectedFile(permissions.deny.read, 'Read');
   if (event.kind !== 'shell' || (harness !== 'dsh' && harness !== 'agy'))
     return null;
-  const denyCommands =
-    harness === 'agy'
-      ? permissions.deny.commands.filter((prefix) => prefix[0] !== 'agy')
-      : permissions.deny.commands;
-  const denied = commandMatch(event.command, denyCommands, { platform });
+  const denied = commandMatch(event.command, permissions.deny.commands, {
+    platform,
+  });
   if (denied) return { decision: 'deny', reason: justification(denied) };
   return commandMatch(event.command, permissions.ask.commands, { platform })
     ? { decision: 'ask', reason: ASK }

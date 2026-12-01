@@ -8,7 +8,7 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { foreignHarnessForAgy, runAgent } from '../loop/adapters.js';
+import { runAgent } from '../loop/adapters.js';
 import { CALL_AGENTS } from './agent-call.js';
 import {
   applyImport,
@@ -1180,7 +1180,7 @@ export const COMMANDS = {
       throw new Error('consolidate does not take positional arguments.');
     }
     if (options.agent !== undefined) {
-      validateConsolidateAgent(options.agent, deps.env);
+      validateConsolidateAgent(options.agent);
     }
     if (!fs.existsSync(dirOf(deps))) {
       throw new Error('Memory is not set up. Fix: pnpm memory init');
@@ -1319,8 +1319,6 @@ export const COMMANDS = {
         : consolidationPolicyKey(consolidateCli, deps.env);
     const autoEnabled =
       policyKey === null ? null : core.config.autoConsolidate[policyKey];
-    const tosBlockedBy =
-      consolidateCli === 'agy' ? foreignHarnessForAgy(deps.env) : null;
     const callSide =
       consolidateCli === null ? null : agentSide(consolidateCli, deps.env);
     const consolidation = {
@@ -1328,7 +1326,6 @@ export const COMMANDS = {
       due: consolidationDue(deps.rootDir, { now }),
       agent: policyKey,
       autoEnabled,
-      tosBlockedBy,
       foreign:
         autoEnabled === false && callSide && callSide !== 'normal'
           ? prepareConsolidation(deps.rootDir, callSide, now).foreign
@@ -1390,7 +1387,7 @@ export const COMMANDS = {
             ? [`Fix: pnpm memory set --auto-extract ${policyKey}=on`]
             : []),
           `Extraction: ${plural(extraction.queued, 'session')} queued; ${lastRun}`,
-          `Consolidation: ${consolidation.last ? `last ${localTime(consolidation.last)}` : 'not yet'}${consolidation.due ? `; due (${consolidation.due})` : ''}${consolidation.agent === null ? '; multiple agent harnesses (choose --agent for manual runs)' : ''}${consolidation.autoEnabled === false ? `; auto-consolidation off for ${consolidation.agent} (pnpm memory set --auto-consolidate ${consolidation.agent}=on or --allow-cross-side)` : ''}${consolidation.tosBlockedBy ? `; agy blocked from ${consolidation.tosBlockedBy} (ToS)` : ''}${consolidation.foreign.length > 0 ? `; notes from ${consolidation.foreign.join(', ')} need --allow-cross-side` : ''}`,
+          `Consolidation: ${consolidation.last ? `last ${localTime(consolidation.last)}` : 'not yet'}${consolidation.due ? `; due (${consolidation.due})` : ''}${consolidation.agent === null ? '; multiple agent harnesses (choose --agent for manual runs)' : ''}${consolidation.autoEnabled === false ? `; auto-consolidation off for ${consolidation.agent} (pnpm memory set --auto-consolidate ${consolidation.agent}=on or --allow-cross-side)` : ''}${consolidation.foreign.length > 0 ? `; notes from ${consolidation.foreign.join(', ')} need --allow-cross-side` : ''}`,
           ...(extraction.inbox > 0
             ? [
                 `Inbox: ${plural(extraction.inbox, 'change')} held for review (pnpm memory inbox)`,

@@ -1,6 +1,6 @@
 /** Shared command, provider environment, and redaction for headless calls. */
 import os from 'os';
-import { buildCommand, assertAgyAllowed } from './adapters.js';
+import { buildCommand } from './adapters.js';
 import { TOKEN_KEYS, dsccEnv, profilePath } from '../kyoten/dscc.js';
 import { REDACTED, redactSecrets } from '../redact.js';
 import { commandFor } from '../tools/registry.js';
@@ -205,7 +205,6 @@ export function prepareAgentExecution({
   const argv = !bin && rootDir ? commandFor(rootDir, adapter) : null;
   const prepared =
     command ?? buildCommand({ agent: adapter, bin, argv, mode, model, effort });
-  assertAgyAllowed(prepared.agent, env, 'headless agy', prepared.bin);
   let effectiveEnv = env;
   /** @type {string[]} */
   let credentials = [];

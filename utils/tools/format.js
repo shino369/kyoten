@@ -1,6 +1,7 @@
 /**
  * Text output for `pnpm tools` and the one-line summary in the session brief.
  */
+import { ALL_AGENTS } from '../loop/adapters.js';
 import { installHint } from './catalog.js';
 import { KINDS } from './registry.js';
 
@@ -34,16 +35,10 @@ export function toolsLine(registry) {
   const groups = KINDS.map((kind) => {
     const names = registry.tools
       .filter((t) => t.kind === kind)
-      .map((t) =>
-        !t.ok
-          ? `${t.name} (broken)`
-          : kind === 'agent' && t.name === 'agy'
-            ? 'agy (interactive only)'
-            : t.name
-      );
+      .map((t) => `${t.name}${t.ok ? '' : ' (broken)'}`);
     return names.length > 0 ? `${KIND_LABELS[kind]} ${names.join(', ')}` : '';
   }).filter(Boolean);
-  const line = `Tools: ${groups.join(' · ')} (pnpm tools list; call another agent: pnpm agent ask --agent claude|codex|dsh|dscc "…")`;
+  const line = `Tools: ${groups.join(' · ')} (pnpm tools list; call another agent: pnpm agent ask --agent ${ALL_AGENTS.join('|')} "…")`;
   return line.length > LINE_LIMIT ? `${line.slice(0, LINE_LIMIT - 1)}…` : line;
 }
 

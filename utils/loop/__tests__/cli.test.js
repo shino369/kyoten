@@ -333,21 +333,22 @@ describe('main', () => {
       );
     });
 
-    test('should refuse agy from foreign harnesses and as reviewer for another agent, while allowing agy -> codex', () => {
+    test('should allow agy from foreign harnesses and as reviewer for another agent as well as agy -> codex', () => {
       seedCode(repo);
-      expect(() =>
-        run(['--agent', 'agy', '--dry-run'], {
-          env: { CLAUDE_CODE_SESSION_ID: 'cc-1' },
-        })
-      ).toThrow(/Terms of Service/);
-      expect(() =>
-        run(['--agent', 'claude', '--bin', 'agy', '--dry-run'], {
-          env: { CLAUDE_CODE_SESSION_ID: 'cc-1' },
-        })
-      ).toThrow(/Terms of Service/);
-      expect(() =>
-        run(['--agent', 'codex', '--review', '--reviewer', 'agy', '--dry-run'])
-      ).toThrow(/Terms of Service/);
+      const fromClaude = run(['--agent', 'agy', '--dry-run'], {
+        env: { CLAUDE_CODE_SESSION_ID: 'cc-1' },
+      });
+      expect(fromClaude.code).toBe(0);
+      const asReviewer = run([
+        '--agent',
+        'codex',
+        '--review',
+        '--reviewer',
+        'agy',
+        '--dry-run',
+      ]);
+      expect(asReviewer.code).toBe(0);
+      expect(asReviewer.out).toContain('Review: reviewer + triage: agy');
       const { code, out } = run(
         ['--agent', 'agy', '--review', '--reviewer', 'codex', '--dry-run'],
         { env: { ANTIGRAVITY_CONVERSATION_ID: 'agy-1', KYOTEN_AGENT: 'agy' } }

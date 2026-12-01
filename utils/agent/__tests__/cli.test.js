@@ -295,11 +295,13 @@ describe('main', () => {
     );
   });
 
-  test('should refuse --agent agy (others -> agy blocked) and allow agy -> others', () => {
-    expect(HELP).not.toContain('claude|codex|dsh|agy');
-    expect(() => run(['ask', '--agent', 'agy', 'hi'])).toThrow(
-      /Terms of Service.*\nFix: use --agent claude\|codex\|dsh/s
-    );
+  test('should allow --agent agy from another harness as well as agy -> others', () => {
+    expect(HELP).toContain('claude|codex|dsh|agy|dscc');
+    const agyRes = run(['ask', '--agent', 'agy', 'hi'], {
+      env: { HOME: '/home/t', CLAUDE_CODE_SESSION_ID: 'cc-1' },
+    });
+    expect(agyRes.code).toBe(0);
+    expect(agyRes.runAgent).toHaveBeenCalledTimes(1);
     const { code, runAgent } = run(['ask', '--agent', 'codex', 'hi'], {
       env: {
         HOME: '/home/t',

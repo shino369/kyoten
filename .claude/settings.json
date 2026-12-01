@@ -87,8 +87,7 @@
       "Bash(git clean -fd:*)",
       "Bash(git branch -D:*)",
       "Bash(git tag -d:*)",
-      "Bash(pnpm publish:*)",
-      "Bash(agy:*)"
+      "Bash(pnpm publish:*)"
     ],
     "additionalDirectories": []
   },

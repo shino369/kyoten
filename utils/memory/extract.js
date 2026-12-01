@@ -22,10 +22,7 @@
 import fs from 'fs';
 import os from 'os';
 import { answerOf } from '../agent/cli.js';
-import {
-  runAgent as defaultRunAgent,
-  foreignHarnessForAgy,
-} from '../loop/adapters.js';
+import { runAgent as defaultRunAgent } from '../loop/adapters.js';
 import { redactSecrets } from '../redact.js';
 import { ROOT_DIR } from '../workspace-config.js';
 import {
@@ -622,9 +619,7 @@ function deferredMessage(run, name) {
     return `Deferred the consolidation: notes from ${run.foreign.join(', ')} would go to the selected provider (${run.side ?? 'this side'}).`;
   }
   if (run.side === 'agy') {
-    return run.caller
-      ? `Deferred ${name}: it uses agy, which cannot be called from another agent harness (${run.caller}); run this from an agy session or a plain terminal.`
-      : `Deferred ${name}: it ran on agy; run this from an agy session.`;
+    return `Deferred ${name}: it ran on agy; run this from an agy session.`;
   }
   return run.side === 'dscc'
     ? `Deferred ${name}: it ran on dscc; run this from a dscc session.`
@@ -633,11 +628,9 @@ function deferredMessage(run, name) {
 
 /**
  * The run for a job that cannot run from this worker's environment (nothing
- * is changed or journaled), or null when it may go ahead:
- * - `agy` is deferred when triggered from another agent harness (Google
- *   Antigravity Terms of Service forbid `others -> agy`).
- * - `claude` sends transcripts to whatever provider its environment names,
- *   so dscc and non-dscc sessions stay on their own side.
+ * is changed or journaled), or null when it may go ahead: `claude` sends
+ * transcripts to whatever provider its environment names, so dscc and
+ * non-dscc sessions stay on their own side.
  *
  * @param {string} agent the agent that would make the call
  * @param {string | null} kyotenAgent the side of the transcript (null: not dscc)
@@ -646,11 +639,6 @@ function deferredMessage(run, name) {
  * @returns {Run | null}
  */
 export function deferredRun(agent, kyotenAgent, env, base) {
-  if (agent === 'agy') {
-    const caller = foreignHarnessForAgy(env);
-    if (caller) return { ...base, status: 'deferred', side: 'agy', caller };
-    return null;
-  }
   if (agent !== 'claude' || sameProviderSide(kyotenAgent, env)) return null;
   return {
     ...base,

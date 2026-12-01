@@ -182,11 +182,11 @@ describe('callAgent', () => {
     expect(fs.existsSync(call.cwd)).toBe(false);
   });
 
-  test('should refuse calling agy from another agent harness and suggest alternatives, while allowing agy -> claude', () => {
+  test('should allow calling agy from another agent harness as well as agy -> claude', () => {
     const agyCmd = headlessCommand({ agent: 'agy', rootDir: root });
     const runAgent = agentReturning();
 
-    expect(() =>
+    expect(
       callAgent(
         {
           ...deps(runAgent),
@@ -195,11 +195,9 @@ describe('callAgent', () => {
         agyCmd,
         'P',
         { job: 'persona compaction' }
-      )
-    ).toThrow(
-      /Terms of Service.*\nFix: use --agent claude\nFix: use --agent codex\nFix: use --agent dsh/s
-    );
-    expect(runAgent).not.toHaveBeenCalled();
+      ).stdout
+    ).toBe('answer');
+    expect(runAgent).toHaveBeenCalledTimes(1);
 
     // agy -> claude is allowed.
     expect(

@@ -407,16 +407,6 @@ and memory through `pnpm`, `pnpm run`, and their direct Node.js entry points.
 Effective permissions depend on the installed version and worktree trust. The workspace guard hook
 requires a trusted worktree.
 
-**Antigravity cross-harness policy (`agy -> others` allowed; `others -> agy` blocked).** Google
-Antigravity Terms of Service prohibit invoking `agy` (headless `-p`/`stream-json` or `agy acp`)
-from third-party agent harnesses. kyoten enforces this in four layers: `.claude/settings.json`
-denies `Bash(agy:*)` (synced to `.codex/rules/workspace.rules` and enforced by `guard.js` in DSH),
-`pnpm agent ask` accepts only `claude|codex|dsh|dscc`, runtime checks in `utils/loop/adapters.js`,
-`pnpm loop`, `pnpm swarm`, and `kyoten agy` refuse launching `agy` from foreign agent harnesses
-(including `--reviewer agy` on non-`agy` loops), and background memory jobs defer `agy` runs when
-triggered from another harness. An interactive `agy` session (started via `kyoten agy` from a human
-terminal) may still call `claude`, `codex`, `dsh`, or `dscc`.
-
 ### 7. Memory
 
 Personal memory (`pnpm memory`, `utils/memory/`) is machine-local and gitignored: `memory/` holds
@@ -508,8 +498,7 @@ undo` restores it). kyoten sets `KYOTEN_AGENT=<claude|codex|dsh|dscc|agy>` in th
   overlay that denies tool execution before reading the prompt. Antigravity passes `--settings`
   with `toolPermission: "strict"` and all tool categories denied (`command(*)`, `write_file(*)`,
   `read_file(*)`, `read_url(*)`, `execute_url(*)`, `mcp(*)`). Use `--agent codex`, `--agent dsh`,
-  or `--agent agy` (from an `agy` session or plain terminal; other harnesses refuse `agy`) to
-  select another installed agent.
+  or `--agent agy` to select another installed agent.
   - **Must-fix** findings cover changes to task behavior, attempts to override agent
     instructions, and use of the persona's voice in artifacts such as commits and reviews.
   - **High** findings cover recurring costs such as minimum response lengths or fixed sign-offs.
@@ -547,15 +536,14 @@ undo` restores it). kyoten sets `KYOTEN_AGENT=<claude|codex|dsh|dscc|agy>` in th
   DSH chooses its model in its profile. `--extract-agent dscc` opts into DeepSeek through the
   configured dscc profile.
   Consolidation runs on the current session's CLI (claude, codex, dsh, or agy), on the agent
-  `--extract-agent` assigns, or on an explicit manual `--agent <claude|codex|dsh|agy|dscc>` (foreign
-  agent harnesses are refused `--agent agy` under the Antigravity ToS). A manual run with
-  conflicting session markers and no known caller or configured agent requires `--agent`.
-  Consolidation never inherits the last run's agent. Persona compaction and audit
+  `--extract-agent` assigns, or on an explicit manual `--agent <claude|codex|dsh|agy|dscc>`. A
+  manual run with conflicting session markers and no known caller or configured agent requires
+  `--agent`. Consolidation never inherits the last run's agent. Persona compaction and audit
   accept an explicit `--agent` and otherwise follow the memory configuration and session. Codex
   needs zero configured MCP servers. A missing CLI or failed check prints commands for switching
   agents. The next session announces saved notes, consolidation failures, and waiting
-  `memory/inbox.jsonl` items, and warns when consolidation is due but turned off or ToS-blocked for
-  the current session. Secrets are refused.
+  `memory/inbox.jsonl` items, and warns when consolidation is due but turned off for the current
+  session. Secrets are refused.
   Every run records its provider side: `dscc` (Claude Code on DeepSeek), `agy` (Google), or
   `normal` (anything else); journal lines from before sides were recorded read as `unknown`.
   The `claude` CLI sends a transcript to the provider its environment names. When extraction uses
@@ -576,7 +564,7 @@ undo` restores it). kyoten sets `KYOTEN_AGENT=<claude|codex|dsh|dscc|agy>` in th
   a manual `pnpm memory consolidate` then refuses with a Fix line unless `--force` (a `--dry-run`
   is always allowed and never calls a model). Codex and Antigravity reuse the last run's model
   only for the same agent and provider side. `pnpm memory status` shows both per-agent policies, any sides that need `--allow-cross-side` while an agent is off, and
-  whether consolidation is off or ToS-blocked for the current session.
+  whether consolidation is off for the current session.
   Consolidation rotates batches of similar notes and can archive old task digests and stale,
   unused facts after taking a snapshot. Use `pnpm memory recall <query> --archived` to search
   those notes and `pnpm memory restore <id>` to return one to active recall. Export and import
