@@ -19,7 +19,9 @@ import {
   hasLegacyCore,
   initLocal,
   instructionsText,
+  isLegacyInstructions,
   legacyInstructions,
+  legacyInstructionsFile,
   migrateLegacy,
   renderCore,
   renderStored,
@@ -329,10 +331,37 @@ describe('legacyInstructions', () => {
     );
   });
 
+  test('should keep instructions written after the core block', () => {
+    const text = `# AGENTS.local.md\n\n## Instructions\n\nBe brief.\n\n${CORE_START}\n## Memory\n${CORE_END}\n\nUse pnpm.\n`;
+
+    expect(legacyInstructions(text)).toBe('Be brief.\n\nUse pnpm.');
+  });
+
   test('should find nothing in the untouched template', () => {
     const template = `# AGENTS.local.md\n\nInstructions for every agent.\n\n## Instructions\n\n<!-- Your own instructions go here. -->\n\n${CORE_START}\n${CORE_END}\n`;
 
     expect(legacyInstructions(template)).toBe('');
+  });
+});
+
+describe('isLegacyInstructions', () => {
+  test('should know the exported part of an older AGENTS.local.md by its title', () => {
+    expect(isLegacyInstructions('\n# AGENTS.local.md\n\nBe brief.\n')).toBe(
+      true
+    );
+  });
+
+  test('should not take a current file with an Instructions heading for one', () => {
+    expect(isLegacyInstructions('Use pnpm.\n\n## Instructions\n')).toBe(false);
+    expect(isLegacyInstructions('')).toBe(false);
+  });
+});
+
+describe('legacyInstructionsFile', () => {
+  test('should put the legacy instructions under the template comment', () => {
+    expect(legacyInstructionsFile('# AGENTS.local.md\n\nBe brief.\n')).toBe(
+      `${INSTRUCTIONS_TEMPLATE}\nBe brief.\n`
+    );
   });
 });
 

@@ -274,6 +274,38 @@ describe('undoLast', () => {
     expect(fs.readFileSync(agents, 'utf-8')).toContain('Edited after.');
   });
 
+  test('should restore the instructions from a legacy import snapshot', () => {
+    const snapshot = takeSnapshot(root, { reason: 'import', now: JOB });
+    // An older kyoten kept the instructions in AGENTS.local.md.
+    fs.writeFileSync(
+      path.join(snapshot.dir, 'AGENTS.local.md'),
+      '# AGENTS.local.md\n\n## Instructions\n\nMy own rule.\n\n<!-- memory:start -->\n<!-- memory:end -->\n'
+    );
+    const meta = path.join(snapshot.dir, 'meta.json');
+    const data = JSON.parse(fs.readFileSync(meta, 'utf-8'));
+    fs.writeFileSync(
+      meta,
+      JSON.stringify({
+        ...data,
+        files: [
+          ...data.files.filter(
+            (/** @type {string} */ file) =>
+              file !== `memory/${INSTRUCTIONS_FILE}`
+          ),
+          'AGENTS.local.md',
+        ],
+      })
+    );
+    fs.writeFileSync(path.join(dir, INSTRUCTIONS_FILE), 'Imported rule.\n');
+
+    undoLast(root, { now: LATER });
+
+    const text = fs.readFileSync(path.join(dir, INSTRUCTIONS_FILE), 'utf-8');
+    expect(text).toContain('My own rule.');
+    expect(text).not.toContain('Imported rule.');
+    expect(fs.existsSync(path.join(root, 'AGENTS.local.md'))).toBe(false);
+  });
+
   test('should keep the instructions file of an import that had none', () => {
     fs.rmSync(path.join(dir, INSTRUCTIONS_FILE));
     takeSnapshot(root, { reason: 'import', now: JOB });

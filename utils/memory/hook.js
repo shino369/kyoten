@@ -97,9 +97,21 @@ const BLOCKING_HARNESSES = new Set(['claude', 'codex']);
 /** Repeated at every typed prompt, so progress notes keep the persona. */
 export const PERSONA_REMINDER =
   '[Persona] Every message to the user, progress notes between tool calls included, follows the Personalization section.';
-/** A legacy local file loads the core block a second time. */
-export const LEGACY_NOTICE =
-  '[Memory] AGENTS.local.md or CLAUDE.local.md is left from an older kyoten and loads memory and a persona a second time; the block from this hook is the current one. Fix: pnpm memory init (moves your instructions to memory/instructions.md)';
+/** A session that loaded a persona before personalization was paused. */
+export const PERSONALIZATION_OFF =
+  '[Persona] Workspace memory personalization is off. Disregard the Personalization section and persona reminders shown earlier in this session.';
+/**
+ * A legacy local file loads the core block a second time. `pnpm memory init`
+ * migrates the main checkout; a linked worktree only holds stale copies.
+ *
+ * @param {boolean} worktree
+ */
+export const legacyNotice = (worktree) =>
+  `[Memory] AGENTS.local.md or CLAUDE.local.md is left from an older kyoten and loads memory and a persona a second time; the block from this hook is the current one. Fix: ${
+    worktree
+      ? 'pnpm task rm AGENTS.local.md CLAUDE.local.md in this worktree (the main checkout keeps the memory)'
+      : 'pnpm memory init (moves your instructions to memory/instructions.md)'
+  }`;
 /** The harness each KYOTEN_AGENT value runs in. */
 const AGENT_HARNESS = /** @type {Record<string, Harness>} */ ({
   claude: 'claude',
@@ -297,7 +309,7 @@ export function failureText(input) {
 function personaReminder(dir, agent) {
   let settings;
   try {
-    if (!readConfig(dir).personalizationEnabled) return '';
+    if (!readConfig(dir).personalizationEnabled) return PERSONALIZATION_OFF;
     settings =
       agentPersonalization(dir, personaKeyFor(agent)) ??
       readPersonalization(dir);
@@ -540,7 +552,7 @@ export function handleHook(
     const off = savingOff(config, session);
     const parts = [
       startupMemory(home, config, sessionAgent(env[AGENT_ENV], harness)),
-      hasLegacyCore(rootDir) ? LEGACY_NOTICE : '',
+      hasLegacyCore(rootDir) ? legacyNotice(rootDir !== home) : '',
       ...(off
         ? [
             `[Memory] Saving to memory is off ${off === 'global' ? 'everywhere' : 'for this session'}: do not save notes (pnpm memory add) unless the user asks; recall still works.`,

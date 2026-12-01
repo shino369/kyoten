@@ -13,7 +13,8 @@ import { runWorker } from '../extract.js';
 import { CALLER_HARNESS_ENV } from '../../loop/adapters.js';
 import {
   ERROR_CHARS,
-  LEGACY_NOTICE,
+  PERSONALIZATION_OFF,
+  legacyNotice,
   PERSONA_REMINDER,
   REMINDER_LANGUAGE_CHARS,
   SESSION_MAX_AGE_MS,
@@ -274,8 +275,9 @@ describe('persona reminder', () => {
       expect(startup).not.toMatch(/personalization is off/i);
       expect(startup).not.toContain('## Personalization');
 
+      // A session that loaded the persona before the pause is told to drop it.
       const next = submit();
-      expect(next).not.toMatch(/personalization is off/i);
+      expect(next).toContain(PERSONALIZATION_OFF);
       expect(next).not.toContain(PERSONA_REMINDER);
       expect(next).not.toContain('日本語');
       expect(next).toContain(RECALL_HEADER);
@@ -745,7 +747,7 @@ describe('SessionStart', () => {
     test('should add the notice for a legacy AGENTS.local.md with markers', () => {
       fs.writeFileSync(path.join(root, AGENTS_LOCAL_FILE), legacyCore);
 
-      expect(context(start('startup'))).toContain(LEGACY_NOTICE);
+      expect(context(start('startup'))).toContain(legacyNotice(false));
     });
 
     test('should add the notice when CLAUDE.local.md imports AGENTS.local.md', () => {
@@ -754,17 +756,34 @@ describe('SessionStart', () => {
         '# Local\n@AGENTS.local.md\n'
       );
 
-      expect(context(start('startup'))).toContain(LEGACY_NOTICE);
+      expect(context(start('startup'))).toContain(legacyNotice(false));
+    });
+
+    test('should point a linked worktree at its own stale copies', () => {
+      initLocal(root);
+      const worktree = linkedWorktree();
+      fs.writeFileSync(path.join(worktree, AGENTS_LOCAL_FILE), legacyCore);
+
+      const output = startLinked(worktree, 'claude');
+
+      expect(output).toContain(legacyNotice(true));
+      expect(legacyNotice(true)).toMatch(
+        /Fix: pnpm task rm AGENTS\.local\.md CLAUDE\.local\.md in this worktree/
+      );
+    });
+
+    test('should point the main checkout at pnpm memory init', () => {
+      expect(legacyNotice(false)).toMatch(/Fix: pnpm memory init/);
     });
 
     test('should not add the notice without legacy files', () => {
-      expect(context(start('startup'))).not.toContain(LEGACY_NOTICE);
+      expect(context(start('startup'))).not.toContain(legacyNotice(false));
     });
 
     test('should not add the notice for an AGENTS.local.md without markers', () => {
       fs.writeFileSync(path.join(root, AGENTS_LOCAL_FILE), '# Mine\n');
 
-      expect(context(start('startup'))).not.toContain(LEGACY_NOTICE);
+      expect(context(start('startup'))).not.toContain(legacyNotice(false));
     });
   });
 
@@ -1755,7 +1774,7 @@ describe('per-agent personas', () => {
       expect(text).not.toContain('## Personalization');
       expect(text).not.toContain('Own persona.');
       expect(text).not.toContain('Default persona.');
-      expect(promptAs(agent)).toBe('');
+      expect(promptAs(agent)).toBe(PERSONALIZATION_OFF);
     }
   );
 

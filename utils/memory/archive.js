@@ -37,9 +37,10 @@ import {
   CORE_END,
   CORE_START,
   INSTRUCTIONS_FILE,
-  INSTRUCTIONS_TEMPLATE,
   instructionsText,
+  isLegacyInstructions,
   legacyInstructions,
+  legacyInstructionsFile,
 } from './render.js';
 import { takeSnapshot } from './snapshot.js';
 import {
@@ -141,18 +142,9 @@ export function parseParts(value) {
  * @param {string} text
  */
 export function importedInstructions(text) {
-  const legacy = /^#{1,2} (AGENTS\.local\.md|Instructions)\s*$/m.test(text);
-  return legacy ? fromLegacy(text) : `${text.trimEnd()}\n`;
-}
-
-/**
- * memory/instructions.md for the user's part of a legacy AGENTS.local.md.
- *
- * @param {string} text
- */
-function fromLegacy(text) {
-  const own = legacyInstructions(text);
-  return own ? `${INSTRUCTIONS_TEMPLATE}\n${own}\n` : INSTRUCTIONS_TEMPLATE;
+  return isLegacyInstructions(text)
+    ? legacyInstructionsFile(text)
+    : `${text.trimEnd()}\n`;
 }
 
 /**
@@ -215,7 +207,8 @@ export function collectExport(rootDir, { parts, tasks }) {
     }
     const own = readIfExists(path.join(dir, INSTRUCTIONS_FILE));
     const legacy = readIfExists(path.join(rootDir, AGENTS_LOCAL_FILE));
-    const text = own ?? (legacy === null ? null : fromLegacy(legacy));
+    const text =
+      own ?? (legacy === null ? null : legacyInstructionsFile(legacy));
     if (text !== null) {
       files.push({ path: INSTRUCTIONS_PATH, data: Buffer.from(text) });
     }
@@ -663,9 +656,14 @@ function planInstructions(rootDir, archive, replace, warnings) {
     return none;
   }
   const file = importedInstructions(text);
-  const local = instructionsText(
-    readIfExists(path.join(memoryDir(rootDir), INSTRUCTIONS_FILE))
-  );
+  // A checkout not migrated yet keeps its instructions in AGENTS.local.md.
+  const local =
+    instructionsText(
+      readIfExists(path.join(memoryDir(rootDir), INSTRUCTIONS_FILE))
+    ) ||
+    legacyInstructions(
+      readIfExists(path.join(rootDir, AGENTS_LOCAL_FILE)) ?? ''
+    );
   const incoming = instructionsText(file);
   const instructions =
     local === incoming ? 'same' : replace || !local ? 'set' : 'kept';

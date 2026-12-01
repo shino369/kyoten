@@ -21,7 +21,11 @@ import { formatLocal } from '../task/markdown.js';
 import { readIfExists, withLock, writeFileAtomic } from '../task/store.js';
 import { refreshAfterWrite } from './context.js';
 import { PERSONA_KEYS, agentPersonaFile } from './personalize.js';
-import { INSTRUCTIONS_FILE } from './render.js';
+import {
+  AGENTS_LOCAL_FILE,
+  INSTRUCTIONS_FILE,
+  legacyInstructionsFile,
+} from './render.js';
 import {
   SNAPSHOTS_DIR,
   listSnapshots,
@@ -60,10 +64,8 @@ const RESTORED = {
     ])
   ),
 };
-const NEVER_REMOVED = [
-  `${MEMORY_DIR}/${INSTRUCTIONS_FILE}`,
-  `${MEMORY_DIR}/persona.md`,
-];
+const INSTRUCTIONS = `${MEMORY_DIR}/${INSTRUCTIONS_FILE}`;
+const NEVER_REMOVED = [INSTRUCTIONS, `${MEMORY_DIR}/persona.md`];
 const JOBS = {
   extract: 'extraction',
   consolidate: 'consolidation',
@@ -156,7 +158,13 @@ export function undoLast(rootDir, { now = new Date(), dryRun = false } = {}) {
         file,
         content: plan.snapshot.files.includes(file)
           ? fs.readFileSync(path.join(from, file))
-          : null,
+          : file === INSTRUCTIONS &&
+              plan.snapshot.files.includes(AGENTS_LOCAL_FILE)
+            ? // A snapshot from an older kyoten kept them in AGENTS.local.md.
+              legacyInstructionsFile(
+                fs.readFileSync(path.join(from, AGENTS_LOCAL_FILE), 'utf-8')
+              )
+            : null,
       }));
       const backup = takeSnapshot(rootDir, {
         reason: 'undo',

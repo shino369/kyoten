@@ -164,12 +164,16 @@ function fit(section, room) {
 }
 
 /**
- * The user's instructions without HTML comments, or '' when none are left.
+ * The user's instructions without HTML comments (and the blank runs they
+ * leave), or '' when none are left.
  *
  * @param {string | null} text
  */
 export function instructionsText(text) {
-  return (text ?? '').replace(COMMENT_RE, '').trim();
+  return (text ?? '')
+    .replace(COMMENT_RE, '')
+    .replace(/\n[ \t]*(?:\n[ \t]*)+\n/g, '\n\n')
+    .trim();
 }
 
 /**
@@ -312,14 +316,19 @@ export function renderStored(rootDir, knownConfig, agentSettings = null) {
 
 /**
  * The user's part of a legacy AGENTS.local.md: what follows its
- * `## Instructions` heading (or, without one, its title), before the core
- * block, without HTML comments; '' when nothing is left.
+ * `## Instructions` heading (or, without one, its title), outside the core
+ * block (before and after it), without HTML comments; '' when nothing is
+ * left.
  *
  * @param {string} text
  */
 export function legacyInstructions(text) {
   const start = text.indexOf(CORE_START);
-  const user = start === -1 ? text : text.slice(0, start);
+  const end = start === -1 ? -1 : text.indexOf(CORE_END, start);
+  const user =
+    start === -1
+      ? text
+      : `${text.slice(0, start)}${end === -1 ? '' : `\n${text.slice(end + CORE_END.length)}`}`;
   const lines = user.split('\n');
   const heading = lines.findIndex((line) => line.trim() === '## Instructions');
   const rest =
@@ -327,6 +336,28 @@ export function legacyInstructions(text) {
       ? lines.slice(heading + 1)
       : lines.filter((line) => line.trim() !== '# AGENTS.local.md');
   return instructionsText(rest.join('\n'));
+}
+
+/**
+ * memory/instructions.md for a legacy AGENTS.local.md (or its exported user
+ * part): the template comment and the user's instructions.
+ *
+ * @param {string} text
+ */
+export function legacyInstructionsFile(text) {
+  const own = legacyInstructions(text);
+  return own ? `${INSTRUCTIONS_TEMPLATE}\n${own}\n` : INSTRUCTIONS_TEMPLATE;
+}
+
+/**
+ * Whether exported instructions come from an older kyoten: the user's part
+ * of AGENTS.local.md, which starts with its title.
+ *
+ * @param {string} text
+ */
+export function isLegacyInstructions(text) {
+  const first = text.split('\n').find((line) => line.trim());
+  return first?.trim() === '# AGENTS.local.md';
 }
 
 /**
@@ -356,7 +387,7 @@ export function migrateLegacy(rootDir, { now = new Date() } = {}) {
     const file = path.join(memoryDir(rootDir), INSTRUCTIONS_FILE);
     const current = instructionsText(readIfExists(file));
     if (legacy && !current) {
-      writeFileAtomic(file, `${INSTRUCTIONS_TEMPLATE}\n${legacy}\n`);
+      writeFileAtomic(file, legacyInstructionsFile(agents));
       updated.push(`memory/${INSTRUCTIONS_FILE} (from ${AGENTS_LOCAL_FILE})`);
     } else if (legacy && current !== legacy) {
       warnings.push(

@@ -314,9 +314,17 @@ describe('importedInstructions', () => {
   });
 
   test('should give only the template for legacy text without instructions', () => {
-    expect(importedInstructions('## Instructions\n\n<!-- none -->\n')).toBe(
-      INSTRUCTIONS_TEMPLATE
-    );
+    expect(
+      importedInstructions(
+        '# AGENTS.local.md\n\n## Instructions\n\n<!-- none -->\n'
+      )
+    ).toBe(INSTRUCTIONS_TEMPLATE);
+  });
+
+  test('should keep a current file that has its own Instructions heading', () => {
+    const current = 'Always use pnpm.\n\n## Instructions\n\nBe brief.\n';
+
+    expect(importedInstructions(current)).toBe(current);
   });
 });
 
@@ -1037,6 +1045,24 @@ describe('planImport and applyImport', () => {
     expect(text).toBe(`${INSTRUCTIONS_TEMPLATE}\nOld rule.\n`);
     expect(text).not.toContain('old hint');
     expect(text).not.toContain('## Instructions');
+  });
+
+  test('should keep the instructions of a checkout not migrated yet', () => {
+    seedSource();
+    fs.mkdirSync(memoryDir(target), { recursive: true });
+    fs.writeFileSync(
+      path.join(target, AGENTS_LOCAL_FILE),
+      `# AGENTS.local.md\n\n## Instructions\n\nLocal legacy rule.\n\n${CORE_START}\n${CORE_END}\n`
+    );
+    const archive = readArchive(exportAll().file);
+
+    const p = planImport(target, archive, { include: null, replace: false });
+    applyImport(target, archive, p, { now: NOW, detail: 'x' });
+
+    expect(p.instructions).toBe('kept');
+    expect(fs.existsSync(path.join(memoryDir(target), INSTRUCTIONS_FILE))).toBe(
+      false
+    );
   });
 
   test('should replace local instructions only with --replace', () => {
