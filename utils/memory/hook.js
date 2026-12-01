@@ -657,10 +657,16 @@ export function handleHook(
     ) {
       return null;
     }
-    const { goal, repo } = context();
+    const { goal, repo, repoHash } = context();
     const query = [prompt, goal].filter(Boolean).join('\n');
     const recalled = injectText(store, (notes, index) =>
-      recall(notes, query, { index, repo, usage: readUsage(dir), now })
+      recall(notes, query, {
+        index,
+        repo,
+        repoHash,
+        usage: readUsage(dir),
+        now,
+      })
     );
     return /** @type {any} */ (
       contextOutput(
@@ -682,11 +688,12 @@ export function handleHook(
       .join('\n')
       .trim();
     if (!query) return null;
-    const { repo } = context();
+    const { repo, repoHash } = context();
     const recalled = injectText(store, (notes, index) =>
       recall(notes, query, {
         index,
         repo,
+        repoHash,
         failure: true,
         usage: readUsage(dir),
         now,
@@ -698,14 +705,21 @@ export function handleHook(
     const command = commandOf(normalized);
     if (!command) return null;
     const matches = matchTriggers(loadNotes(dir).notes, command);
-    const repo = matches.some((note) => note.scope === 'repo')
-      ? context().repo
+    const repoCtx = matches.some((note) => note.scope === 'repo')
+      ? context()
       : null;
     return /** @type {any} */ (
       triggerOutput(
         store,
         harness,
-        matches.filter((note) => note.scope !== 'repo' || note.repo === repo)
+        matches.filter(
+          (note) =>
+            note.scope !== 'repo' ||
+            (note.repo === (repoCtx?.repo ?? null) &&
+              (!note.repoHash ||
+                !repoCtx?.repoHash ||
+                note.repoHash === repoCtx.repoHash))
+        )
       )
     );
   }
@@ -713,11 +727,12 @@ export function handleHook(
     const error = failureText(normalized);
     const query = [commandOf(normalized), error ?? ''].join('\n').trim();
     if (error === null || !query) return null;
-    const { repo } = context();
+    const { repo, repoHash } = context();
     const recalled = injectText(store, (notes, index) =>
       recall(notes, query, {
         index,
         repo,
+        repoHash,
         failure: true,
         usage: readUsage(dir),
         now,

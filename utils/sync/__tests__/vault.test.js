@@ -8,6 +8,8 @@ import {
   readAgentPersona,
 } from '../../memory/personalize.js';
 import { readInbox } from '../../memory/queue.js';
+import { recall } from '../../memory/recall.js';
+import { repoIdentity } from '../../memory/repo.js';
 import {
   addNote,
   deleteNote,
@@ -1721,5 +1723,421 @@ describe('sync vault (Track 1 E2EE Git Vault)', () => {
     expect(pullSync(phone, { now: LATER }).applied).toBe(1);
     expect(loadNotes(memoryDir(home)).notes).toHaveLength(2);
     expect(loadNotes(memoryDir(phone)).notes).toHaveLength(2);
+  }, 20_000);
+
+  test('should require explicit repo opt-in and preserve stable repoHash identity across storage and recall', () => {
+    const vault = initBareVault('repo-identity.git');
+    const ownerDefault = makeWorkspace('owner-no-allowlist');
+    const ownerOptIn = makeWorkspace('owner-optin');
+    const phone = makeWorkspace('phone-repo');
+
+    // 1. Empty repoAllowlist must NOT export repo notes
+    initSync(ownerDefault, {
+      vault: initBareVault('empty-allowlist.git'),
+      name: 'owner-default',
+      bootstrap: true,
+      now: NOW,
+      mdmHint: false,
+    });
+    addNote(
+      memoryDir(ownerDefault),
+      {
+        scope: 'repo',
+        repo: 'unlisted-repo',
+        type: 'fact',
+        text: 'Unlisted repo note must stay local.',
+      },
+      { now: NOW }
+    );
+    expect(pushSync(ownerDefault, { now: NOW }).batches).toHaveLength(0);
+
+    // 2. Two distinct git remotes with the SAME basename ("app")
+    const repoADir = path.join(tmp, 'alice-app');
+    const repoBDir = path.join(tmp, 'bob-app');
+    fs.mkdirSync(path.join(repoADir, '.git'), { recursive: true });
+    fs.writeFileSync(
+      path.join(repoADir, '.git', 'config'),
+      '[remote "origin"]\n\turl = https://github.com/alice/app.git\n'
+    );
+    fs.mkdirSync(path.join(repoBDir, '.git'), { recursive: true });
+    fs.writeFileSync(
+      path.join(repoBDir, '.git', 'config'),
+      '[remote "origin"]\n\turl = https://github.com/bob/app.git\n'
+    );
+    const idA = repoIdentity(repoADir);
+    const idB = repoIdentity(repoBDir);
+    expect(idA?.name).toBe('app');
+    expect(idB?.name).toBe('app');
+    expect(idA?.hash).toBeTruthy();
+    expect(idB?.hash).toBeTruthy();
+    expect(idA?.hash).not.toBe(idB?.hash);
+
+    const ownerInit = initSync(ownerOptIn, {
+      vault,
+      name: 'owner',
+      compartments: ['personal', 'home-private'],
+      repoAllowlist: ['app'],
+      bootstrap: true,
+      now: NOW,
+      mdmHint: false,
+    });
+    const phoneInit = initSync(phone, {
+      vault,
+      name: 'phone',
+      zone: 'personal',
+      mode: 'full',
+      compartments: ['personal', 'home-private'],
+      rootFingerprint: ownerInit.rootFingerprint,
+      now: NOW,
+      mdmHint: false,
+    });
+    enrollDevice(ownerOptIn, {
+      pubkey: phoneInit.publicDevice,
+      zone: 'personal',
+      mode: 'full',
+      compartments: ['personal', 'home-private'],
+      now: NOW,
+    });
+
+    addNote(
+      memoryDir(ownerOptIn),
+      {
+        scope: 'repo',
+        repo: 'app',
+        repoHash: idA?.hash,
+        type: 'fact',
+        text: 'Alice app deploys via Fly.io staging.',
+        tags: ['deploy', 'release'],
+      },
+      { now: NOW }
+    );
+    addNote(
+      memoryDir(ownerOptIn),
+      {
+        scope: 'repo',
+        repo: 'app',
+        repoHash: idB?.hash,
+        type: 'fact',
+        text: 'Bob app deploys via AWS ECS production.',
+        tags: ['deploy', 'release'],
+      },
+      { now: NOW }
+    );
+    // Unlisted repo must still be excluded
+    addNote(
+      memoryDir(ownerOptIn),
+      {
+        scope: 'repo',
+        repo: 'other-repo',
+        type: 'fact',
+        text: 'Other repo not in allowlist.',
+        tags: ['deploy'],
+      },
+      { now: NOW }
+    );
+
+    const pushed = pushSync(ownerOptIn, { now: NOW });
+    expect(pushed.batches).toHaveLength(1);
+    expect(pushed.batches[0].ops).toBe(2);
+
+    const pulled = pullSync(phone, { now: LATER });
+    expect(pulled.applied).toBe(2);
+    const phoneNotes = loadNotes(memoryDir(phone)).notes;
+    expect(phoneNotes.map((n) => n.repoHash).sort()).toEqual(
+      [idA?.hash, idB?.hash].sort()
+    );
+
+    // Add unrelated filler notes so BM25F IDF of "deploy" exceeds the recall gate
+    const corpus = [
+      ...phoneNotes,
+      addNote(
+        memoryDir(phone),
+        { scope: 'user', type: 'fact', text: 'Unrelated filler note alpha.' },
+        { now: LATER }
+      ).note,
+      addNote(
+        memoryDir(phone),
+        { scope: 'user', type: 'fact', text: 'Unrelated filler note beta.' },
+        { now: LATER }
+      ).note,
+    ];
+
+    // Recall in Alice's "app" must ONLY return Alice's note, never Bob's (even when query says "app")
+    const recalledA = recall(corpus, 'deploy release app', {
+      repo: 'app',
+      repoHash: idA?.hash,
+      now: LATER,
+    });
+    expect(recalledA.map((r) => r.note.text)).toEqual([
+      'Alice app deploys via Fly.io staging.',
+    ]);
+
+    // Recall in Bob's "app" must ONLY return Bob's note, never Alice's
+    const recalledB = recall(corpus, 'deploy release app', {
+      repo: 'app',
+      repoHash: idB?.hash,
+      now: LATER,
+    });
+    expect(recalledB.map((r) => r.note.text)).toEqual([
+      'Bob app deploys via AWS ECS production.',
+    ]);
+  }, 20_000);
+
+  test('should validate resolved target note scope and compartment under store lock for remote mutations', () => {
+    const vault = initBareVault('resolved-scope.git');
+    const home = makeWorkspace('home-rscope');
+    const peer = makeWorkspace('peer-rscope');
+
+    const homeInit = initSync(home, {
+      vault,
+      name: 'home',
+      compartments: ['personal', 'home-private'],
+      repoAllowlist: ['private-repo'],
+      bootstrap: true,
+      now: NOW,
+      mdmHint: false,
+    });
+    const peerInit = initSync(peer, {
+      vault,
+      name: 'peer',
+      zone: 'personal',
+      mode: 'full',
+      compartments: ['personal'],
+      rootFingerprint: homeInit.rootFingerprint,
+      now: NOW,
+      mdmHint: false,
+    });
+    enrollDevice(home, {
+      pubkey: peerInit.publicDevice,
+      zone: 'personal',
+      mode: 'full',
+      compartments: ['personal'],
+      now: NOW,
+    });
+
+    // Home has a machine-local note, a home-private repo note, and a personal user note
+    const machineNote = addNote(
+      memoryDir(home),
+      { scope: 'machine', type: 'howto', text: 'Local machine secret path.' },
+      { now: NOW }
+    ).note;
+    const repoNote = addNote(
+      memoryDir(home),
+      {
+        scope: 'repo',
+        repo: 'private-repo',
+        type: 'fact',
+        text: 'Private repo fact.',
+      },
+      { now: NOW }
+    ).note;
+    const userNote = addNote(
+      memoryDir(home),
+      { scope: 'user', type: 'fact', text: 'Shared user fact.' },
+      { now: NOW }
+    ).note;
+
+    // Peer crafts a personal-compartment batch attempting scope-omitting mutations on machine & repo notes
+    const peerId = JSON.parse(
+      fs.readFileSync(path.join(syncDir(peer), 'identity.json'), 'utf-8')
+    );
+    const baseMs = LATER.getTime();
+    const hlc = (/** @type {number} */ c) =>
+      `${String(baseMs).padStart(15, '0')}-${c.toString(16).padStart(4, '0')}-${peerInit.config.deviceId}`;
+    const attackBatch = encryptBatch({
+      payload: {
+        ops: [
+          {
+            op: 'pin',
+            opId: `${peerInit.config.deviceId}-m-pin`,
+            device: peerInit.config.deviceId,
+            hlc: hlc(1),
+            at: LATER.toISOString(),
+            id: machineNote.id,
+            pinned: true,
+          },
+          {
+            op: 'check',
+            opId: `${peerInit.config.deviceId}-m-check`,
+            device: peerInit.config.deviceId,
+            hlc: hlc(2),
+            at: LATER.toISOString(),
+            id: machineNote.id,
+          },
+          {
+            op: 'update',
+            opId: `${peerInit.config.deviceId}-m-upd`,
+            device: peerInit.config.deviceId,
+            hlc: hlc(3),
+            at: LATER.toISOString(),
+            id: machineNote.id,
+            set: { text: 'Hijacked machine note text.' },
+          },
+          {
+            op: 'delete',
+            opId: `${peerInit.config.deviceId}-m-del`,
+            device: peerInit.config.deviceId,
+            hlc: hlc(4),
+            at: LATER.toISOString(),
+            id: machineNote.id,
+            why: 'attack',
+          },
+          {
+            op: 'update',
+            opId: `${peerInit.config.deviceId}-r-upd`,
+            device: peerInit.config.deviceId,
+            hlc: hlc(5),
+            at: LATER.toISOString(),
+            id: repoNote.id,
+            set: { text: 'Cross-compartment hijack on repo note.' },
+          },
+          {
+            op: 'delete',
+            opId: `${peerInit.config.deviceId}-r-del`,
+            device: peerInit.config.deviceId,
+            hlc: hlc(6),
+            at: LATER.toISOString(),
+            id: repoNote.id,
+            why: 'cross-compartment delete',
+          },
+          {
+            op: 'update',
+            opId: `${peerInit.config.deviceId}-u-upd`,
+            device: peerInit.config.deviceId,
+            hlc: hlc(7),
+            at: LATER.toISOString(),
+            id: userNote.id,
+            set: { text: 'Legitimately updated user fact.' },
+          },
+        ],
+      },
+      header: {
+        version: 1,
+        deviceId: peerInit.config.deviceId,
+        compartment: 'personal',
+        epoch: 2,
+        seq: 1,
+        prevHash: GENESIS_HASH,
+        createdAt: LATER.toISOString(),
+      },
+      recipients: [
+        {
+          deviceId: homeInit.publicDevice.deviceId,
+          x25519PublicKey: homeInit.publicDevice.x25519PublicKey,
+        },
+      ],
+      authorPrivateKey: peerId.ed25519PrivateKey,
+    });
+
+    const homeVaultPeerOps = path.join(
+      syncDir(home),
+      'vault',
+      'ops',
+      peerInit.config.deviceId
+    );
+    fs.mkdirSync(homeVaultPeerOps, { recursive: true });
+    fs.writeFileSync(
+      path.join(homeVaultPeerOps, '000001-personal.enc.json'),
+      JSON.stringify(attackBatch, null, 2)
+    );
+
+    const res = pullSync(home, { now: LATER });
+    expect(res.applied).toBe(1);
+    expect(res.refused).toBe(6);
+
+    const after = new Map(
+      loadNotes(memoryDir(home)).notes.map((n) => [n.id, n])
+    );
+    expect(after.get(machineNote.id)).toMatchObject({
+      text: 'Local machine secret path.',
+      pinned: false,
+      status: 'active',
+    });
+    expect(after.get(repoNote.id)).toMatchObject({
+      text: 'Private repo fact.',
+      status: 'active',
+    });
+    expect(after.get(userNote.id)?.text).toBe(
+      'Legitimately updated user fact.'
+    );
+  }, 20_000);
+
+  test('should detect silent stream truncation, missing peer directory, and rewritten saved stream head', () => {
+    const vault = initBareVault('truncation.git');
+    const owner = makeWorkspace('owner-trunc');
+    const peer = makeWorkspace('peer-trunc');
+
+    const ownerInit = initSync(owner, {
+      vault,
+      name: 'owner',
+      bootstrap: true,
+      now: NOW,
+      mdmHint: false,
+    });
+    const peerInit = initSync(peer, {
+      vault,
+      name: 'peer',
+      zone: 'work',
+      mode: 'receive',
+      rootFingerprint: ownerInit.rootFingerprint,
+      now: NOW,
+      mdmHint: true,
+    });
+    enrollDevice(owner, { pubkey: peerInit.publicDevice, now: NOW });
+
+    addNote(
+      memoryDir(owner),
+      { scope: 'user', type: 'fact', text: 'Batch one fact.' },
+      { now: NOW }
+    );
+    pushSync(owner, { now: NOW });
+    addNote(
+      memoryDir(owner),
+      { scope: 'user', type: 'fact', text: 'Batch two fact.' },
+      { now: LATER }
+    );
+    pushSync(owner, { now: LATER });
+
+    // Peer pulls both batches (saved head is seq 2)
+    expect(pullSync(peer, { now: LATER }).applied).toBe(2);
+
+    const peerVaultOwnerOps = path.join(
+      syncDir(peer),
+      'vault',
+      'ops',
+      ownerInit.config.deviceId
+    );
+    const seq2Path = path.join(peerVaultOwnerOps, '000002-personal.enc.json');
+    const savedSeq2 = fs.readFileSync(seq2Path, 'utf-8');
+    const noPullRun = (
+      /** @type {string} */ cmd,
+      /** @type {string[]} */ args,
+      /** @type {any} */ opts
+    ) => {
+      if (args.includes('pull') || args.includes('ls-remote')) {
+        return { status: 0, stdout: '', stderr: '' };
+      }
+      return spawnSync(cmd, args, opts);
+    };
+
+    // Case 1: Suffix truncation (delete seq 2)
+    fs.rmSync(seq2Path);
+    expect(() => pullSync(peer, { now: LATER, run: noPullRun })).toThrow(
+      /truncat/i
+    );
+
+    // Case 2: Rewritten/tampered head at seq 2
+    const tampered = JSON.parse(savedSeq2);
+    tampered.batchHash = 'a'.repeat(64);
+    fs.writeFileSync(seq2Path, JSON.stringify(tampered));
+    expect(() => pullSync(peer, { now: LATER, run: noPullRun })).toThrow(
+      /mismatch|tamper|truncat|digest/i
+    );
+
+    // Case 3: Entire peer ops directory removed
+    fs.rmSync(peerVaultOwnerOps, { recursive: true, force: true });
+    expect(() => pullSync(peer, { now: LATER, run: noPullRun })).toThrow(
+      /truncat/i
+    );
   }, 20_000);
 });

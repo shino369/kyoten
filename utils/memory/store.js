@@ -61,6 +61,7 @@ export const ID_RE = /^[mt](?:[1-9]\d*|-[0-9a-f]{4,8}-[1-9]\d*)$/;
 const LEGACY_ID_RE = /^([mt])([1-9]\d*)$/;
 const V2_ID_RE = /^([mt])-([0-9a-f]{4,8})-([1-9]\d*)$/;
 const DEVICE_HEX_RE = /^[0-9a-f]{4,16}$/;
+const REPO_HASH_RE = /^[0-9a-f]{8,64}$/;
 const HLC_RE = /^(\d{15})-([0-9a-f]{4})-([0-9a-z_-]+)$/;
 const HLC_MAX_COUNTER = 0xffff;
 const OPS = ['add', 'update', 'delete', 'pin', 'check', 'archive', 'restore'];
@@ -73,6 +74,7 @@ const EDITABLE = [
   'type',
   'scope',
   'repo',
+  'repoHash',
 ];
 /** Fields whose last writer wins in a v2 replay (`status` covers archive and restore). */
 const LWW_FIELDS = [...EDITABLE, 'pinned', 'checked', 'status'];
@@ -85,6 +87,7 @@ const SOURCE_FIELDS = /** @type {const} */ (['harness', 'session', 'task']);
  * @property {string} text
  * @property {string} scope `user` · `machine` · `repo`
  * @property {string | null} repo set for repo notes only
+ * @property {string | null} [repoHash] stable remote-URL identity hash for repo notes
  * @property {string} type `preference` · `fact` · `howto` · `episode`
  * @property {string[]} tags
  * @property {string[]} [cues] literal prompt phrases
@@ -109,6 +112,7 @@ const SOURCE_FIELDS = /** @type {const} */ (['harness', 'session', 'task']);
  * @property {string} text
  * @property {string} scope
  * @property {string | null} [repo]
+ * @property {string | null} [repoHash]
  * @property {string} type
  * @property {string[]} [tags]
  * @property {string[]} [cues]
@@ -252,6 +256,18 @@ export function normalizeInput(input) {
       `Only repo notes take a repo; this note's scope is ${input.scope}.`
     );
   }
+  const rawRepoHash =
+    typeof input.repoHash === 'string'
+      ? input.repoHash.trim().toLowerCase() || null
+      : (input.repoHash ?? null);
+  if (rawRepoHash !== null && !REPO_HASH_RE.test(String(rawRepoHash))) {
+    invalid(`Invalid repoHash "${String(input.repoHash)}".`);
+  }
+  if (input.scope !== 'repo' && rawRepoHash !== null) {
+    invalid(
+      `Only repo notes take a repoHash; this note's scope is ${input.scope}.`
+    );
+  }
   if (!TYPES.includes(input.type)) {
     invalid(`Unknown type "${input.type}"; use one of: ${TYPES.join(', ')}.`);
   }
@@ -290,6 +306,7 @@ export function normalizeInput(input) {
     text,
     scope: input.scope,
     repo,
+    ...(rawRepoHash ? { repoHash: rawRepoHash } : {}),
     type: input.type,
     tags: normalizeList(input.tags, 'tag', LIMITS.tags, LIMITS.tag),
     ...(input.cues === undefined
@@ -651,11 +668,23 @@ function applyOp(notes, op, lww) {
       for (const [key, value] of Object.entries(candidateChanges)) {
         if (newer(key)) filtered[key] = value;
       }
-      const { text, tags, cues, triggers, triggerMode, type, scope, repo } =
-        normalizeInput({
-          ...note,
-          ...filtered,
-        });
+      const baseForNormalize =
+        filtered.scope !== undefined &&
+        filtered.scope !== 'repo' &&
+        filtered.repoHash === undefined
+          ? { ...note, repoHash: null, ...filtered }
+          : { ...note, ...filtered };
+      const {
+        text,
+        tags,
+        cues,
+        triggers,
+        triggerMode,
+        type,
+        scope,
+        repo,
+        repoHash,
+      } = normalizeInput(baseForNormalize);
       if (Object.keys(filtered).length > 0) {
         Object.assign(note, {
           text,
@@ -667,6 +696,8 @@ function applyOp(notes, op, lww) {
           scope,
           repo,
         });
+        if (repoHash) note.repoHash = repoHash;
+        else delete note.repoHash;
         if (noteStamps) {
           for (const key of Object.keys(filtered)) noteStamps[key] = stamp;
         }
@@ -966,7 +997,7 @@ function nextId(notes, via, deviceTag = null) {
  * to be the same note (ties go to the newer one).
  *
  * @param {Iterable<Note>} notes
- * @param {Pick<NoteFields, 'text' | 'scope' | 'repo'>} fields
+ * @param {Pick<NoteFields, 'text' | 'scope' | 'repo' | 'repoHash'>} fields
  * @param {'active' | 'archived'} [status]
  * @returns {Note | null}
  */
@@ -980,6 +1011,14 @@ export function findNearDuplicate(notes, fields, status = 'active') {
       note.status !== status ||
       note.scope !== fields.scope ||
       note.repo !== fields.repo
+    ) {
+      continue;
+    }
+    if (
+      note.scope === 'repo' &&
+      note.repoHash &&
+      fields.repoHash &&
+      note.repoHash !== fields.repoHash
     ) {
       continue;
     }
@@ -1182,13 +1221,13 @@ function protectBlockingNote(note, source) {
  *
  * @param {string} dir
  * @param {Op[]} incomingOps
- * @param {{ now?: Date, localDeviceId?: string }} [options]
+ * @param {{ now?: Date, localDeviceId?: string, allowedScopesByOpId?: Map<string, Set<string>> }} [options]
  * @returns {{ applied: number, skipped: number, refused: number, problems: string[] }}
  */
 export function mergeSyncedOps(
   dir,
   incomingOps,
-  { now = new Date(), localDeviceId } = {}
+  { now = new Date(), localDeviceId, allowedScopesByOpId } = {}
 ) {
   const syncedAt = now.toISOString();
   const resolvedLocalDevice = resolveDeviceId(dir, localDeviceId);
@@ -1243,6 +1282,7 @@ export function mergeSyncedOps(
         problems.push(`${raw.opId}: machine-scoped op refused`);
         continue;
       }
+      const allowedScopes = allowedScopesByOpId?.get(raw.opId);
       /** @type {string | undefined} */
       let resolvedTargetId;
       try {
@@ -1262,6 +1302,13 @@ export function mergeSyncedOps(
             ...raw.note,
             unchecked: raw.note?.checked === null,
           });
+          if (allowedScopes && !allowedScopes.has(normalized.scope)) {
+            refused += 1;
+            problems.push(
+              `${raw.opId}: add scope "${normalized.scope}" is outside batch compartment`
+            );
+            continue;
+          }
           assertNoSecrets(normalized);
         } else {
           resolvedTargetId = resolveLocalTargetId(
@@ -1275,9 +1322,38 @@ export function mergeSyncedOps(
             skipped += 1;
             continue;
           }
+          // Validate resolved target under the store lock: remote mutations may never
+          // touch machine-local notes or notes outside the batch's authorized compartment.
+          if (note.scope === 'machine') {
+            refused += 1;
+            problems.push(
+              `${raw.opId}: refused remote ${raw.op} targeting machine-local note ${note.id}`
+            );
+            continue;
+          }
+          if (allowedScopes && !allowedScopes.has(note.scope)) {
+            refused += 1;
+            problems.push(
+              `${raw.opId}: target note ${note.id} scope "${note.scope}" is outside batch compartment`
+            );
+            continue;
+          }
           if (raw.op === 'update') {
             const changes = normalizeChanges(raw.set);
-            const next = normalizeInput({ ...note, ...changes });
+            const nextInput =
+              changes.scope !== undefined &&
+              changes.scope !== 'repo' &&
+              changes.repoHash === undefined
+                ? { ...note, repoHash: null, ...changes }
+                : { ...note, ...changes };
+            const next = normalizeInput(nextInput);
+            if (allowedScopes && !allowedScopes.has(next.scope)) {
+              refused += 1;
+              problems.push(
+                `${raw.opId}: target scope change to "${next.scope}" is outside batch compartment`
+              );
+              continue;
+            }
             assertNoSecrets(next);
           }
         }
@@ -1326,7 +1402,13 @@ export function updateNote(
   return mutate(dir, (notes) => {
     const note = activeNote(notes, id);
     protectBlockingNote(note, by);
-    const next = normalizeInput({ ...note, ...set });
+    const nextInput =
+      set.scope !== undefined &&
+      set.scope !== 'repo' &&
+      set.repoHash === undefined
+        ? { ...note, repoHash: null, ...set }
+        : { ...note, ...set };
+    const next = normalizeInput(nextInput);
     assertNoSecrets(next);
     if (Object.hasOwn(set, 'triggers') || Object.hasOwn(set, 'triggerMode')) {
       assertSpecificBlockingTriggers(next);

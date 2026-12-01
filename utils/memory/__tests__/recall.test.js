@@ -455,6 +455,37 @@ describe('recall', () => {
         BOOSTS.repo
       );
     });
+
+    test('should isolate same-basename repos with different repoHash values', () => {
+      const sameName = [
+        note('a', {
+          scope: 'repo',
+          repo: 'app',
+          repoHash: 'aaaaaaaaaaaa',
+          tags: ['deploy', 'release'],
+        }),
+        note('b', {
+          scope: 'repo',
+          repo: 'app',
+          repoHash: 'bbbbbbbbbbbb',
+          tags: ['deploy', 'release'],
+        }),
+        ...FILLERS,
+      ];
+
+      expect(
+        ids(sameName, 'deploy release app', {
+          repo: 'app',
+          repoHash: 'aaaaaaaaaaaa',
+        })
+      ).toEqual(['a']);
+      expect(
+        ids(sameName, 'deploy release app', {
+          repo: 'app',
+          repoHash: 'bbbbbbbbbbbb',
+        })
+      ).toEqual(['b']);
+    });
   });
 
   describe('boosts', () => {

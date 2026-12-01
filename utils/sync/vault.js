@@ -1390,6 +1390,8 @@ function collectOutgoing(rootDir, config, cursors, now = new Date()) {
   const scopeById = new Map();
   /** @type {Map<string, string | null>} */
   const repoById = new Map();
+  /** @type {Map<string, string | null>} */
+  const repoHashById = new Map();
   /** @type {Set<string>} */
   const exportedIds = new Set();
   for (let i = 0; i < ops.length; i += 1) {
@@ -1400,6 +1402,10 @@ function collectOutgoing(rootDir, config, cursors, now = new Date()) {
       repoById.set(
         op.note.id,
         typeof op.note.repo === 'string' ? op.note.repo : null
+      );
+      repoHashById.set(
+        op.note.id,
+        typeof op.note.repoHash === 'string' ? op.note.repoHash : null
       );
       if (
         s !== 'machine' &&
@@ -1413,6 +1419,12 @@ function collectOutgoing(rootDir, config, cursors, now = new Date()) {
         repoById.set(
           op.id,
           typeof op.set.repo === 'string' ? op.set.repo : null
+        );
+      }
+      if (op.set.repoHash !== undefined) {
+        repoHashById.set(
+          op.id,
+          typeof op.set.repoHash === 'string' ? op.set.repoHash : null
         );
       }
     }
@@ -1437,12 +1449,24 @@ function collectOutgoing(rootDir, config, cursors, now = new Date()) {
     // Plane 3: machine-scoped notes never leave the machine.
     if (!scope || scope === 'machine') return;
     const repo = repoById.get(rawId) ?? null;
-    if (
-      scope === 'repo' &&
-      config.repoAllowlist.length > 0 &&
-      (!repo || !config.repoAllowlist.includes(repo))
-    ) {
-      return;
+    const resolvedRepoHash =
+      repoHashById.get(rawId) ??
+      (scope === 'repo' && repoId?.name === repo && repoId.hash
+        ? repoId.hash
+        : null);
+    if (scope === 'repo') {
+      // Repo notes require explicit opt-in via repoAllowlist (empty list exports no repo notes).
+      const allowed =
+        config.repoAllowlist.length > 0 &&
+        Boolean(repo) &&
+        config.repoAllowlist.some(
+          (entry) =>
+            entry === repo ||
+            (resolvedRepoHash !== null &&
+              (entry === resolvedRepoHash ||
+                entry === `${repo}#${resolvedRepoHash}`))
+        );
+      if (!allowed) return;
     }
 
     /** @type {Compartment} */
@@ -1500,8 +1524,8 @@ function collectOutgoing(rootDir, config, cursors, now = new Date()) {
         note: {
           ...op.note,
           id: mappedId,
-          ...(scope === 'repo' && repoId?.name === repo && repoId.hash
-            ? { repoHash: repoId.hash }
+          ...(scope === 'repo' && resolvedRepoHash
+            ? { repoHash: resolvedRepoHash }
             : {}),
         },
       });
@@ -1514,6 +1538,7 @@ function collectOutgoing(rootDir, config, cursors, now = new Date()) {
       const current = activeNoteById.get(rawId);
       if (!current || current.status === 'deleted') return;
       exportedIds.add(rawId);
+      const synthRepoHash = current.repoHash ?? resolvedRepoHash;
       byComp[targetComp].ops.push({
         op: 'add',
         at: op.at,
@@ -1532,8 +1557,8 @@ function collectOutgoing(rootDir, config, cursors, now = new Date()) {
           pinned: current.pinned,
           supersedes: current.supersedes,
           ...(current.checked === null ? { checked: null } : {}),
-          ...(scope === 'repo' && repoId?.name === repo && repoId.hash
-            ? { repoHash: repoId.hash }
+          ...(scope === 'repo' && synthRepoHash
+            ? { repoHash: synthRepoHash }
             : {}),
         },
       });
@@ -1775,6 +1800,8 @@ export function pullSync(
 
   /** @type {Op[]} */
   const safeOps = [];
+  /** @type {Map<string, Set<string>>} */
+  const allowedScopesByOpId = new Map();
   /** @type {Record<string, unknown>[]} */
   const quarantined = [];
   let refused = 0;
@@ -1792,6 +1819,47 @@ export function pullSync(
   let skippedBatches = 0;
   /** @type {string[]} */
   const preWarnings = [];
+
+  // Anti-truncation check: confirm every previously pulled stream still retains
+  // its saved head sequence and matching authenticated batchHash in the vault.
+  for (const [streamKey, savedCursor] of Object.entries(cursors.pulled)) {
+    if (!savedCursor || savedCursor.seq <= 0) continue;
+    const sep = streamKey.indexOf(':');
+    if (sep <= 0) continue;
+    const savedPeerId = streamKey.slice(0, sep);
+    const savedComp = streamKey.slice(sep + 1);
+    const savedAuthor = deviceMap.get(savedPeerId);
+    if (!savedAuthor) {
+      throw new SyncError(
+        `Vault stream truncation detected for ${streamKey}: peer "${savedPeerId}" disappeared from registry.`
+      );
+    }
+    const headFile = path.join(
+      opsRoot,
+      savedPeerId,
+      `${String(savedCursor.seq).padStart(6, '0')}-${savedComp}.enc.json`
+    );
+    if (!fs.existsSync(headFile)) {
+      throw new SyncError(
+        `Vault stream truncation detected for ${streamKey}: saved head seq ${savedCursor.seq} (${savedCursor.lastHash.slice(0, 12)}) is missing from the vault.`
+      );
+    }
+    const headEnvelope = readJsonOrNull(headFile);
+    const verifiedHead = verifyBatchEnvelope({
+      envelope: headEnvelope,
+      authorEd25519PublicKey: savedAuthor.ed25519PublicKey,
+    });
+    if (
+      verifiedHead.batchHash !== savedCursor.lastHash ||
+      verifiedHead.header.deviceId !== savedPeerId ||
+      verifiedHead.header.compartment !== savedComp ||
+      verifiedHead.header.seq !== savedCursor.seq
+    ) {
+      throw new SyncError(
+        `Vault stream head mismatch/tampering detected for ${streamKey} at seq ${savedCursor.seq}: expected ${savedCursor.lastHash.slice(0, 12)}.`
+      );
+    }
+  }
 
   for (const peerId of peerDirs) {
     const author = deviceMap.get(peerId);
@@ -1950,6 +2018,7 @@ export function pullSync(
                 continue;
               }
               safeOps.push(op);
+              allowedScopesByOpId.set(op.opId, compAllowedScopes);
             } catch (error) {
               if (error instanceof MemoryError && error.code === 'secret') {
                 refused += 1;
@@ -1986,8 +2055,10 @@ export function pullSync(
               continue;
             }
             safeOps.push(op);
+            allowedScopesByOpId.set(op.opId, compAllowedScopes);
           } else {
             safeOps.push(op);
+            allowedScopesByOpId.set(op.opId, compAllowedScopes);
           }
         }
 
@@ -2131,6 +2202,7 @@ export function pullSync(
     const merged = mergeSyncedOps(memDir, safeOps, {
       now,
       localDeviceId: config.deviceId,
+      allowedScopesByOpId,
     });
     applied = merged.applied;
     skippedOps = merged.skipped;

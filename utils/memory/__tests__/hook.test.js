@@ -1777,7 +1777,7 @@ describe('per-agent personas', () => {
   });
 
   test('should track v2 device-scoped note IDs as injected', () => {
-    addNote(
+    const { note } = addNote(
       dir,
       {
         scope: 'user',
@@ -1787,6 +1787,7 @@ describe('per-agent personas', () => {
       },
       { now: NOW, deviceId: 'a3f10000' }
     );
+    expect(note.id).toMatch(/^m-a3f1-\d+$/);
 
     const first = context(
       hook({
@@ -1801,8 +1802,8 @@ describe('per-agent personas', () => {
       })
     );
 
-    expect(first).toContain('m-a3f1-1');
-    expect(readInjected(dir, SESSION).has('m-a3f1-1')).toBe(true);
-    expect(second).not.toContain('m-a3f1-1');
+    expect(first).toContain(note.id);
+    expect(readInjected(dir, SESSION).has(note.id)).toBe(true);
+    expect(second).not.toContain(note.id);
   });
 });
