@@ -4,16 +4,16 @@ Quick index of kyoten's layout, `utils/` modules, `package.json` scripts, and do
 
 ## Top-level layout
 
-| Path                                  | Purpose                                                                                                                          |
-| ------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| `utils/`                              | Node.js ESM CLIs and libraries powering tasks, memory, hooks, launcher, loops, swarms, skills, and tools                         |
-| `.claude/`                            | First-class Claude Code config: `settings.json`, `hooks/*.js`, `agents/*.md` (canonical roles), `rules/`, `workflows/`           |
-| `.agents/`                            | Canonical skills (`.agents/skills/<name>/SKILL.md`) + generated Antigravity hooks (`.agents/hooks.json` via `pnpm harness sync`) |
-| `.codex/`, `.dsh/`                    | Generated Codex and DeepSeek Harness configs (`pnpm harness sync`; never edit by hand)                                           |
-| `.githooks/`, `.github/`              | Git hook shims (`pre-commit`, `commit-msg`), CI workflow (`test.yml`), templates, `CODEOWNERS`, `SECURITY.md`                    |
-| `docs/`, `templates/`, `tools/`       | Documentation, task/memory templates, committed `tools/catalog.json`                                                             |
-| `e2e/`                                | Playwright end-to-end tests (`pnpm test:e2e`)                                                                                    |
-| `tasks/`, `memory/`, `logs/`, `dist/` | Git-ignored local state: active tasks, personal memory, audit logs, packed tarballs (`resources/` too)                           |
+| Path                                  | Purpose                                                                                                                |
+| ------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `utils/`                              | Node.js ESM CLIs and libraries powering tasks, memory, hooks, launcher, loops, swarms, skills, and tools               |
+| `.claude/`                            | First-class Claude Code config: `settings.json`, `hooks/*.js`, `agents/*.md` (canonical roles), `rules/`, `workflows/` |
+| `.agents/`                            | Canonical skills (`.agents/skills/<name>/SKILL.md`) + generated Antigravity hooks/roles (`pnpm harness sync`)          |
+| `.codex/`, `.dsh/`                    | Generated Codex and DeepSeek Harness configs (`pnpm harness sync`; never edit by hand)                                 |
+| `.githooks/`, `.github/`              | Git hook shims (`pre-commit`, `commit-msg`), CI workflow (`test.yml`), templates, `CODEOWNERS`, `SECURITY.md`          |
+| `docs/`, `templates/`, `tools/`       | Documentation, task/memory templates, committed `tools/catalog.json`                                                   |
+| `e2e/`                                | Playwright end-to-end tests (`pnpm test:e2e`)                                                                          |
+| `tasks/`, `memory/`, `logs/`, `dist/` | Git-ignored local state: active tasks, personal memory, audit logs, packed tarballs (`resources/` too)                 |
 
 ## `utils/` modules
 
@@ -34,7 +34,7 @@ Quick index of kyoten's layout, `utils/` modules, `package.json` scripts, and do
 | Package          | Entry & Modules                                                                                                                                                                                                                                                                                                                                                                                                                |
 | ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `utils/agent/`   | `cli.js` — `pnpm agent ask` one-turn headless runner (`claude`, `codex`, `dsh`, `dscc`; excludes `agy`)                                                                                                                                                                                                                                                                                                                        |
-| `utils/harness/` | `cli.js` (`sync`/`check`), `hooks.js` (manifest & renderers), `input.js` (hook payload parser), `format.js` (Codex format queue), `permissions.js` (guardrails), `roles.js` (Codex role sync & stale agy cleanup), `trust.js` (trust checks)                                                                                                                                                                                   |
+| `utils/harness/` | `cli.js` (`sync`/`check`), `hooks.js` (manifest & renderers), `input.js` (hook payload parser), `format.js` (Codex format queue), `permissions.js` (guardrails), `roles.js` (Codex/agy role sync), `trust.js` (trust checks)                                                                                                                                                                                                   |
 | `utils/kyoten/`  | `cli.js` (launcher), `home.js`, `init.js`, `update.js`, `doctor.js`, `launch.js`, `dscc.js` + `dscc.env.example`, `config-cmd.js`, `backup.js`, `reset.js`, `repo.js`, `memory.js`, `git-env.js`, `snapshot.js`, `pack.js` (`kyoten:pack`)                                                                                                                                                                                     |
 | `utils/loop/`    | `cli.js` (`pnpm loop`), `adapters.js` (headless agent adapters & ToS guard), `worktree.js`, `driver.js` (verify loop), `review-loop.js` (unattended review/triage rounds)                                                                                                                                                                                                                                                      |
 | `utils/memory/`  | `cli.js` (`pnpm memory`), `store.js`, `config.js`, `tokenize.js`, `recall.js`, `render.js`, `hook.js`, `instructions.js`, `context.js`, `digest.js`, `transcript.js`, `extract.js`, `extract-env.js`, `worker.js`, `queue.js`, `consolidate.js`, `agent-call.js`, `personalize.js`, `compact.js`, `dsh-persona.js` + `dsh-persona.patch.yml`, `language_guard.js`, `archive.js`, `tar.js`, `snapshot.js`, `repo.js`, `undo.js` |
@@ -46,12 +46,12 @@ Tests sit beside each package in `__tests__/*.test.js` (shared fixtures in `util
 
 ## Hooks, roles, and workflows
 
-| Area                 | Files                                                                                                                                                           |
-| -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `.claude/hooks/`     | `session_start.js`, `pre_compact.js`, `task_loop.js`, `context_monitor.js`, `audit_logger.js`, `auto_format.js`, `guard.js`                                     |
-| `.claude/agents/`    | Canonical role prompts (`planner`, `reviewer`, `verifier`, `security-reviewer`, `test-runner`, `trilingual-translator`); synced to Codex, referenced by agy/DSH |
-| `.claude/workflows/` | `implement-plan.js`, `review-changes.js`, `research.js` (smoke-tested in `.claude/workflows/__tests__/workflows.test.js`)                                       |
-| `templates/`         | `templates/task/` (`plan`, `NOTES`, `REVIEW`, `STUDIES`) and `templates/memory/` (`AGENTS.local.md`, `personas/*.json`)                                         |
+| Area                 | Files                                                                                                                                        |
+| -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `.claude/hooks/`     | `session_start.js`, `pre_compact.js`, `task_loop.js`, `context_monitor.js`, `audit_logger.js`, `auto_format.js`, `guard.js`                  |
+| `.claude/agents/`    | Canonical role prompts (`planner`, `reviewer`, `verifier`, `security-reviewer`, `test-runner`, `trilingual-translator`); synced to Codex/agy |
+| `.claude/workflows/` | `implement-plan.js`, `review-changes.js`, `research.js` (smoke-tested in `.claude/workflows/__tests__/workflows.test.js`)                    |
+| `templates/`         | `templates/task/` (`plan`, `NOTES`, `REVIEW`, `STUDIES`) and `templates/memory/` (`AGENTS.local.md`, `personas/*.json`)                      |
 
 ## `package.json` scripts
 

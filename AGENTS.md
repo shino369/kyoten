@@ -250,9 +250,8 @@ switch tools.
 
 ## 10. Roles (reusable agent prompts)
 
-`.claude/agents/*.md` are canonical role prompts (generated to `.codex/agents/*.toml` via
-`pnpm harness sync`). Harnesses without native role files point built-in subagents at
-`.claude/agents/<role>.md` or follow the file as a checklist:
+`.claude/agents/*.md` are canonical role prompts (generated to `.codex/agents/*.toml` and
+`.agents/agents/*.md` via `pnpm harness sync`). Without subagents, follow the file as a checklist:
 `planner`, `verifier`, `reviewer`, `security-reviewer`, `test-runner`, `trilingual-translator`.
 
 ## 11. Translation

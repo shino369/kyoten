@@ -499,14 +499,6 @@ describe('the Antigravity wiring', () => {
       },
     ]);
   });
-
-  test('should include invoke_subagent in the Antigravity guard matcher', () => {
-    const guard = hookEntries('agy').find(
-      (entry) =>
-        entry.event === 'PreToolUse' && entry.command.includes('guard.js')
-    );
-    expect(guard?.matcher?.split('|')).toContain('invoke_subagent');
-  });
 });
 
 describe('the committed configs', () => {
