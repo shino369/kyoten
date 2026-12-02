@@ -2734,4 +2734,323 @@ describe('sync vault', { timeout: 30_000 }, () => {
     );
     expect(homeDigest?.updated).toBe('2026-12-02');
   });
+
+  test('should advance from verified vault head instead of reusing seq when local cursor is stale', () => {
+    const vault = makeBareVault();
+    const home = makeWorkspace('seq-home');
+    const peer = makeWorkspace('seq-peer');
+
+    const homeInit = initSync(home, {
+      vault,
+      name: 'home',
+      bootstrap: true,
+      mdmHint: false,
+    });
+    const peerInit = initSync(peer, {
+      vault,
+      name: 'peer',
+      mode: 'receive',
+      rootFingerprint: homeInit.rootFingerprint,
+      mdmHint: false,
+    });
+    enrollDevice(home, { pubkey: peerInit.publicDevice, mode: 'receive' });
+
+    addNote(memoryDir(home), {
+      scope: 'user',
+      type: 'fact',
+      text: 'Batch one fact.',
+    });
+    const first = pushSync(home);
+    expect(first.batch?.seq).toBe(1);
+    expect(pullSync(peer).applied).toBe(1);
+
+    // Simulate crash after git push before cursors.json updated (or backup restore)
+    const cursorPath = path.join(syncDir(home), 'cursors.json');
+    const savedCursors = JSON.parse(fs.readFileSync(cursorPath, 'utf-8'));
+    savedCursors.pushed = { seq: 0, lastHash: GENESIS_HASH };
+    fs.writeFileSync(cursorPath, JSON.stringify(savedCursors, null, 2));
+
+    addNote(memoryDir(home), {
+      scope: 'user',
+      type: 'fact',
+      text: 'Batch two fact after stale cursor.',
+    });
+    const second = pushSync(home);
+    expect(second.batch?.seq).toBe(2);
+
+    // Peer must still pull batch 2 cleanly without stream head mismatch
+    const pulled = pullSync(peer);
+    expect(pulled.applied).toBe(1);
+    expect(loadNotes(memoryDir(peer)).notes).toHaveLength(2);
+  });
+
+  test('should reject pull when a verified batch header references a newer epoch than loaded devices.json', () => {
+    const vault = makeBareVault();
+    const home = makeWorkspace('rb-home');
+    const thief = makeWorkspace('rb-thief');
+    const victim = makeWorkspace('rb-victim');
+
+    const homeInit = initSync(home, {
+      vault,
+      name: 'home',
+      bootstrap: true,
+      mdmHint: false,
+    });
+    const thiefInit = initSync(thief, {
+      vault,
+      name: 'thief',
+      mode: 'full',
+      rootFingerprint: homeInit.rootFingerprint,
+      mdmHint: false,
+    });
+    const victimInit = initSync(victim, {
+      vault,
+      name: 'victim',
+      mode: 'receive',
+      rootFingerprint: homeInit.rootFingerprint,
+      mdmHint: false,
+    });
+    enrollDevice(home, { pubkey: thiefInit.publicDevice, mode: 'full' });
+    enrollDevice(home, { pubkey: victimInit.publicDevice, mode: 'receive' });
+
+    // Save epoch-3 devices.json + sig before revoking thief (epoch 4)
+    const oldDevices = fs.readFileSync(
+      path.join(syncDir(home), 'vault', 'devices.json'),
+      'utf-8'
+    );
+    const oldSig = fs.readFileSync(
+      path.join(syncDir(home), 'vault', 'devices.json.sig'),
+      'utf-8'
+    );
+
+    // Victim pulls once at epoch 3
+    pullSync(victim);
+
+    // Home revokes thief (epoch 4) and pushes a legitimate epoch-4 batch
+    revokeDevice(home, thiefInit.config.deviceId);
+    addNote(memoryDir(home), {
+      scope: 'user',
+      type: 'fact',
+      text: 'Legitimate post-revocation fact.',
+    });
+    pushSync(home);
+
+    // Thief pushes a malicious batch and rolls devices.json back to epoch 3
+    addNote(memoryDir(thief), {
+      scope: 'user',
+      type: 'fact',
+      text: 'Malicious note from revoked thief.',
+    });
+    const thiefId = JSON.parse(
+      fs.readFileSync(path.join(syncDir(thief), 'identity.json'), 'utf-8')
+    );
+    const evilBatch = encryptBatch({
+      payload: {
+        ops: [
+          {
+            op: 'add',
+            opId: `${thiefInit.config.deviceId}-evil-1`,
+            device: thiefInit.config.deviceId,
+            at: new Date().toISOString(),
+            note: {
+              id: `m-${thiefInit.config.deviceId.slice(0, 4)}-1`,
+              scope: 'user',
+              repo: null,
+              type: 'fact',
+              text: 'Malicious note from revoked thief.',
+              tags: [],
+              triggers: [],
+              source: { via: 'user' },
+              pinned: false,
+              supersedes: null,
+            },
+          },
+        ],
+      },
+      header: {
+        version: 1,
+        deviceId: thiefInit.config.deviceId,
+        epoch: 3,
+        seq: 1,
+        prevHash: GENESIS_HASH,
+        createdAt: new Date().toISOString(),
+      },
+      recipients: [
+        {
+          deviceId: victimInit.config.deviceId,
+          x25519PublicKey: victimInit.publicDevice.x25519PublicKey,
+        },
+      ],
+      authorPrivateKey: thiefId.ed25519PrivateKey,
+    });
+    mutateBareVault(vault, (dir) => {
+      fs.writeFileSync(path.join(dir, 'devices.json'), oldDevices);
+      fs.writeFileSync(path.join(dir, 'devices.json.sig'), oldSig);
+      const target = path.join(
+        dir,
+        'ops',
+        thiefInit.config.deviceId,
+        '000001.enc.json'
+      );
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.writeFileSync(target, JSON.stringify(evilBatch, null, 2));
+    });
+
+    // Victim has never seen epoch 4 yet, but home's epoch-4 batch exposes the rollback!
+    expect(() => pullSync(victim)).toThrow(/registry rollback/i);
+    expect(loadNotes(memoryDir(victim)).notes).toHaveLength(0);
+  });
+
+  test('should refuse symlinks inside the vault directory', () => {
+    const vault = makeBareVault();
+    const home = makeWorkspace('sym-home');
+    const outside = path.join(tmp, 'outside-target');
+    fs.mkdirSync(outside, { recursive: true });
+
+    const homeInit = initSync(home, {
+      vault,
+      name: 'home',
+      bootstrap: true,
+      mdmHint: false,
+    });
+    const ownOpsDir = path.join(
+      syncDir(home),
+      'vault',
+      'ops',
+      homeInit.config.deviceId
+    );
+    fs.mkdirSync(path.dirname(ownOpsDir), { recursive: true });
+    // Use directory junction on Windows (works without admin privileges) and symlink on POSIX.
+    fs.symlinkSync(
+      outside,
+      ownOpsDir,
+      process.platform === 'win32' ? 'junction' : 'dir'
+    );
+
+    addNote(memoryDir(home), {
+      scope: 'user',
+      type: 'fact',
+      text: 'Should not write through vault symlink.',
+    });
+
+    expect(() => pushSync(home)).toThrow(/symlink/i);
+    expect(fs.readdirSync(outside)).toEqual([]);
+  });
+
+  test('should reject symlinks in consolidation dir and dangling ops symlink on pull/push', () => {
+    const vault = makeBareVault();
+    const home = makeWorkspace('sym-cons-home');
+    const outside = path.join(tmp, 'outside-cons');
+    fs.mkdirSync(outside, { recursive: true });
+
+    initSync(home, {
+      vault,
+      name: 'home',
+      bootstrap: true,
+      mdmHint: false,
+    });
+    const consDir = path.join(syncDir(home), 'vault', 'consolidation');
+    fs.symlinkSync(
+      outside,
+      consDir,
+      process.platform === 'win32' ? 'junction' : 'dir'
+    );
+
+    expect(() => pullSync(home)).toThrow(/symlink/i);
+    expect(() => pushSync(home)).toThrow(/symlink/i);
+
+    fs.rmSync(consDir, { recursive: true, force: true });
+    // Dangling ops symlink (target does not exist) must also be rejected on pull
+    const opsLink = path.join(syncDir(home), 'vault', 'ops');
+    fs.symlinkSync(
+      path.join(tmp, 'nonexistent-dangling-target'),
+      opsLink,
+      process.platform === 'win32' ? 'junction' : 'dir'
+    );
+    expect(() => pullSync(home)).toThrow(/symlink/i);
+  });
+
+  test('should detect registry rollback on push via own verified batch header epoch and detect own-stream truncation', () => {
+    const vault = makeBareVault();
+    const home = makeWorkspace('push-guard-home');
+    const thief = makeWorkspace('push-guard-thief');
+
+    const homeInit = initSync(home, {
+      vault,
+      name: 'home',
+      bootstrap: true,
+      mdmHint: false,
+    });
+    const thiefInit = initSync(thief, {
+      vault,
+      name: 'thief',
+      mode: 'full',
+      rootFingerprint: homeInit.rootFingerprint,
+      mdmHint: false,
+    });
+    enrollDevice(home, { pubkey: thiefInit.publicDevice, mode: 'full' });
+
+    const oldDevices = fs.readFileSync(
+      path.join(syncDir(home), 'vault', 'devices.json'),
+      'utf-8'
+    );
+    const oldSig = fs.readFileSync(
+      path.join(syncDir(home), 'vault', 'devices.json.sig'),
+      'utf-8'
+    );
+
+    // Revoke thief (epoch 3) and push batch #1 at epoch 3
+    revokeDevice(home, thiefInit.config.deviceId);
+    addNote(memoryDir(home), {
+      scope: 'user',
+      type: 'fact',
+      text: 'Post-revocation batch one.',
+    });
+    expect(pushSync(home).batch?.seq).toBe(1);
+
+    // Roll back local cursors registry watermark AND remote devices.json to epoch 2
+    const cursorPath = path.join(syncDir(home), 'cursors.json');
+    const savedCursors = JSON.parse(fs.readFileSync(cursorPath, 'utf-8'));
+    savedCursors.registry = null;
+    savedCursors.minRegistryEpoch = 0;
+    fs.writeFileSync(cursorPath, JSON.stringify(savedCursors, null, 2));
+    mutateBareVault(vault, (dir) => {
+      fs.writeFileSync(path.join(dir, 'devices.json'), oldDevices);
+      fs.writeFileSync(path.join(dir, 'devices.json.sig'), oldSig);
+    });
+
+    addNote(memoryDir(home), {
+      scope: 'user',
+      type: 'fact',
+      text: 'Must not encrypt to revoked thief.',
+    });
+    expect(() => pushSync(home)).toThrow(/registry rollback/i);
+
+    // Now test own-stream truncation: restore epoch-3 devices.json, remove batch #1 from vault while cursor says seq=1
+    const home2 = makeWorkspace('trunc-push-home');
+    const home2Init = initSync(home2, {
+      vault: makeBareVault('trunc-vault.git'),
+      name: 'home2',
+      bootstrap: true,
+      mdmHint: false,
+    });
+    addNote(memoryDir(home2), {
+      scope: 'user',
+      type: 'fact',
+      text: 'Batch one to be truncated.',
+    });
+    expect(pushSync(home2).batch?.seq).toBe(1);
+    mutateBareVault(home2Init.config.vault, (dir) => {
+      fs.rmSync(
+        path.join(dir, 'ops', home2Init.config.deviceId, '000001.enc.json'),
+        { force: true }
+      );
+    });
+    addNote(memoryDir(home2), {
+      scope: 'user',
+      type: 'fact',
+      text: 'Batch two should fail on own-stream truncation.',
+    });
+    expect(() => pushSync(home2)).toThrow(/truncation/i);
+  });
 });

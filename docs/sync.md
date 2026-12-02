@@ -109,7 +109,7 @@ pnpm sync repos rm kyoten
 - Non-digest `machine`-scope notes and secrets are refused on both write and receive.
 - Instruction-like notes and prompt-injection overrides in personas or `instructions.md` are quarantined into `memory/inbox.jsonl` instead of entering active context.
 - Every pull that modifies local memory takes a snapshot (`reason: 'sync'`), so `pnpm memory undo` reverts it cleanly.
-- Revoke a lost or retired device with `pnpm sync device revoke <device-id>` so future batches exclude its key and peers ignore any further writes from it.
+- Revoke a lost or retired device with `pnpm sync device revoke <device-id>` so future batches exclude its key and peers ignore any further writes from it. **Also revoke that device's git credentials** (SSH key, PAT, or credential token) on the git host so it can no longer push or roll back files in the vault repository.
 
 ## IDs, Ordering, and Trust Model
 

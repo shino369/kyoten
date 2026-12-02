@@ -27,6 +27,7 @@ import { INSTRUCTIONS_FILE, instructionsText } from '../memory/render.js';
 import { repoIdentity } from '../memory/repo.js';
 import { takeSnapshot } from '../memory/snapshot.js';
 import {
+  MEMORY_DIR,
   MemoryError,
   assertNoSecrets,
   compareHlc,
@@ -116,6 +117,7 @@ const V2_ID_RE = /^([mt])-([0-9a-f]{4,8})-([1-9]\d*)$/;
  * @property {string[]} [pushedOpIds]
  * @property {string | null} lastHlc
  * @property {RegistryWatermark | null} [registry]
+ * @property {number} [minRegistryEpoch]
  * @property {SharedConsolidation | null} [sharedConsolidation]
  * @property {string | null} [pendingConsolidationAt]
  * @property {boolean} [firstPushConfirmed]
@@ -375,16 +377,26 @@ function readVaultConsolidation(vDir, registry, now) {
   const warnings = [];
 
   const consDir = path.join(vDir, CONSOLIDATION_DIR);
+  assertNoVaultSymlink(vDir, consDir);
   if (fs.existsSync(consDir)) {
-    const entries = fs
-      .readdirSync(consDir, { withFileTypes: true })
+    const rawEntries = fs.readdirSync(consDir, { withFileTypes: true });
+    for (const e of rawEntries) {
+      if (e.isSymbolicLink()) {
+        throw new SyncError(
+          `Refused symlink inside vault: ${CONSOLIDATION_DIR}/${e.name}`
+        );
+      }
+    }
+    const entries = rawEntries
       .filter((e) => e.isFile() && e.name.endsWith('.json'))
       .map((e) => e.name)
       .sort();
     for (const fileName of entries) {
       const fileDeviceId = fileName.slice(0, -'.json'.length);
+      const filePath = path.join(consDir, fileName);
+      assertNoVaultSymlink(vDir, filePath);
       const verified = verifyConsolidationRecord(
-        readJsonOrNull(path.join(consDir, fileName)),
+        readJsonOrNull(filePath),
         registry,
         now,
         fileDeviceId
@@ -401,6 +413,7 @@ function readVaultConsolidation(vDir, registry, now) {
   }
 
   const legacyPath = path.join(vDir, LEGACY_CONSOLIDATION_FILE);
+  assertNoVaultSymlink(vDir, legacyPath);
   if (fs.existsSync(legacyPath)) {
     const verified = verifyConsolidationRecord(
       readJsonOrNull(legacyPath),
@@ -756,6 +769,11 @@ function readCursors(rootDir) {
           ? data.lastHlc
           : null,
       registry: reg,
+      minRegistryEpoch:
+        Number.isInteger(data.minRegistryEpoch) &&
+        /** @type {number} */ (data.minRegistryEpoch) >= 1
+          ? data.minRegistryEpoch
+          : (reg?.epoch ?? 0),
       sharedConsolidation: sc,
       pendingConsolidationAt:
         typeof data.pendingConsolidationAt === 'string' &&
@@ -773,6 +791,7 @@ function readCursors(rootDir) {
     pushedOpIds: [],
     lastHlc: null,
     registry: null,
+    minRegistryEpoch: 0,
     sharedConsolidation: null,
     pendingConsolidationAt: null,
     firstPushConfirmed: false,
@@ -780,6 +799,87 @@ function readCursors(rootDir) {
     pushed: { seq: 0, lastHash: GENESIS_HASH },
     pulled: {},
   };
+}
+
+/**
+ * Reject symlinks anywhere along `targetPath` inside the vault checkout so a
+ * malicious git host cannot redirect vault reads or writes outside `vDir`.
+ *
+ * @param {string} vDir
+ * @param {string} targetPath
+ */
+function assertNoVaultSymlink(vDir, targetPath) {
+  const root = path.resolve(vDir);
+  const abs = path.resolve(targetPath);
+  const rel = path.relative(root, abs);
+  if (rel.startsWith('..') || path.isAbsolute(rel)) {
+    throw new SyncError(`Refused vault path outside checkout: ${targetPath}`);
+  }
+  if (!rel) return;
+  let cur = root;
+  for (const seg of rel.split(path.sep)) {
+    cur = path.join(cur, seg);
+    let stat;
+    try {
+      stat = fs.lstatSync(cur);
+    } catch (error) {
+      if (/** @type {NodeJS.ErrnoException} */ (error).code === 'ENOENT') {
+        return;
+      }
+      throw error;
+    }
+    if (stat.isSymbolicLink()) {
+      throw new SyncError(`Refused symlink inside vault: ${rel}`);
+    }
+  }
+}
+
+/**
+ * Inspect this device's own verified head batch in `ops/<deviceId>/` so push
+ * never reuses a published `seq` after a crash or cursor restore, and detects
+ * registry rollback or stream truncation before writing.
+ *
+ * @param {string} vDir
+ * @param {string} deviceId
+ * @param {string} authorEd25519PublicKey
+ * @returns {StreamCursor & { epoch: number }}
+ */
+function inspectOwnVaultStream(vDir, deviceId, authorEd25519PublicKey) {
+  const opsRoot = path.join(vDir, OPS_DIR);
+  const ownDir = path.join(opsRoot, deviceId);
+  assertNoVaultSymlink(vDir, ownDir);
+  if (!fs.existsSync(ownDir)) {
+    return { seq: 0, lastHash: GENESIS_HASH, epoch: 0 };
+  }
+  /** @type {{ seq: number, file: string }[]} */
+  const items = [];
+  for (const name of fs.readdirSync(ownDir)) {
+    const m = BATCH_FILE_RE.exec(name);
+    if (!m) continue;
+    items.push({ seq: Number(m[1]), file: path.join(ownDir, name) });
+  }
+  if (items.length === 0) {
+    return { seq: 0, lastHash: GENESIS_HASH, epoch: 0 };
+  }
+  items.sort((a, b) => a.seq - b.seq);
+  const head = items[items.length - 1];
+  assertNoVaultSymlink(vDir, head.file);
+  const verified = verifyBatchEnvelope({
+    envelope: readJsonOrNull(head.file),
+    authorEd25519PublicKey,
+  });
+  if (
+    verified.header.deviceId !== deviceId ||
+    verified.header.seq !== head.seq
+  ) {
+    throw new SyncError(
+      `Own vault stream head mismatch for ${deviceId}#${head.seq}.`
+    );
+  }
+  const epoch = Number.isInteger(verified.header.epoch)
+    ? verified.header.epoch
+    : 0;
+  return { seq: head.seq, lastHash: verified.batchHash, epoch };
 }
 
 /**
@@ -792,10 +892,14 @@ function readCursors(rootDir) {
  * @returns {{ registry: DeviceRegistry, rootPublicKey: string, registryState: RegistryWatermark }}
  */
 function loadVerifiedRegistry(rootDir, vDir, config) {
+  const devicesPath = path.join(vDir, DEVICES_FILE);
+  const sigPath = path.join(vDir, DEVICES_SIG_FILE);
+  assertNoVaultSymlink(vDir, devicesPath);
+  assertNoVaultSymlink(vDir, sigPath);
   const registry = /** @type {DeviceRegistry | null} */ (
-    readJsonOrNull(path.join(vDir, DEVICES_FILE))
+    readJsonOrNull(devicesPath)
   );
-  const sig = readJsonOrNull(path.join(vDir, DEVICES_SIG_FILE));
+  const sig = readJsonOrNull(sigPath);
   if (
     !registry ||
     !Array.isArray(registry.devices) ||
@@ -811,26 +915,34 @@ function loadVerifiedRegistry(rootDir, vDir, config) {
   }
   const hash = computeRegistryHash(registry);
   const cursors = readCursors(rootDir);
-  if (cursors.registry) {
-    if (registry.epoch < cursors.registry.epoch) {
-      throw new SyncError(
-        `Vault registry rollback detected: epoch ${registry.epoch} is lower than last seen epoch ${cursors.registry.epoch}.`
-      );
-    }
-    if (
-      registry.epoch === cursors.registry.epoch &&
-      hash !== cursors.registry.hash
-    ) {
-      throw new SyncError(
-        `Vault registry equivocation detected at epoch ${registry.epoch}: digest mismatch.`
-      );
-    }
+  const minEpoch = Math.max(
+    cursors.registry?.epoch ?? 0,
+    cursors.minRegistryEpoch ?? 0
+  );
+  if (minEpoch > 0 && registry.epoch < minEpoch) {
+    throw new SyncError(
+      `Vault registry rollback detected: epoch ${registry.epoch} is lower than last seen epoch ${minEpoch}.`
+    );
+  }
+  if (
+    cursors.registry &&
+    registry.epoch === cursors.registry.epoch &&
+    hash !== cursors.registry.hash
+  ) {
+    throw new SyncError(
+      `Vault registry equivocation detected at epoch ${registry.epoch}: digest mismatch.`
+    );
   }
   const registryState = { epoch: registry.epoch, hash };
-  if (!cursors.registry || registry.epoch > cursors.registry.epoch) {
+  if (
+    !cursors.registry ||
+    registry.epoch > cursors.registry.epoch ||
+    registry.epoch > (cursors.minRegistryEpoch ?? 0)
+  ) {
     updateCursors(rootDir, (latest) => ({
       ...latest,
       registry: newerRegistry(latest.registry, registryState),
+      minRegistryEpoch: Math.max(latest.minRegistryEpoch ?? 0, registry.epoch),
     }));
   }
   return {
@@ -1046,6 +1158,8 @@ export function initSync(
 
     const existingRegPath = path.join(stagingDir, DEVICES_FILE);
     const existingSigPath = path.join(stagingDir, DEVICES_SIG_FILE);
+    assertNoVaultSymlink(stagingDir, existingRegPath);
+    assertNoVaultSymlink(stagingDir, existingSigPath);
     const trimmedKey =
       typeof rootPublicKey === 'string' ? rootPublicKey.trim() : '';
     const trimmedFp =
@@ -2199,10 +2313,37 @@ function pushSyncUnlocked(
   }
 
   let batchSummary = null;
-  let nextPushedCursor = cursors.pushed;
+  const vaultHead = inspectOwnVaultStream(
+    vDir,
+    config.deviceId,
+    me.ed25519PublicKey
+  );
+  if (vaultHead.epoch > registry.epoch) {
+    throw new SyncError(
+      `Vault registry rollback detected: own verified batch ${config.deviceId}#${vaultHead.seq} references epoch ${vaultHead.epoch}, newer than loaded devices.json epoch ${registry.epoch}.`
+    );
+  }
+  if (vaultHead.seq < cursors.pushed.seq) {
+    throw new SyncError(
+      `Own vault stream truncation detected for ${config.deviceId}: vault head is seq ${vaultHead.seq}, lower than local cursor seq ${cursors.pushed.seq}.`
+    );
+  }
+  if (
+    vaultHead.seq === cursors.pushed.seq &&
+    vaultHead.seq > 0 &&
+    vaultHead.lastHash !== cursors.pushed.lastHash
+  ) {
+    throw new SyncError(
+      `Own vault stream head mismatch at seq ${vaultHead.seq}: local cursor does not match vault head.`
+    );
+  }
+  const prev =
+    vaultHead.seq > cursors.pushed.seq
+      ? { seq: vaultHead.seq, lastHash: vaultHead.lastHash }
+      : cursors.pushed;
+  let nextPushedCursor = prev;
   if (hasChanges) {
     const recipients = registry.devices.filter((d) => !d.revokedAt);
-    const prev = cursors.pushed;
     const seq = prev.seq + 1;
     const header = {
       version: 1,
@@ -2228,6 +2369,12 @@ function pushSyncUnlocked(
         config.deviceId,
         `${String(seq).padStart(6, '0')}.enc.json`
       );
+      assertNoVaultSymlink(vDir, file);
+      if (fs.existsSync(file)) {
+        throw new SyncError(
+          `Refused to overwrite existing batch file ${config.deviceId}#${seq}.`
+        );
+      }
       writeJson(file, envelope);
     }
     nextPushedCursor = { seq, lastHash: envelope.batchHash };
@@ -2249,7 +2396,13 @@ function pushSyncUnlocked(
         deviceId: nextConsRecord.deviceId,
         deviceName: nextConsRecord.deviceName,
       };
-      writeJson(path.join(vDir, CONSOLIDATION_DIR, `${config.deviceId}.json`), {
+      const consFile = path.join(
+        vDir,
+        CONSOLIDATION_DIR,
+        `${config.deviceId}.json`
+      );
+      assertNoVaultSymlink(vDir, consFile);
+      writeJson(consFile, {
         ...body,
         signature: signObject(body, identity.ed25519PrivateKey),
       });
@@ -2346,13 +2499,20 @@ function pullSyncUnlocked(
   const deviceMap = new Map(registry.devices.map((d) => [d.deviceId, d]));
 
   const opsRoot = path.join(vDir, OPS_DIR);
-  const peerDirs = fs.existsSync(opsRoot)
-    ? fs
-        .readdirSync(opsRoot, { withFileTypes: true })
-        .filter((d) => d.isDirectory() && d.name !== config.deviceId)
-        .map((d) => d.name)
-        .sort()
+  assertNoVaultSymlink(vDir, opsRoot);
+  const opsEntries = fs.existsSync(opsRoot)
+    ? fs.readdirSync(opsRoot, { withFileTypes: true })
     : [];
+  for (const d of opsEntries) {
+    if (d.isSymbolicLink()) {
+      throw new SyncError(`Refused symlink inside vault: ${OPS_DIR}/${d.name}`);
+    }
+  }
+  const peerDirs = opsEntries
+    .filter((d) => d.isDirectory() && d.name !== config.deviceId)
+    .map((d) => d.name)
+    .sort();
+  let maxObservedEpoch = registry.epoch;
 
   /** @type {Op[]} */
   const safeOps = [];
@@ -2404,6 +2564,7 @@ function pullSyncUnlocked(
       savedPeerId,
       `${String(savedCursor.seq).padStart(6, '0')}.enc.json`
     );
+    assertNoVaultSymlink(vDir, headFile);
     if (!fs.existsSync(headFile)) {
       throw new SyncError(
         `Vault stream truncation detected for ${savedPeerId}: saved head seq ${savedCursor.seq} (${savedCursor.lastHash.slice(0, 12)}) is missing from the vault.`
@@ -2423,6 +2584,17 @@ function pullSyncUnlocked(
         `Vault stream head mismatch/tampering detected for ${savedPeerId} at seq ${savedCursor.seq}: expected ${savedCursor.lastHash.slice(0, 12)}.`
       );
     }
+    if (
+      Number.isInteger(verifiedHead.header.epoch) &&
+      verifiedHead.header.epoch > registry.epoch
+    ) {
+      throw new SyncError(
+        `Vault registry rollback detected: verified batch ${savedPeerId}#${savedCursor.seq} references epoch ${verifiedHead.header.epoch}, newer than loaded devices.json epoch ${registry.epoch}.`
+      );
+    }
+    if (Number.isInteger(verifiedHead.header.epoch)) {
+      maxObservedEpoch = Math.max(maxObservedEpoch, verifiedHead.header.epoch);
+    }
   }
 
   for (const peerId of peerDirs) {
@@ -2435,6 +2607,7 @@ function pullSyncUnlocked(
       continue;
     }
     const peerDir = path.join(opsRoot, peerId);
+    assertNoVaultSymlink(vDir, peerDir);
     /** @type {{ seq: number, file: string }[]} */
     const items = [];
     for (const fileName of fs.readdirSync(peerDir)) {
@@ -2471,6 +2644,7 @@ function pullSyncUnlocked(
           `Missing batch seq ${cursor.seq + 1} in stream ${peerId} (found ${item.seq}).`
         );
       }
+      assertNoVaultSymlink(vDir, item.file);
       const envelope = /** @type {any} */ (readJsonOrNull(item.file));
 
       // Verify signature, hash chain, and vault path binding BEFORE checking recipient access
@@ -2488,6 +2662,20 @@ function pullSyncUnlocked(
           `Batch header (${verifiedEnv.header.deviceId}#${verifiedEnv.header.seq}) does not match vault path (${peerId}#${item.seq}).`
         );
       }
+      if (
+        !Number.isInteger(verifiedEnv.header.epoch) ||
+        verifiedEnv.header.epoch < 1
+      ) {
+        throw new SyncError(
+          `Batch ${peerId}#${item.seq} has invalid registry epoch ${String(verifiedEnv.header.epoch)}.`
+        );
+      }
+      if (verifiedEnv.header.epoch > registry.epoch) {
+        throw new SyncError(
+          `Vault registry rollback detected: verified batch ${peerId}#${item.seq} references epoch ${verifiedEnv.header.epoch}, newer than loaded devices.json epoch ${registry.epoch}.`
+        );
+      }
+      maxObservedEpoch = Math.max(maxObservedEpoch, verifiedEnv.header.epoch);
 
       const isRecipient = verifiedEnv.recipients.some(
         (r) => r?.deviceId === config.deviceId
@@ -2768,6 +2956,17 @@ function pullSyncUnlocked(
 
   let snapshot = null;
   if (storeWillChange) {
+    const personaWillChange =
+      mergedPersonalization !== null &&
+      mergedPersonalization.persona !== storedPersona(memDir);
+    const changedFiles = [
+      ...(willPersonalize ? [`${MEMORY_DIR}/personalization.json`] : []),
+      ...(personaWillChange ? [`${MEMORY_DIR}/persona.md`] : []),
+      ...(willInstructions ? [`${MEMORY_DIR}/${INSTRUCTIONS_FILE}`] : []),
+      ...personaKeys.map(
+        (key) => `${MEMORY_DIR}/${agentPersonaFile(/** @type {any} */ (key))}`
+      ),
+    ];
     snapshot = takeSnapshot(rootDir, {
       reason: 'sync',
       now,
@@ -2775,6 +2974,7 @@ function pullSyncUnlocked(
         ? `pull from ${peersPulled.join(', ')}`
         : 'sync pull',
       importedPersonas: personaKeys,
+      changedFiles,
     }).id;
   }
 
@@ -2831,6 +3031,11 @@ function pullSyncUnlocked(
     return {
       ...latest,
       registry: newerRegistry(latest.registry, registryState),
+      minRegistryEpoch: Math.max(
+        latest.minRegistryEpoch ?? 0,
+        maxObservedEpoch,
+        registry.epoch
+      ),
       sharedConsolidation: newerConsolidation(
         latest.sharedConsolidation,
         nextSharedConsolidation
