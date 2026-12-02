@@ -278,6 +278,53 @@ describe('similarGroups and consolidationInput', () => {
     expect(shown.filter((note) => note.scope === 'user')).toHaveLength(30);
     expect(groups).toEqual([[a.id, b.id]]);
   });
+
+  test('should page upkeep by note id with legacy and device-scoped ids', () => {
+    const digest = (/** @type {string} */ id, /** @type {number} */ i) =>
+      /** @type {import('../store.js').Note} */ ({
+        id,
+        text: `Task ${id}: done ${i}.`,
+        scope: 'machine',
+        repo: null,
+        type: 'episode',
+        tags: [],
+        triggers: [],
+        source: { via: 'digest', task: `task-${i}` },
+        pinned: false,
+        supersedes: null,
+        created: '2026-01-01',
+        updated: '2026-01-01',
+        checked: '2026-01-01',
+        status: 'active',
+      });
+    const legacy = Array.from({ length: 20 }, (_, i) => digest(`t${i + 1}`, i));
+    const device = Array.from({ length: 20 }, (_, i) =>
+      digest(`t-a3f1-${i + 1}`, i + 20)
+    );
+    const notes = [...device, ...legacy];
+
+    const first = consolidationInput(notes, { now: NOW });
+    expect(first.archiveIds).toHaveLength(30);
+    expect(first.cursor).toBe('t-a3f1-10');
+    expect(first.archiveIds).toContain('t1');
+    expect(first.archiveIds).not.toContain('t-a3f1-11');
+
+    const second = consolidationInput(notes, {
+      now: NOW,
+      cursor: first.cursor,
+    });
+    expect(second.archiveIds).toEqual(
+      Array.from({ length: 10 }, (_, i) => `t-a3f1-${i + 11}`)
+    );
+    expect(second.cursor).toBe('');
+
+    // A cursor saved before v2 ids was the numeric part of a legacy id.
+    const resumed = consolidationInput(notes, { now: NOW, cursor: 15 });
+    expect(resumed.archiveIds).toHaveLength(25);
+    expect(resumed.archiveIds).not.toContain('t15');
+    expect(resumed.archiveIds).toContain('t16');
+    expect(resumed.cursor).toBe('');
+  });
 });
 
 describe('buildConsolidationPrompt and parseConsolidation', () => {
@@ -374,6 +421,36 @@ describe('consolidate', () => {
       { status: 'active', text: b.text }
     );
   });
+  test('should retire a note merged into a device-scoped keeper', () => {
+    const addOn = (/** @type {string} */ text) =>
+      addNote(
+        dir,
+        { scope: 'user', type: 'fact', text },
+        { now: NOW, deviceId: 'a3f19999' }
+      ).note;
+    const keeper = addOn('The office proxy blocks GitHub GraphQL requests.');
+    const source = addOn('Staging deploys go through web-stage on Fridays.');
+    expect(keeper.id).toBe('m-a3f1-1');
+    const runAgent = agentReturning({
+      ops: [
+        {
+          op: 'UPDATE',
+          id: keeper.id,
+          text: 'The office proxy blocks GitHub GraphQL; staging uses web-stage.',
+        },
+        { op: 'DELETE', id: source.id, why: `merged into ${keeper.id}` },
+      ],
+    });
+
+    const run = consolidate(deps({ runAgent }));
+
+    expect(run.invalid).toEqual([]);
+    expect(run.changes).toEqual([
+      expect.objectContaining({ action: 'updated', id: keeper.id }),
+      expect.objectContaining({ action: 'deleted', id: source.id }),
+    ]);
+  });
+
   test('should put model scope suggestions in the inbox without applying them', () => {
     add({
       scope: 'repo',
@@ -1626,5 +1703,51 @@ describe('consolidateLocked', () => {
     expect(consolidateLocked(deps({ lock: undefined }))?.status).toBe(
       'nothing'
     );
+  });
+
+  test('should skip automatic consolidation in receive sync mode and honor shared consolidation timestamps', () => {
+    for (let i = 0; i < MIN_CHANGES; i++) {
+      add({ scope: 'user', type: 'preference', text: `Pref ${i} item${i}.` });
+    }
+    const syncRoot = path.join(dir, 'sync');
+    fs.mkdirSync(syncRoot, { recursive: true });
+    // Receive-only machine never runs automatic consolidation
+    fs.writeFileSync(
+      path.join(syncRoot, 'config.json'),
+      JSON.stringify({ version: 1, deviceId: 'aaaa1111', mode: 'receive' })
+    );
+    expect(consolidationDue(root, { now: NOW })).toBeNull();
+
+    // Full machine respects sharedConsolidation timestamp from another machine
+    fs.writeFileSync(
+      path.join(syncRoot, 'config.json'),
+      JSON.stringify({ version: 1, deviceId: 'aaaa1111', mode: 'full' })
+    );
+    const twoDaysAgo = new Date(NOW.getTime() - 2 * DAY).toISOString();
+    fs.writeFileSync(
+      path.join(syncRoot, 'cursors.json'),
+      JSON.stringify({
+        sharedConsolidation: {
+          at: twoDaysAgo,
+          deviceId: 'bbbb2222',
+          deviceName: 'home-pc',
+        },
+      })
+    );
+    expect(consolidationDue(root, { now: NOW })).toBeNull();
+
+    // Once the shared consolidation timestamp is more than a week old, it is due again
+    const eightDaysAgo = new Date(NOW.getTime() - 8 * DAY).toISOString();
+    fs.writeFileSync(
+      path.join(syncRoot, 'cursors.json'),
+      JSON.stringify({
+        sharedConsolidation: {
+          at: eightDaysAgo,
+          deviceId: 'bbbb2222',
+          deviceName: 'home-pc',
+        },
+      })
+    );
+    expect(consolidationDue(root, { now: NOW })).toBe('weekly');
   });
 });

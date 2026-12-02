@@ -85,6 +85,8 @@ import {
   recordHits,
 } from './store.js';
 import { recentAgyFailures } from './transcript.js';
+import { consumeSyncNotice, kickSyncPull } from '../sync/auto.js';
+import { isFirstPushConfirmed, readSyncMode } from '../sync/vault.js';
 
 export const SESSIONS_DIR = 'sessions';
 /** Session records older than this are pruned at SessionStart. */
@@ -92,7 +94,7 @@ export const SESSION_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 /** Characters of a failed command's output used in the query. */
 export const ERROR_CHARS = 600;
 const EXIT_CODE_RE = /\bexit code:?\s*(-?\d+)/i;
-const NOTE_ID_RE = /^- ([mt][1-9]\d*) \(/;
+const NOTE_ID_RE = /^- ([mt](?:[1-9]\d*|-[0-9a-f]{4,8}-[1-9]\d*)) \(/;
 const BLOCKING_HARNESSES = new Set(['claude', 'codex']);
 /** Repeated at every typed prompt, so progress notes keep the persona. */
 export const PERSONA_REMINDER =
@@ -165,7 +167,7 @@ export const REMINDER_LANGUAGE_CHARS = 200;
  * @typedef {Record<string, any>} HookInput
  * @typedef {{ hookSpecificOutput: { hookEventName: string, additionalContext?: string, permissionDecision?: 'deny', permissionDecisionReason?: string }, systemMessage?: string }} StandardHookOutput
  * @typedef {StandardHookOutput | import('../harness/input.js').AgyInjectOutput} HookOutput
- * @typedef {{ harness?: Harness, rootDir?: string, now?: Date, env?: NodeJS.ProcessEnv, kick?: typeof kickWorker }} HookOptions
+ * @typedef {{ harness?: Harness, rootDir?: string, now?: Date, env?: NodeJS.ProcessEnv, kick?: typeof kickWorker, kickSync?: typeof kickSyncPull }} HookOptions
  * @typedef {{ dir: string, session: string | null, now: Date }} HookStore
  * @typedef {{ injected: Set<string>, blocked: Set<string> }} SessionMemory
  */
@@ -463,7 +465,7 @@ function consolidationNotice(due, config, workerEnv) {
 /**
  * @template {Harness} [H='claude']
  * @param {HookInput} input
- * @param {{ harness?: H, rootDir?: string, now?: Date, env?: NodeJS.ProcessEnv, kick?: typeof kickWorker }} [options]
+ * @param {{ harness?: H, rootDir?: string, now?: Date, env?: NodeJS.ProcessEnv, kick?: typeof kickWorker, kickSync?: typeof kickSyncPull }} [options]
  * @returns {(H extends 'agy' ? import('../harness/input.js').AgyInjectOutput : StandardHookOutput) | null}
  */
 export function handleHook(
@@ -474,6 +476,7 @@ export function handleHook(
     now = new Date(),
     env = process.env,
     kick = kickWorker,
+    kickSync = kickSyncPull,
   } = {}
 ) {
   const normalized = normalizeHookInput(input, harness);
@@ -533,16 +536,25 @@ export function handleHook(
     // Headless runs (--no-session-persistence) leave no transcript to read.
     const saved =
       typeof entry.transcript === 'string' && fs.existsSync(entry.transcript);
-    if (saved && enqueue(dir, entry)) {
+    const queued = saved && enqueue(dir, entry);
+    const syncFullReady =
+      readSyncMode(home) === 'full' && isFirstPushConfirmed(home);
+    if (queued) {
       const config = readConfig(dir);
       const due = consolidationDue(home, { now });
       startWorker(
         config,
-        due !== null &&
-          !savingOff(config, session) &&
-          consolidationAgent(config, workerEnv) !== null &&
-          consolidationNotice(due, config, workerEnv) === null
+        syncFullReady ||
+          (due !== null &&
+            !savingOff(config, session) &&
+            consolidationAgent(config, workerEnv) !== null &&
+            consolidationNotice(due, config, workerEnv) === null)
       );
+    } else if (syncFullReady && !workerRunning(dir)) {
+      kick({
+        rootDir: home,
+        env: workerEnv,
+      });
     }
     return null;
   }
@@ -566,6 +578,12 @@ export function handleHook(
         !savingOff(config, session) &&
         consolidationAgent(config, workerEnv) !== null
     );
+    const syncMode = readSyncMode(home);
+    let syncNotice = null;
+    if (syncMode === 'full' || syncMode === 'receive') {
+      kickSync({ rootDir: home, env: workerEnv });
+      syncNotice = consumeSyncNotice(home);
+    }
     const news = announcement(dir);
     const off = savingOff(config, session);
     const parts = [
@@ -592,9 +610,18 @@ export function handleHook(
               : `${notice}\nMention this to the user in one line.`,
           ]
         : []),
+      ...(syncNotice
+        ? [
+            harness === 'claude'
+              ? syncNotice
+              : `${syncNotice}\nMention this to the user in one line.`,
+          ]
+        : []),
     ].filter(Boolean);
     const output = contextOutput(event, parts.join('\n\n'), harness);
-    const claudeMessage = [news, notice].filter(Boolean).join('\n\n');
+    const claudeMessage = [news, notice, syncNotice]
+      .filter(Boolean)
+      .join('\n\n');
     return /** @type {any} */ (
       output && claudeMessage && harness === 'claude'
         ? { ...output, systemMessage: claudeMessage }
@@ -622,10 +649,16 @@ export function handleHook(
     ) {
       return null;
     }
-    const { goal, repo } = context();
+    const { goal, repo, repoHash } = context();
     const query = [prompt, goal].filter(Boolean).join('\n');
     const recalled = injectText(store, (notes, index) =>
-      recall(notes, query, { index, repo, usage: readUsage(dir), now })
+      recall(notes, query, {
+        index,
+        repo,
+        repoHash,
+        usage: readUsage(dir),
+        now,
+      })
     );
     return /** @type {any} */ (
       contextOutput(
@@ -647,11 +680,12 @@ export function handleHook(
       .join('\n')
       .trim();
     if (!query) return null;
-    const { repo } = context();
+    const { repo, repoHash } = context();
     const recalled = injectText(store, (notes, index) =>
       recall(notes, query, {
         index,
         repo,
+        repoHash,
         failure: true,
         usage: readUsage(dir),
         now,
@@ -663,14 +697,21 @@ export function handleHook(
     const command = commandOf(normalized);
     if (!command) return null;
     const matches = matchTriggers(loadNotes(dir).notes, command);
-    const repo = matches.some((note) => note.scope === 'repo')
-      ? context().repo
+    const repoCtx = matches.some((note) => note.scope === 'repo')
+      ? context()
       : null;
     return /** @type {any} */ (
       triggerOutput(
         store,
         harness,
-        matches.filter((note) => note.scope !== 'repo' || note.repo === repo)
+        matches.filter(
+          (note) =>
+            note.scope !== 'repo' ||
+            (note.repo === (repoCtx?.repo ?? null) &&
+              (!note.repoHash ||
+                !repoCtx?.repoHash ||
+                note.repoHash === repoCtx.repoHash))
+        )
       )
     );
   }
@@ -678,11 +719,12 @@ export function handleHook(
     const error = failureText(normalized);
     const query = [commandOf(normalized), error ?? ''].join('\n').trim();
     if (error === null || !query) return null;
-    const { repo } = context();
+    const { repo, repoHash } = context();
     const recalled = injectText(store, (notes, index) =>
       recall(notes, query, {
         index,
         repo,
+        repoHash,
         failure: true,
         usage: readUsage(dir),
         now,

@@ -301,6 +301,7 @@ describe('saveTaskMemory', () => {
 
     expect(result.digest?.note).toMatchObject({
       tags: ['cws-auto-publish', 'web'],
+      source: { via: 'digest', task: TASK, repo: 'web' },
       text: expect.stringContaining('Repo: web.'),
     });
   });

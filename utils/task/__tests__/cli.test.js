@@ -25,7 +25,7 @@ import {
 } from '../store.js';
 import { FOLDER_BASE, defaultRunGit, defaultRunGitStatus } from '../review.js';
 import { DEFAULT_CONFIG, writeConfig } from '../../memory/config.js';
-import { loadNotes, memoryDir } from '../../memory/store.js';
+import { addNote, loadNotes, memoryDir } from '../../memory/store.js';
 
 /** @type {string} */
 let root;
@@ -3194,6 +3194,22 @@ describe('reopen', () => {
   test('should need a name once the task is closed and no task is active', () => {
     closedCode();
     expect(() => run(['reopen', '-m', 'more'])).toThrow(/No active task/);
+  });
+
+  test('should report the origin machine when reopening a task that lives on another machine', () => {
+    addNote(memoryDir(root), {
+      scope: 'machine',
+      type: 'episode',
+      text: 'Shipped memory sync.',
+      source: { via: 'digest', task: 'kyoten-v0-2-261201', machine: 'home-pc' },
+    });
+
+    expect(() =>
+      run(['reopen', 'kyoten-v0-2-261201', '-m', 'follow-up'])
+    ).toThrow(/lives on home-pc/i);
+    expect(() => run(['reopen', 'kyoten-v0-2', '-m', 'follow-up'])).toThrow(
+      /lives on home-pc/i
+    );
   });
 
   test('should make the task active again with a clean loop and no stale verify', () => {

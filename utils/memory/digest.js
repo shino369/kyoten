@@ -12,6 +12,7 @@
  * come back as warnings. Writes go to the main checkout's store, also from
  * a `pnpm loop` or `pnpm swarm` worktree.
  */
+import fs from 'fs';
 import path from 'path';
 import { sessionFromEnv } from '../task/store.js';
 import { DATE_SUFFIX_RE } from '../task/state.js';
@@ -24,7 +25,7 @@ import {
   shorten,
   writerSource,
 } from './context.js';
-import { mainCheckout, repoName } from './repo.js';
+import { mainCheckout, repoIdentity, repoName } from './repo.js';
 import {
   LIMITS,
   MemoryError,
@@ -147,11 +148,19 @@ export function learnedNotes(lines, { env, rootDir, task, repoDir = null }) {
  * Add the task's digest, or replace the one an earlier close wrote.
  *
  * @param {string} dir
- * @param {{ task: string, text: string, tags: string[], now: Date }} digest
+ * @param {{ task: string, text: string, tags: string[], repo?: string | null, repoHash?: string | null, now: Date }} digest
  * @returns {{ action: 'added' | 'replaced', note: Note }}
  */
-function upsertDigest(dir, { task, text, tags, now }) {
-  const source = { via: 'digest', task };
+function upsertDigest(
+  dir,
+  { task, text, tags, repo = null, repoHash = null, now }
+) {
+  const source = {
+    via: 'digest',
+    task,
+    ...(repo ? { repo } : {}),
+    ...(repoHash ? { repoHash } : {}),
+  };
   const existing = loadNotes(dir).notes.find(
     (note) =>
       note.status === 'active' &&
@@ -200,6 +209,9 @@ export function saveTaskMemory({
     }
     if (digest) {
       const repo = digest.repoDir ? repoLabel(digest.repoDir) : null;
+      const repoHash = digest.repoDir
+        ? (repoIdentity(digest.repoDir)?.hash ?? null)
+        : null;
       result.digest = upsertDigest(dir, {
         task,
         text: digestText({
@@ -210,6 +222,8 @@ export function saveTaskMemory({
           learned: learned.map((input) => input.text),
         }),
         tags: digestTags(task, repo),
+        repo,
+        repoHash,
         now,
       });
     }
@@ -220,6 +234,45 @@ export function saveTaskMemory({
     );
   }
   return result;
+}
+
+/**
+ * Look up a synced task digest from another machine matching `query` (exact
+ * task name, task slug without `-YYMMDD`, or digest note id). Returns null
+ * when memory is absent, unreadable, or holds no matching remote digest.
+ *
+ * @param {string} rootDir
+ * @param {string} query
+ * @returns {{ task: string, machine: string, id: string } | null}
+ */
+export function findRemoteTaskDigest(rootDir, query) {
+  const target = query.trim();
+  if (!target) return null;
+  try {
+    const dir = memoryDir(mainCheckout(rootDir));
+    if (!fs.existsSync(dir)) return null;
+    const match = loadNotes(dir)
+      .notes.filter(
+        (note) =>
+          note.status !== 'deleted' &&
+          note.source.via === 'digest' &&
+          typeof note.source.task === 'string' &&
+          typeof note.source.machine === 'string' &&
+          note.source.machine.length > 0 &&
+          (note.source.task === target ||
+            note.source.task.replace(DATE_SUFFIX_RE, '') === target ||
+            note.id === target)
+      )
+      .sort((a, b) => b.updated.localeCompare(a.updated))[0];
+    if (!match || !match.source.task || !match.source.machine) return null;
+    return {
+      task: match.source.task,
+      machine: match.source.machine,
+      id: match.id,
+    };
+  } catch {
+    return null;
+  }
 }
 
 /**

@@ -99,6 +99,7 @@ import { summarize, tail } from './verify.js';
 import { writePrivate } from '../kyoten/dscc.js';
 import { relPosix } from '../paths.js';
 import {
+  findRemoteTaskDigest,
   formatTaskMemory,
   learnedNotes,
   saveTaskMemory,
@@ -1413,7 +1414,21 @@ export const COMMANDS = {
   },
 
   reopen(options, deps) {
-    const name = pickTask(options, deps, { engage: false, positional: true });
+    const explicit = options.task ?? options.positionals[1];
+    let name;
+    try {
+      name = pickTask(options, deps, { engage: false, positional: true });
+    } catch (error) {
+      if (explicit) {
+        const remote = findRemoteTaskDigest(deps.rootDir, explicit);
+        if (remote) {
+          throw new Error(
+            `Task "${remote.task}" lives on ${remote.machine} (only its digest is synced here; task folders stay on the machine that created them).`
+          );
+        }
+      }
+      throw error;
+    }
     const task = loadTask(deps.rootDir, name);
     if (!task.state) {
       throw new Error(

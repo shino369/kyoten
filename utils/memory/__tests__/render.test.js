@@ -201,6 +201,23 @@ describe('renderCore', () => {
     ]);
   });
 
+  test('should include the origin machine on synced task digests in Recent tasks', () => {
+    const notes = [
+      note('t-a1b2-1', {
+        ...digest('t-a1b2-1', 'kyoten-v0-2', '2026-12-01'),
+        source: { via: 'digest', task: 'kyoten-v0-2', machine: 'home-pc' },
+      }),
+      digest('t2', 'local-task-261130', '2026-11-30'),
+    ];
+
+    const lines = sectionLines(renderCore({ notes }).block, '### Recent tasks');
+
+    expect(lines).toEqual([
+      '- t-a1b2-1 kyoten-v0-2 (home-pc, 2026-12-01): Task kyoten-v0-2: shipped it.',
+      '- t2 local-task-261130 (2026-11-30): Task local-task-261130: shipped it.',
+    ]);
+  });
+
   test('should include up to 15 profile lines', () => {
     const profile = Array.from(
       { length: 20 },

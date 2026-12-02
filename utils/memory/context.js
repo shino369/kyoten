@@ -6,7 +6,7 @@
 import { currentTask, loadTask, sessionFromEnv } from '../task/store.js';
 import { loadIndex } from './recall.js';
 import { renderStored } from './render.js';
-import { repoName } from './repo.js';
+import { repoIdentity } from './repo.js';
 import { MemoryError, memoryDir } from './store.js';
 
 /** Characters of a note shown when a save is announced. */
@@ -95,7 +95,7 @@ export function refreshAfterWrite(rootDir, _options) {
  * notes; a repo note is saved with this name.
  *
  * @param {{ rootDir: string, session: string | null, cwd: string }} context
- * @returns {{ task: string | null, goal: string | null, repo: string | null }}
+ * @returns {{ task: string | null, goal: string | null, repo: string | null, repoHash: string | null }}
  */
 export function taskContext({ rootDir, session, cwd }) {
   const task = currentTask(rootDir, session);
@@ -107,9 +107,11 @@ export function taskContext({ rootDir, session, cwd }) {
       // A broken task state is pnpm task's to report; use the folder.
     }
   }
+  const identity = repoIdentity(state?.repo ?? cwd);
   return {
     task,
     goal: state?.goal ?? null,
-    repo: repoName(state?.repo ?? cwd),
+    repo: identity?.name ?? null,
+    repoHash: identity?.hash ?? null,
   };
 }

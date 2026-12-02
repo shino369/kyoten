@@ -15,6 +15,7 @@ Run `pnpm docs:cli` to refresh this reference from the workspace CLI help. Run `
 - [`pnpm skills:install`](#pnpm-skillsinstall)
 - [`pnpm skills:link`](#pnpm-skillslink)
 - [`pnpm swarm`](#pnpm-swarm)
+- [`pnpm sync`](#pnpm-sync)
 - [`pnpm task`](#pnpm-task)
 - [`pnpm tools`](#pnpm-tools)
 - [`pnpm workspace:setup` and `pnpm workspace:check`](#pnpm-workspacesetup-and-pnpm-workspacecheck)
@@ -64,7 +65,7 @@ Usage:
 Usage: kyoten [--home <dir>] [--no-add-dir] [<agent>] [agent args…]
        kyoten [--home <dir>] <command> [options]
 
-kyoten 0.2.6 — start a coding agent in your kyoten workspace (the home)
+kyoten 0.3.0 — start a coding agent in your kyoten workspace (the home)
 
 Agents (the first word, default claude; --<agent> works too)
   claude    Claude Code
@@ -379,6 +380,37 @@ Options
 
 Exit code: 0 when every step is done and the final verify passes, else 1.
 Logs: tasks/<task>/swarm/run-*/ (<step>.log, <step>.result.json)
+```
+
+## `pnpm sync`
+
+```text
+Usage: pnpm sync <command> [options]
+
+E2EE Git Vault sync for personal memory, personas, task digests, and instructions.
+
+Commands
+  init --vault <url-or-path> [--name <name>] [--mode full|receive|off]
+       [--bootstrap] [--repo-allowlist <list>] [--new-device] [--force]
+       [--root-key <b64> | --root-fingerprint <16-hex> | --trust-vault-root]
+  status [--json]
+  mode <full|receive|off>
+  push [--dry-run] [--yes] [--json]
+  pull [--dry-run] [--json]
+  repos list [--json]
+  repos add <repo> [--json]
+  repos rm <repo> [--json]
+  root show [--json]
+  root export --out <file> [--passphrase-env <var> | --passphrase-stdin] [--json]
+  root import --in <file> [--passphrase-env <var> | --passphrase-stdin] [--json]
+  device list [--json]
+  device add --pubkey <file-or-json> [--name <name>] [--mode full|receive]
+  device revoke <device-id>
+  help
+
+Options
+  --help, -h   Show this help
+  --json       Machine-readable JSON output
 ```
 
 ## `pnpm task`

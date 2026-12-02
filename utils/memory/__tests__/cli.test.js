@@ -953,6 +953,32 @@ describe('consolidate and undo', () => {
     expect(() => run(['consolidate'])).toThrow(/Fix: pnpm memory init/);
   });
 
+  test('should warn on manual consolidate in receive mode or when last consolidation was recent, and still run', () => {
+    const syncRoot = path.join(dir, 'sync');
+    fs.mkdirSync(syncRoot, { recursive: true });
+    fs.writeFileSync(
+      path.join(syncRoot, 'config.json'),
+      JSON.stringify({ version: 1, deviceId: 'aaaa1111', mode: 'receive' })
+    );
+    fs.writeFileSync(
+      path.join(syncRoot, 'cursors.json'),
+      JSON.stringify({
+        sharedConsolidation: {
+          at: new Date(NOW.getTime() - 2 * 86_400_000).toISOString(),
+          deviceId: 'bbbb2222',
+          deviceName: 'home-pc',
+        },
+      })
+    );
+
+    const res = run(['consolidate'], {
+      runAgent: agent({ profile: [], ops: [] }),
+    });
+    expect(res.code).toBe(0);
+    expect(res.out).toMatch(/receive-only sync mode.*stay on this machine/i);
+    expect(res.out).toMatch(/Last consolidation ran.*on home-pc/i);
+  });
+
   test('should show when consolidation last ran and whether it is due', () => {
     expect(run(['status']).out).toMatch(/^Consolidation: not yet$/m);
     run(['consolidate'], { runAgent: agent({ profile: [], ops: [] }) });
