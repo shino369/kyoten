@@ -19,7 +19,7 @@
 
 - **🤝 1 つの拠点、4 つのハーネス** — 正規の指示書 (`AGENTS.md`)、共通フック (`utils/harness/hooks.js`)、同期されたロールプロンプトを Claude Code、Codex、Antigravity CLI (`agy`)、DeepSeek Harness (`dsh`) 間で共有し、`pnpm harness sync` で常に同期します。
 - **📝 タスクの継続性とクリーンコンテキスト・レビュー (`pnpm task`)** — セッションごとのアクティブタスク管理 (`plan.md`, `state.json`, `NOTES.md`)、ステップ間の依存関係、検証ゲート、独立した 2 ラウンドのレビュー＋トリアージループを備えています。
-- **🧠 ローカルの個人メモリとパーソナライゼーション (`pnpm memory`)** — マシンローカルかつ git 管理外のメモリ機能です。コアブロック注入、プロンプト／失敗時の想起、マルチエージェントによるバックグラウンド抽出・統合、エージェントの口調カスタマイズ (`pnpm memory personalize`) に対応しています。
+- **🧠 個人メモリ・パーソナライゼーション・E2EE 同期 (`pnpm memory`, `pnpm sync`)** — git 管理外のローカルメモリ機能です。コアブロック注入、プロンプト／失敗時の想起、マルチエージェントによるバックグラウンド抽出・統合、エージェントの口調カスタマイズ (`pnpm memory personalize`)、およびオプトインのマシン間 E2EE Git Vault 同期 (`docs/sync.md`) に対応しています。
 - **🚀 マルチエージェント・オーケストレーション (`pnpm agent`, `pnpm loop`, `pnpm swarm`)** — 別のエージェントにヘッドレスでセカンドオピニオンを求めたり、git worktree 内で無人実行の修正・レビューループを回したり、実行可能なステップをクリーンなコンテキストで複数 worktree に並列展開したりできます。
 - **🧩 モジュラーなスキルエコシステム (`skills-lock.json`)** — リポジトリ管理下のワークスペーススキルに加え、ロックファイルで固定された外部スキル（[`shino369/kyoten-skills`](https://github.com/shino369/kyoten-skills) のポータブルスキルを含む）を `pnpm skills:install`、`pnpm skills:check`、`pnpm skills:link` でスマートに管理します。
 - **🛡️ 組み込みガードレールと品質ゲート (`pnpm check`)** — シークレット保護、取り消し可能な削除 (`pnpm task rm`)、サプライチェーン強化、全ハーネス共通の git フック、TypeScript の型チェック、ESLint、Prettier、カバレッジの下限を 95% に設定した Vitest を統合しています。
@@ -111,12 +111,13 @@ pnpm check
 │   ├── cli.md               # Generated CLI reference (pnpm docs:cli)
 │   ├── harness.md           # Full harness architecture & worked examples
 │   ├── kyoten.md            # Launcher and managed-home guide
+│   ├── sync.md              # Opt-in E2EE git-vault memory sync guide
 │   └── testing/             # Deep testing & mocking guides
 ├── e2e/                     # Playwright e2e tests
 ├── tasks/                   # Machine-local task folders (git-ignored)
 ├── templates/task/          # plan / NOTES / REVIEW / STUDIES templates for pnpm task
 ├── tools/                   # catalog.json (tracked) + local.json (this machine, git-ignored)
-├── utils/                   # Shared Node ESM utilities (task, memory, harness, loop, swarm, agent, tools)
+├── utils/                   # Shared Node ESM utilities (task, memory, sync, harness, loop, swarm, agent, tools)
 ├── AGENTS.md                # Canonical instructions for every agent harness
 ├── CLAUDE.md                # @AGENTS.md + Claude-Code-only notes
 ├── skills-lock.json         # Pinned external skills lockfile (skills.sh)
@@ -175,9 +176,9 @@ tasks/some-task-260101/
 
 各セッションにはそれぞれ専用のアクティブタスクが紐づきます（新規セッションのデフォルトは `tasks/.active` です）。対応ハーネスでは `SessionStart` 時に再開ブリーフが自動注入され、コードタスクは **計画 → テストファースト実装 → クリーンコンテキスト・レビュー (`pnpm task review`) → 独立トリアージ → 修正**（最大 2 ラウンド）という体系化された品質ループに沿って進みます。詳細は `AGENTS.md` §4 および [docs/harness.md](docs/harness.md) を参照してください。`tasks/` と `logs/` は git 管理外のため、タスクは各マシン固有のプライベートな記録として保持されます。
 
-## 🧠 ローカルの個人メモリとパーソナライゼーション
+## 🧠 ローカルの個人メモリ・パーソナライゼーション・E2EE 同期
 
-セッションやハーネスをまたいで、継続的な好み、マシン固有の回避策、リポジトリに関する知見をエージェントが記憶します。データは完全にローカル環境内にとどまります（`memory/` は git 管理外であり、外部にプッシュされることはありません）。メモリフックが、すべてのハーネスのセッション開始時に、あなたの指示、ペルソナ 1 つ、メモリを注入します：
+セッションやハーネスをまたいで、継続的な好み、マシン固有の回避策、リポジトリに関する知見をエージェントが記憶します。データは git 管理外の `memory/` にローカル保存されます（`pnpm sync` にオプトインしない限り外部に送信されることはありません）。メモリフックが、すべてのハーネスのセッション開始時に、あなたの指示、ペルソナ 1 つ、メモリを注入します：
 
 ```bash
 pnpm memory init                    # once (pnpm workspace:setup runs it)
@@ -200,8 +201,9 @@ pnpm memory export                  # checksummed .tar.gz backup; restore via im
 - **保存の一時停止**：`pnpm memory off` を実行すると、自動抽出と週次統合の両方が一時停止します（手動での `pnpm memory consolidate` は `--force` を指定しない限り拒否されますが、`--dry-run` は常に実行できます）。
 - **管理ホーム**：新しく作成したホームでは、セットアップ時にオプトインしない限り自動保存はオフの状態で開始されます。あとから有効にするには `kyoten run memory on` を実行してください。
 - **エージェント別ペルソナ**：`pnpm memory personalize --for <claude|codex|ds|agy> --persona-file persona.md` で設定できます。ランチャーのフックがセッションごとに選択されたペルソナを適用します。`ds` ペルソナは DSH と dscc の両方で共有されます。
+- **オプトイン E2EE 同期 (`pnpm sync`)**：デフォルトはオフです。ご自身のプライベート git リポジトリ経由で、`user` ノート、許可リストに登録した `repo` ノート、タスクダイジェスト（作成元マシン名付き）、ペルソナ、`memory/instructions.md` をマシン間でエンドツーエンド暗号化同期できます（Node.js 標準の `node:crypto` を使用：X25519 + HKDF-SHA256 + ChaCha20-Poly1305 + Ed25519 署名）。`full`・`receive`（MDM 管理端末では自動デフォルト）・`off` の各モード、`SessionStart` 自動 pull／`SessionEnd` 自動 push、`pnpm memory undo` 用スナップショットに対応し、`machine` ノートとシークレットは一切同期されません。詳細は [docs/sync.md](docs/sync.md) を参照してください。
 
-メモリライフサイクルの詳細は `AGENTS.md` §13 および [docs/harness.md](docs/harness.md) を参照してください。
+メモリライフサイクルおよび同期の詳細は `AGENTS.md` §13、[docs/harness.md](docs/harness.md)、[docs/sync.md](docs/sync.md) を参照してください。
 
 ## 🧩 スキル
 
