@@ -18,6 +18,7 @@
  */
 import fs from 'fs';
 import path from 'path';
+import { findSecrets, redactSecrets } from '../redact.js';
 import { readIfExists, withLock, writeFileAtomic } from '../task/store.js';
 import { trashPaths } from '../task/trash.js';
 import { DEFAULT_CONFIG, readConfig } from './config.js';
@@ -55,6 +56,8 @@ export const CORE_START = '<!-- memory:start -->';
 export const CORE_END = '<!-- memory:end -->';
 export const CORE_BUDGET = 3000;
 export const CORE_WARN_LINES = 60;
+/** Maximum character count loaded from memory/instructions.md into SessionStart. */
+export const INSTRUCTIONS_MAX_CHARS = 12_000;
 const CLAUDE_IMPORT = '@AGENTS.local.md';
 const PROFILE_LINES = 15;
 const RECENT_TASKS = 5;
@@ -296,6 +299,25 @@ export function renderStored(rootDir, knownConfig, agentSettings = null) {
       ...DEFAULT_CONFIG,
       offSessions: [],
     });
+  const rawInstructions = readIfExists(path.join(dir, INSTRUCTIONS_FILE));
+  let safeInstructions = rawInstructions;
+  if (rawInstructions !== null) {
+    let cleaned = instructionsText(rawInstructions);
+    const secretHits = findSecrets(cleaned);
+    if (secretHits.length > 0) {
+      cleaned = redactSecrets(cleaned);
+      warnings.push(
+        `memory/${INSTRUCTIONS_FILE} matched secret rules (${secretHits.join(', ')}); secrets were redacted before loading.`
+      );
+    }
+    if (cleaned.length > INSTRUCTIONS_MAX_CHARS) {
+      cleaned = `${cleaned.slice(0, INSTRUCTIONS_MAX_CHARS).trimEnd()}…`;
+      warnings.push(
+        `memory/${INSTRUCTIONS_FILE} exceeds ${INSTRUCTIONS_MAX_CHARS} characters and was truncated.`
+      );
+    }
+    safeInstructions = cleaned;
+  }
   const budget = config.budget ?? CORE_BUDGET;
   const rendered = renderCore({
     notes: loadNotes(dir).notes,
@@ -303,7 +325,7 @@ export function renderStored(rootDir, knownConfig, agentSettings = null) {
       ? (agentSettings ?? personalization)
       : {},
     profile: readIfExists(path.join(dir, PROFILE_FILE)),
-    instructions: readIfExists(path.join(dir, INSTRUCTIONS_FILE)),
+    instructions: safeInstructions,
     budget,
   });
   return {

@@ -15,6 +15,22 @@ export const REDACTED = '[REDACTED]';
 /** Keys whose string values are always secret (e.g. `{ API_KEY: '...' }`). */
 const SECRET_KEY_NAME = /(TOKEN|SECRET|PASSWORD|API_?KEY|ACCESS_KEY)/i;
 
+/** LLM token-count/limit field names that contain "token" but are not secrets when numeric. */
+const TOKEN_COUNT_KEY =
+  /(?:^|_)(?:max|min|total|input|output|prompt|completion|cached|cache|context|thinking|reasoning)_tokens$|^tokens?_(?:count|limit|budget|used|usage)$/i;
+const NUMERIC_VALUE = /^\d+(?:[._]\d+)*$/;
+
+/**
+ * @param {string} name
+ * @param {string} value
+ * @returns {boolean}
+ */
+function isNumericTokenCount(name, value) {
+  if (!TOKEN_COUNT_KEY.test(name)) return false;
+  const unquoted = /^(["']).*\1$/s.test(value) ? value.slice(1, -1) : value;
+  return NUMERIC_VALUE.test(unquoted);
+}
+
 /**
  * A value in `NAME=value` that refers to a secret without containing one: an
  * env reference (`$GITHUB_TOKEN`, `${X}`), a command substitution
@@ -76,11 +92,13 @@ const SECRET_RULES = [
     pattern:
       /\b([A-Za-z0-9_]*(?:TOKEN|SECRET|PASSWORD|API_KEY|APIKEY|ACCESS_KEY)[A-Za-z0-9_]*)(["']?\s*[=:]\s*)("[^"]*"|'[^']*'|<[^>\n]*>|\S+)/gi,
     replace: (match, name, separator, value) =>
-      isReference(value) ? match : `${name}${separator}${REDACTED}`,
+      isNumericTokenCount(name, value) || isReference(value)
+        ? match
+        : `${name}${separator}${REDACTED}`,
   },
   {
     name: 'aws-access-key',
-    pattern: /\bAKIA[0-9A-Z]{16}\b/g,
+    pattern: /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g,
     replace: () => REDACTED,
   },
   {
@@ -99,8 +117,39 @@ const SECRET_RULES = [
     replace: () => REDACTED,
   },
   {
+    name: 'stripe-key',
+    pattern: /\b[sr]k_(?:live|test)_[A-Za-z0-9]{16,}/g,
+    replace: () => REDACTED,
+  },
+  {
+    name: 'google-api-key',
+    pattern: /\bAIza[0-9A-Za-z_-]{35}(?![0-9A-Za-z_-])/g,
+    replace: () => REDACTED,
+  },
+  {
+    name: 'gitlab-token',
+    pattern: /\bglpat-[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])/g,
+    replace: () => REDACTED,
+  },
+  {
+    name: 'npm-token',
+    pattern: /\bnpm_[A-Za-z0-9]{20,}\b/g,
+    replace: () => REDACTED,
+  },
+  {
+    name: 'huggingface-token',
+    pattern: /\bhf_[A-Za-z0-9]{20,}\b/g,
+    replace: () => REDACTED,
+  },
+  {
     name: 'slack-token',
     pattern: /\bxox[baprs]-[A-Za-z0-9-]{10,}/g,
+    replace: () => REDACTED,
+  },
+  {
+    name: 'slack-webhook',
+    pattern:
+      /https:\/\/hooks\.slack\.com\/services\/T[A-Z0-9]+\/B[A-Z0-9]+\/[A-Za-z0-9]+/g,
     replace: () => REDACTED,
   },
   {
@@ -161,5 +210,5 @@ export function containsSecret(text) {
  * @returns {boolean}
  */
 export function isSecretKey(key) {
-  return SECRET_KEY_NAME.test(key);
+  return SECRET_KEY_NAME.test(key) && !TOKEN_COUNT_KEY.test(key);
 }

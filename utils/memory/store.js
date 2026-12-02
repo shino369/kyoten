@@ -19,6 +19,7 @@ import fs from 'fs';
 import path from 'path';
 import { findSecrets } from '../redact.js';
 import { readIfExists, withLock, writeFileAtomic } from '../task/store.js';
+import { looksLikeInstruction } from './instructions.js';
 import { jaccard, termSet } from './tokenize.js';
 
 export const MEMORY_DIR = 'memory';
@@ -64,8 +65,10 @@ const DEVICE_HEX_RE = /^[0-9a-f]{4,16}$/;
 const REPO_HASH_RE = /^[0-9a-f]{8,64}$/;
 const HLC_RE = /^(\d{15})-([0-9a-f]{4})-([0-9a-z_-]+)$/;
 const HLC_MAX_COUNTER = 0xffff;
+const CONSOLIDATE_RETIRE_RE =
+  /^(?:merged into|superseded by) ([mt](?:[1-9]\d*|-[0-9a-f]{4,8}-[1-9]\d*))\.?$/i;
 const OPS = ['add', 'update', 'delete', 'pin', 'check', 'archive', 'restore'];
-const EDITABLE = [
+export const EDITABLE = [
   'text',
   'tags',
   'cues',
@@ -164,6 +167,11 @@ export function isTaskDigest(note) {
  * @property {Record<string, unknown>} [set] update
  * @property {string} [why] delete
  * @property {boolean} [pinned] pin
+ * @property {boolean} [undelete] restore a deleted note (compensating undo op)
+ * @property {string} [undoSnapshot] snapshot id reverted by this compensating undo op
+ * @property {string} [baseTextHash] sha256 prefix of target note text before consolidation op
+ * @property {string} [keeperId] replacement keeper note id for consolidation delete
+ * @property {string} [keeperTextHash] sha256 prefix of keeper note text for consolidation delete
  * @property {Source} [source] update, delete
  *
  * @typedef {{ hits: number, lastHit: string }} Usage
@@ -359,6 +367,38 @@ export function isSpecificBlockingTrigger(trigger) {
     .some((run) => [...run.replace(/\s/g, '')].length >= BLOCK_TRIGGER_MIN);
 }
 
+/** Minimum non-whitespace, wildcard-free characters for an automatic/agent trigger. */
+export const TRIGGER_MIN = 3;
+const CJK_CUE_RE =
+  /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
+
+/**
+ * Whether a trigger is specific enough for automatic or agent writes (rejects
+ * catch-all `*` or 1–2 char fragments).
+ *
+ * @param {string} trigger
+ */
+export function isSpecificTrigger(trigger) {
+  return trigger
+    .split('*')
+    .some((run) => [...run.replace(/\s/g, '')].length >= TRIGGER_MIN);
+}
+
+/**
+ * Whether a cue phrase is specific enough for automatic or agent writes:
+ * at least two whitespace-separated words, or at least three non-whitespace
+ * characters when written in CJK script.
+ *
+ * @param {string} cue
+ */
+export function isSpecificCue(cue) {
+  if (/\S+\s+\S+/.test(cue)) return true;
+  if (CJK_CUE_RE.test(cue) && [...cue.replace(/\s/g, '')].length >= 3) {
+    return true;
+  }
+  return false;
+}
+
 /** @param {Pick<NoteFields, 'triggers' | 'triggerMode'>} note */
 function assertSpecificBlockingTriggers({ triggers, triggerMode }) {
   if (triggerMode !== 'block') return;
@@ -501,19 +541,28 @@ function makeOpId(device, nowMs) {
   return `${device}-${nowMs}-${crypto.randomUUID().slice(0, 8)}`;
 }
 
+/** @param {string} text */
+const textHash = (text) =>
+  crypto.createHash('sha256').update(text).digest('hex').slice(0, 16);
+
 /**
  * Resolve an incoming v2 note id (`m-<dev4>-<n>`) back to a pre-sync legacy id (`m<n>`)
- * when the v2 id's device tag matches this machine and the legacy note exists locally.
+ * when the v2 id's device tag matches this machine (or a prior re-keyed tag) and the
+ * legacy note exists locally.
  *
  * @param {Map<string, Note>} notes
  * @param {string} targetId
- * @param {string | null} localDeviceTag
+ * @param {string | string[] | null} localDeviceTag
  * @returns {string}
  */
 function resolveLocalTargetId(notes, targetId, localDeviceTag) {
   if (notes.has(targetId) || !localDeviceTag) return targetId;
+  const tags = Array.isArray(localDeviceTag)
+    ? localDeviceTag
+    : [localDeviceTag];
+  if (tags.length === 0) return targetId;
   const parsed = V2_ID_RE.exec(targetId);
-  if (parsed && parsed[2] === localDeviceTag) {
+  if (parsed && tags.includes(parsed[2])) {
     const legacyId = `${parsed[1]}${parsed[3]}`;
     if (notes.has(legacyId)) return legacyId;
   }
@@ -683,13 +732,42 @@ function applyOp(notes, op, lww) {
     }
     const note = notes.get(/** @type {string} */ (op.id));
     if (!note) return `${label}: unknown note`;
-    if (note.status === 'deleted') return `${label}: the note is deleted`;
     const noteStamps = lww?.get(note.id);
     const newer = (/** @type {string} */ field) =>
       !noteStamps ||
       !noteStamps[field] ||
       asciiCompare(stamp, noteStamps[field]) >= 0;
+    if (note.status === 'deleted') {
+      if (op.op === 'restore' && op.undelete === true) {
+        if (newer('status')) {
+          note.status = 'active';
+          delete note.deleted;
+          delete note.why;
+          delete note.archived;
+          if (day > note.updated) note.updated = day;
+          if (noteStamps) noteStamps.status = stamp;
+        }
+        if (newer('checked')) {
+          note.checked = day;
+          if (noteStamps) noteStamps.checked = stamp;
+        }
+        return null;
+      }
+      return typeof op.syncedAt === 'string'
+        ? null
+        : `${label}: the note is deleted`;
+    }
     if (op.op === 'update') {
+      if (
+        op.source?.via === 'consolidate' &&
+        typeof op.baseTextHash === 'string' &&
+        typeof op.set?.text === 'string' &&
+        textHash(note.text) !== op.baseTextHash
+      ) {
+        // Guard against overlapping consolidations overwriting a note whose text
+        // already changed (e.g. another machine merged a different note into it).
+        return null;
+      }
       const candidateChanges = normalizeChanges(op.set);
       /** @type {Record<string, unknown>} */
       const filtered = {};
@@ -736,11 +814,36 @@ function applyOp(notes, op, lww) {
         if (noteStamps) noteStamps.checked = stamp;
       }
     } else if (op.op === 'delete') {
+      if (op.source?.via === 'consolidate') {
+        if (
+          typeof op.baseTextHash === 'string' &&
+          textHash(note.text) !== op.baseTextHash
+        ) {
+          // Source note was modified after consolidation read it; preserve the newer text.
+          return null;
+        }
+        const keeperId = typeof op.keeperId === 'string' ? op.keeperId : null;
+        if (keeperId) {
+          const keeper = notes.get(keeperId);
+          if (!keeper || keeper.status !== 'active') {
+            // Cross-merge guard: never delete the last surviving note when its keeper is gone.
+            return null;
+          }
+          if (
+            typeof op.keeperTextHash === 'string' &&
+            textHash(keeper.text) !== op.keeperTextHash
+          ) {
+            // Fan-in guard: keeper does not hold this consolidation's merged text; keep source alive.
+            return null;
+          }
+        }
+      }
       Object.assign(note, {
         status: 'deleted',
         deleted: day,
         why: op.why ?? '',
       });
+      if (noteStamps) noteStamps.status = stamp;
     } else if (op.op === 'pin') {
       if (newer('pinned')) {
         note.pinned = op.pinned === true;
@@ -1117,6 +1220,7 @@ export function addNote(
   assertNoSecrets(fields);
   // Imports restore saved notes as-is. Recall skips legacy broad blockers.
   if (fields.source.via !== 'import') assertSpecificBlockingTriggers(fields);
+  assertAdmittedFields(fields, fields.source);
   const device = resolveDeviceId(dir, deviceId);
   const deviceTag = device ? device.slice(0, 4) : null;
   const at = now.toISOString();
@@ -1129,27 +1233,35 @@ export function addNote(
         ? findNearDuplicate(notes.values(), fields)
         : null;
     if (existing) {
-      if (existing.triggerMode === 'block' && automatic(fields.source)) {
+      const protectedMsg = protectedReason(existing, fields.source);
+      if (
+        fields.text !== existing.text &&
+        (automatic(fields.source) || protectedMsg)
+      ) {
+        // Never silently overwrite a distinct fact from an automatic source
+        // or silently discard a distinct fact that resembles a protected note.
+      } else if (protectedMsg) {
         return { action: /** @type {const} */ ('unchanged'), note: existing };
+      } else {
+        const mode = existing.triggerMode ?? 'inject';
+        if (fields.triggerMode !== undefined && fields.triggerMode !== mode) {
+          const edit = [
+            `pnpm memory edit ${existing.id} --trigger-mode ${fields.triggerMode}`,
+            ...fields.triggers.map(
+              (trigger) => `--trigger ${JSON.stringify(trigger)}`
+            ),
+          ].join(' ');
+          invalid(
+            `${existing.id} is a near-duplicate with trigger mode ${mode}; change it with ${edit}.`
+          );
+        }
+        return mergeInto(dir, notes, existing, fields, at, {
+          device,
+          opId: resolvedOpId,
+          hlc: resolvedHlc,
+          nowMs: now.getTime(),
+        });
       }
-      const mode = existing.triggerMode ?? 'inject';
-      if (fields.triggerMode !== undefined && fields.triggerMode !== mode) {
-        const edit = [
-          `pnpm memory edit ${existing.id} --trigger-mode ${fields.triggerMode}`,
-          ...fields.triggers.map(
-            (trigger) => `--trigger ${JSON.stringify(trigger)}`
-          ),
-        ].join(' ');
-        invalid(
-          `${existing.id} is a near-duplicate with trigger mode ${mode}; change it with ${edit}.`
-        );
-      }
-      return mergeInto(dir, notes, existing, fields, at, {
-        device,
-        opId: resolvedOpId,
-        hlc: resolvedHlc,
-        nowMs: now.getTime(),
-      });
     }
     const { unchecked, ...rest } = fields;
     const id = nextId(notes, fields.source.via, deviceTag);
@@ -1235,10 +1347,74 @@ function mergeInto(dir, notes, existing, fields, at, meta = {}) {
 const automatic = (source) =>
   source.via === 'extract' || source.via === 'consolidate';
 
+/** @param {Source} source */
+const agentSession = (source) =>
+  source.via === 'agent' && Boolean(source.harness);
+
+/** @param {Source} source */
+const restricted = (source) => automatic(source) || agentSession(source);
+
+/**
+ * Why `source` is not allowed to mutate or overwrite `note`, or null when allowed.
+ *
+ * @param {Note} note
+ * @param {Source} source
+ * @returns {string | null}
+ */
+function protectedReason(note, source) {
+  if (!restricted(source)) return null;
+  if (note.triggerMode === 'block') {
+    return `${note.id} has a blocking trigger and needs a manual edit.`;
+  }
+  if (note.pinned) {
+    return `${note.id} is pinned and needs a manual edit.`;
+  }
+  return null;
+}
+
 /** @param {Note} note @param {Source} source */
 function protectBlockingNote(note, source) {
-  if (note.triggerMode === 'block' && automatic(source)) {
-    invalid(`${note.id} has a blocking trigger and needs a manual edit.`);
+  const reason = protectedReason(note, source);
+  if (reason) invalid(reason);
+}
+
+/**
+ * Admission gate for automatic (`extract` / `consolidate`) and agent-session writes.
+ *
+ * @param {NoteFields} fields
+ * @param {Source} source
+ * @param {{ checkText?: boolean, checkTriggers?: boolean, checkCues?: boolean }} [checks]
+ */
+function assertAdmittedFields(
+  fields,
+  source,
+  { checkText = true, checkTriggers = true, checkCues = true } = {}
+) {
+  if (!restricted(source)) return;
+  if (fields.pinned) {
+    invalid(
+      'Automatic and agent writes cannot pin notes directly. Ask the user to run pnpm memory pin <id>.'
+    );
+  }
+  if (fields.triggerMode === 'block') {
+    invalid(
+      'Automatic and agent writes cannot create blocking triggers directly. Ask the user to run this command.'
+    );
+  }
+  if (checkText && looksLikeInstruction(fields.text)) {
+    invalid(
+      'Refused: text reads like an instruction for an agent, not a fact.'
+    );
+  }
+  if (checkTriggers && fields.triggers.some((t) => !isSpecificTrigger(t))) {
+    invalid(
+      `Triggers from automatic or agent writes must include at least ${TRIGGER_MIN} non-wildcard characters.`
+    );
+  }
+  if (checkCues && (fields.cues ?? []).some((c) => !isSpecificCue(c))) {
+    invalid(
+      'Cues from automatic or agent writes must be multi-word or specific CJK phrases (at least 3 characters).'
+    );
   }
 }
 
@@ -1252,19 +1428,26 @@ function protectBlockingNote(note, source) {
  * @param {{
  *   now?: Date,
  *   localDeviceId?: string,
+ *   legacyDeviceTags?: string[],
  * }} [options]
  * @returns {{ applied: number, skipped: number, refused: number, problems: string[] }}
  */
 export function mergeSyncedOps(
   dir,
   incomingOps,
-  { now = new Date(), localDeviceId } = {}
+  { now = new Date(), localDeviceId, legacyDeviceTags = [] } = {}
 ) {
   const syncedAt = now.toISOString();
   const resolvedLocalDevice = resolveDeviceId(dir, localDeviceId);
   const localDeviceTag = resolvedLocalDevice
     ? resolvedLocalDevice.slice(0, 4)
     : null;
+  const localDeviceTags = [
+    ...new Set([
+      ...(localDeviceTag ? [localDeviceTag] : []),
+      ...legacyDeviceTags.filter((tag) => typeof tag === 'string' && tag),
+    ]),
+  ];
   return mutate(dir, (notes) => {
     const existingLog = readLog(dir);
     /** @type {Set<string>} */
@@ -1322,6 +1505,8 @@ export function mergeSyncedOps(
       }
       /** @type {string | undefined} */
       let resolvedTargetId;
+      let needsReplayRefresh = false;
+      let targetDeletedNoop = false;
       try {
         if (raw.op === 'add') {
           const id = raw.note?.id;
@@ -1330,7 +1515,7 @@ export function mergeSyncedOps(
             skipped += 1;
             continue;
           }
-          const existingId = resolveLocalTargetId(notes, id, localDeviceTag);
+          const existingId = resolveLocalTargetId(notes, id, localDeviceTags);
           if (notes.has(existingId)) {
             skipped += 1;
             continue;
@@ -1345,13 +1530,20 @@ export function mergeSyncedOps(
           resolvedTargetId = resolveLocalTargetId(
             notes,
             /** @type {string} */ (raw.id),
-            localDeviceTag
+            localDeviceTags
           );
           const note = notes.get(resolvedTargetId);
-          if (!note || note.status === 'deleted') {
-            problems.push(`${raw.opId}: target note missing or deleted`);
+          if (!note) {
+            problems.push(`${raw.opId}: target note missing`);
             skipped += 1;
             continue;
+          }
+          if (note.status === 'deleted') {
+            if (raw.op === 'restore' && raw.undelete === true) {
+              needsReplayRefresh = true;
+            } else {
+              targetDeletedNoop = true;
+            }
           }
           // Validate resolved target under the store lock: remote mutations may never
           // touch non-digest machine-local notes.
@@ -1396,13 +1588,33 @@ export function mergeSyncedOps(
         }
         continue;
       }
-      const opToCommit =
-        resolvedTargetId !== undefined && resolvedTargetId !== raw.id
-          ? { ...raw, id: resolvedTargetId, syncedAt }
-          : { ...raw, syncedAt };
+      const resolvedKeeperId =
+        typeof raw.keeperId === 'string'
+          ? resolveLocalTargetId(notes, raw.keeperId, localDeviceTags)
+          : undefined;
+      const opToCommit = {
+        ...raw,
+        ...(resolvedTargetId !== undefined && resolvedTargetId !== raw.id
+          ? { id: resolvedTargetId }
+          : {}),
+        ...(resolvedKeeperId !== undefined && resolvedKeeperId !== raw.keeperId
+          ? { keeperId: resolvedKeeperId }
+          : {}),
+        syncedAt,
+      };
       commit(dir, notes, opToCommit);
+      if (opToCommit.source?.via === 'consolidate') {
+        needsReplayRefresh = true;
+      }
+      if (needsReplayRefresh) {
+        notes.clear();
+        for (const rebuilt of replay(readLog(dir).ops).notes) {
+          notes.set(rebuilt.id, rebuilt);
+        }
+      }
       seenOpIds.add(raw.opId);
-      applied += 1;
+      if (targetDeletedNoop) skipped += 1;
+      else applied += 1;
     }
 
     return { applied, skipped, refused, problems };
@@ -1442,6 +1654,11 @@ export function updateNote(
     if (Object.hasOwn(set, 'triggers') || Object.hasOwn(set, 'triggerMode')) {
       assertSpecificBlockingTriggers(next);
     }
+    assertAdmittedFields(next, by, {
+      checkText: Object.hasOwn(set, 'text'),
+      checkTriggers: Object.hasOwn(set, 'triggers'),
+      checkCues: Object.hasOwn(set, 'cues'),
+    });
     /** @type {Record<string, unknown>} */
     const diff = {};
     for (const key of Object.keys(set)) {
@@ -1454,6 +1671,10 @@ export function updateNote(
       }
     }
     if (Object.keys(diff).length === 0) return note;
+    const baseTextHash =
+      by.via === 'consolidate' && Object.hasOwn(diff, 'text')
+        ? textHash(note.text)
+        : undefined;
     const resolvedHlc = resolveWriteHlc(dir, now, { deviceId: device, hlc });
     return commit(dir, notes, {
       op: 'update',
@@ -1461,6 +1682,7 @@ export function updateNote(
       at: now.toISOString(),
       ...(device ? { opId: makeOpId(device, now.getTime()), device } : {}),
       ...(resolvedHlc ? { hlc: resolvedHlc } : {}),
+      ...(baseTextHash ? { baseTextHash } : {}),
       set: diff,
       source: by,
     });
@@ -1477,8 +1699,9 @@ export function updateNote(
  * @param {{ keeper: Note, sourceText: string }} merge
  * @param {string} at
  * @param {Source} source
+ * @param {string | undefined} [device]
  */
-function keepMergeMetadata(dir, notes, note, merge, at, source) {
+function keepMergeMetadata(dir, notes, note, merge, at, source, device) {
   const keeper = activeNote(notes, merge.keeper.id);
   if (
     keeper.id === note.id ||
@@ -1504,11 +1727,13 @@ function keepMergeMetadata(dir, notes, note, merge, at, source) {
     return;
   const metadata = { tags, cues, triggers };
   assertNoSecrets(normalizeInput({ ...keeper, ...metadata }));
-  const resolvedHlc = resolveWriteHlc(dir, new Date(at));
+  const nowDate = new Date(at);
+  const resolvedHlc = resolveWriteHlc(dir, nowDate, { deviceId: device });
   commit(dir, notes, {
     op: 'update',
     id: keeper.id,
     at,
+    ...(device ? { opId: makeOpId(device, nowDate.getTime()), device } : {}),
     ...(resolvedHlc ? { hlc: resolvedHlc } : {}),
     set: metadata,
     source,
@@ -1546,7 +1771,21 @@ export function deleteNote(
   return mutate(dir, (notes) => {
     const note = activeNote(notes, id);
     protectBlockingNote(note, by);
-    if (merge) keepMergeMetadata(dir, notes, note, merge, at, by);
+    if (merge) keepMergeMetadata(dir, notes, note, merge, at, by, device);
+    let baseTextHash;
+    let keeperId;
+    let keeperTextHash;
+    if (by.via === 'consolidate') {
+      baseTextHash = textHash(note.text);
+      const retireMatch = CONSOLIDATE_RETIRE_RE.exec(reason);
+      const keeper = retireMatch
+        ? notes.get(retireMatch[1].toLowerCase())
+        : undefined;
+      if (keeper) {
+        keeperId = keeper.id;
+        keeperTextHash = textHash(keeper.text);
+      }
+    }
     const resolvedHlc = resolveWriteHlc(dir, now, { deviceId: device, hlc });
     return commit(dir, notes, {
       op: 'delete',
@@ -1554,6 +1793,9 @@ export function deleteNote(
       at,
       ...(device ? { opId: makeOpId(device, now.getTime()), device } : {}),
       ...(resolvedHlc ? { hlc: resolvedHlc } : {}),
+      ...(baseTextHash ? { baseTextHash } : {}),
+      ...(keeperId ? { keeperId } : {}),
+      ...(keeperTextHash ? { keeperTextHash } : {}),
       why: reason,
       source: by,
     });
@@ -1609,15 +1851,20 @@ export function restoreNote(dir, id, now = new Date()) {
  * @param {string} dir
  * @param {string} id
  * @param {boolean} pinned
- * @param {{ now?: Date, deviceId?: string, hlc?: string }} [options]
+ * @param {{ now?: Date, source?: Source, deviceId?: string, hlc?: string }} [options]
  * @returns {Note}
  */
 export function setPinned(
   dir,
   id,
   pinned,
-  { now = new Date(), deviceId, hlc } = {}
+  { now = new Date(), source, deviceId, hlc } = {}
 ) {
+  if (source && restricted(normalizeSource(source))) {
+    invalid(
+      'Automatic and agent writes cannot pin or unpin notes directly. Ask the user to run pnpm memory pin/unpin <id>.'
+    );
+  }
   const device = resolveDeviceId(dir, deviceId);
   return mutate(dir, (notes) => {
     const note = activeNote(notes, id);

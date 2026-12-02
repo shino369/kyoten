@@ -27,7 +27,11 @@ import { INSTRUCTIONS_FILE, instructionsText } from '../memory/render.js';
 import { repoIdentity } from '../memory/repo.js';
 import { takeSnapshot } from '../memory/snapshot.js';
 import {
+  CACHE_DIR,
+  LOG_FILE,
+  MEMORY_DIR,
   MemoryError,
+  NOTES_CACHE_FILE,
   assertNoSecrets,
   compareHlc,
   formatHlc,
@@ -83,6 +87,7 @@ export const VAULT_LOCKED_RE = /^Sync is locked by another process/;
 const BATCH_FILE_RE = /^(\d+)\.enc\.json$/;
 const LEGACY_ID_RE = /^([mt])([1-9]\d*)$/;
 const V2_ID_RE = /^([mt])-([0-9a-f]{4,8})-([1-9]\d*)$/;
+const DELETED_ARTIFACT_DIGEST = '__deleted__';
 
 /**
  * @typedef {typeof SYNC_MODES[number]} SyncMode
@@ -116,10 +121,14 @@ const V2_ID_RE = /^([mt])-([0-9a-f]{4,8})-([1-9]\d*)$/;
  * @property {string[]} [pushedOpIds]
  * @property {string | null} lastHlc
  * @property {RegistryWatermark | null} [registry]
+ * @property {number} [minRegistryEpoch]
  * @property {SharedConsolidation | null} [sharedConsolidation]
  * @property {string | null} [pendingConsolidationAt]
  * @property {boolean} [firstPushConfirmed]
  * @property {Record<string, string>} pushedArtifacts
+ * @property {Record<string, string>} [artifactHlcs]
+ * @property {Record<string, string>} [legacyExportTags]
+ * @property {string[]} [legacyDeviceTags]
  * @property {StreamCursor} pushed
  * @property {Record<string, StreamCursor>} pulled
  *
@@ -173,6 +182,53 @@ export function readSyncMode(rootDir) {
     return null;
   }
   return cfg.mode;
+}
+
+/**
+ * Assign a stable sync `opId` to every op in a memory log (matches
+ * `collectOutgoing`, surviving log rewrites from `pnpm memory undo`).
+ *
+ * @param {Op[]} ops
+ * @param {string} deviceId
+ * @returns {string[]}
+ */
+export function computeLogOpIds(ops, deviceId) {
+  /** @type {Map<string, number>} */
+  const hashCounts = new Map();
+  return ops.map((op) => {
+    if (typeof op.opId === 'string' && op.opId) {
+      return op.opId.startsWith(`${deviceId}-`)
+        ? op.opId
+        : `${deviceId}-${op.opId}`;
+    }
+    const base = `${deviceId}-h${sha256Hex(canonicalJson(op)).slice(0, 12)}`;
+    const count = (hashCounts.get(base) ?? 0) + 1;
+    hashCounts.set(base, count);
+    return count === 1 ? base : `${base}-${count}`;
+  });
+}
+
+/**
+ * Fast, fail-open local sync context for `pnpm memory undo`. Returns null
+ * unless sync is initialized in `full` mode.
+ *
+ * @param {string} rootDir
+ * @returns {{ deviceId: string, pushedOpIds: string[] | undefined, pushedLogOps: number, lastHlc: string | null } | null}
+ */
+export function readSyncUndoContext(rootDir) {
+  const cfg = /** @type {SyncConfig | null} */ (
+    readJsonOrNull(configFile(rootDir))
+  );
+  if (!cfg || typeof cfg.deviceId !== 'string' || cfg.mode !== 'full') {
+    return null;
+  }
+  const cursors = readCursors(rootDir);
+  return {
+    deviceId: cfg.deviceId,
+    pushedOpIds: cursors.pushedOpIds,
+    pushedLogOps: cursors.pushedLogOps,
+    lastHlc: cursors.lastHlc,
+  };
 }
 
 /**
@@ -270,6 +326,63 @@ function newerHlc(a, b) {
   if (!a) return b ?? null;
   if (!b) return a;
   return compareHlc(b, a) > 0 ? b : a;
+}
+
+/**
+ * Normalize a persisted per-artifact HLC map, keeping only valid HLC strings.
+ *
+ * @param {unknown} raw
+ * @returns {Record<string, string>}
+ */
+function normalizeArtifactHlcs(raw) {
+  /** @type {Record<string, string>} */
+  const out = {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+  for (const [k, v] of Object.entries(raw)) {
+    if (typeof v === 'string' && parseHlc(v)) {
+      out[k] = v;
+    }
+  }
+  return out;
+}
+
+/**
+ * Merge two per-artifact HLC maps by keeping the newer HLC per artifact key.
+ *
+ * @param {Record<string, string> | undefined} base
+ * @param {Record<string, string> | undefined} updates
+ * @returns {Record<string, string>}
+ */
+function mergeArtifactHlcs(base, updates) {
+  const merged = normalizeArtifactHlcs(base);
+  for (const [k, v] of Object.entries(updates ?? {})) {
+    if (typeof v !== 'string' || !parseHlc(v)) continue;
+    const next = newerHlc(merged[k], v);
+    if (next) merged[k] = next;
+  }
+  return merged;
+}
+
+/**
+ * Normalize per-legacy-note export device tags (`m1` -> `aaaa`).
+ *
+ * @param {unknown} raw
+ * @returns {Record<string, string>}
+ */
+function normalizeLegacyExportTags(raw) {
+  /** @type {Record<string, string>} */
+  const out = {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+  for (const [k, v] of Object.entries(raw)) {
+    if (
+      LEGACY_ID_RE.test(k) &&
+      typeof v === 'string' &&
+      /^[0-9a-f]{4,8}$/.test(v)
+    ) {
+      out[k] = v;
+    }
+  }
+  return out;
 }
 
 /**
@@ -375,16 +488,26 @@ function readVaultConsolidation(vDir, registry, now) {
   const warnings = [];
 
   const consDir = path.join(vDir, CONSOLIDATION_DIR);
+  assertNoVaultSymlink(vDir, consDir);
   if (fs.existsSync(consDir)) {
-    const entries = fs
-      .readdirSync(consDir, { withFileTypes: true })
+    const rawEntries = fs.readdirSync(consDir, { withFileTypes: true });
+    for (const e of rawEntries) {
+      if (e.isSymbolicLink()) {
+        throw new SyncError(
+          `Refused symlink inside vault: ${CONSOLIDATION_DIR}/${e.name}`
+        );
+      }
+    }
+    const entries = rawEntries
       .filter((e) => e.isFile() && e.name.endsWith('.json'))
       .map((e) => e.name)
       .sort();
     for (const fileName of entries) {
       const fileDeviceId = fileName.slice(0, -'.json'.length);
+      const filePath = path.join(consDir, fileName);
+      assertNoVaultSymlink(vDir, filePath);
       const verified = verifyConsolidationRecord(
-        readJsonOrNull(path.join(consDir, fileName)),
+        readJsonOrNull(filePath),
         registry,
         now,
         fileDeviceId
@@ -401,6 +524,7 @@ function readVaultConsolidation(vDir, registry, now) {
   }
 
   const legacyPath = path.join(vDir, LEGACY_CONSOLIDATION_FILE);
+  assertNoVaultSymlink(vDir, legacyPath);
   if (fs.existsSync(legacyPath)) {
     const verified = verifyConsolidationRecord(
       readJsonOrNull(legacyPath),
@@ -756,14 +880,29 @@ function readCursors(rootDir) {
           ? data.lastHlc
           : null,
       registry: reg,
+      minRegistryEpoch:
+        Number.isInteger(data.minRegistryEpoch) &&
+        /** @type {number} */ (data.minRegistryEpoch) >= 1
+          ? data.minRegistryEpoch
+          : (reg?.epoch ?? 0),
       sharedConsolidation: sc,
       pendingConsolidationAt:
         typeof data.pendingConsolidationAt === 'string' &&
         Number.isFinite(Date.parse(data.pendingConsolidationAt))
           ? data.pendingConsolidationAt
           : null,
-      firstPushConfirmed: Boolean(data.firstPushConfirmed || pushed.seq > 0),
+      firstPushConfirmed:
+        typeof data.firstPushConfirmed === 'boolean'
+          ? data.firstPushConfirmed
+          : pushed.seq > 0,
       pushedArtifacts: data.pushedArtifacts ?? {},
+      artifactHlcs: normalizeArtifactHlcs(data.artifactHlcs),
+      legacyExportTags: normalizeLegacyExportTags(data.legacyExportTags),
+      legacyDeviceTags: Array.isArray(data.legacyDeviceTags)
+        ? data.legacyDeviceTags.filter(
+            (t) => typeof t === 'string' && /^[0-9a-f]{4,8}$/.test(t)
+          )
+        : [],
       pushed,
       pulled: data.pulled ?? {},
     };
@@ -773,13 +912,98 @@ function readCursors(rootDir) {
     pushedOpIds: [],
     lastHlc: null,
     registry: null,
+    minRegistryEpoch: 0,
     sharedConsolidation: null,
     pendingConsolidationAt: null,
     firstPushConfirmed: false,
     pushedArtifacts: {},
+    artifactHlcs: {},
+    legacyExportTags: {},
+    legacyDeviceTags: [],
     pushed: { seq: 0, lastHash: GENESIS_HASH },
     pulled: {},
   };
+}
+
+/**
+ * Reject symlinks anywhere along `targetPath` inside the vault checkout so a
+ * malicious git host cannot redirect vault reads or writes outside `vDir`.
+ *
+ * @param {string} vDir
+ * @param {string} targetPath
+ */
+function assertNoVaultSymlink(vDir, targetPath) {
+  const root = path.resolve(vDir);
+  const abs = path.resolve(targetPath);
+  const rel = path.relative(root, abs);
+  if (rel.startsWith('..') || path.isAbsolute(rel)) {
+    throw new SyncError(`Refused vault path outside checkout: ${targetPath}`);
+  }
+  if (!rel) return;
+  let cur = root;
+  for (const seg of rel.split(path.sep)) {
+    cur = path.join(cur, seg);
+    let stat;
+    try {
+      stat = fs.lstatSync(cur);
+    } catch (error) {
+      if (/** @type {NodeJS.ErrnoException} */ (error).code === 'ENOENT') {
+        return;
+      }
+      throw error;
+    }
+    if (stat.isSymbolicLink()) {
+      throw new SyncError(`Refused symlink inside vault: ${rel}`);
+    }
+  }
+}
+
+/**
+ * Inspect this device's own verified head batch in `ops/<deviceId>/` so push
+ * never reuses a published `seq` after a crash or cursor restore, and detects
+ * registry rollback or stream truncation before writing.
+ *
+ * @param {string} vDir
+ * @param {string} deviceId
+ * @param {string} authorEd25519PublicKey
+ * @returns {StreamCursor & { epoch: number }}
+ */
+function inspectOwnVaultStream(vDir, deviceId, authorEd25519PublicKey) {
+  const opsRoot = path.join(vDir, OPS_DIR);
+  const ownDir = path.join(opsRoot, deviceId);
+  assertNoVaultSymlink(vDir, ownDir);
+  if (!fs.existsSync(ownDir)) {
+    return { seq: 0, lastHash: GENESIS_HASH, epoch: 0 };
+  }
+  /** @type {{ seq: number, file: string }[]} */
+  const items = [];
+  for (const name of fs.readdirSync(ownDir)) {
+    const m = BATCH_FILE_RE.exec(name);
+    if (!m) continue;
+    items.push({ seq: Number(m[1]), file: path.join(ownDir, name) });
+  }
+  if (items.length === 0) {
+    return { seq: 0, lastHash: GENESIS_HASH, epoch: 0 };
+  }
+  items.sort((a, b) => a.seq - b.seq);
+  const head = items[items.length - 1];
+  assertNoVaultSymlink(vDir, head.file);
+  const verified = verifyBatchEnvelope({
+    envelope: readJsonOrNull(head.file),
+    authorEd25519PublicKey,
+  });
+  if (
+    verified.header.deviceId !== deviceId ||
+    verified.header.seq !== head.seq
+  ) {
+    throw new SyncError(
+      `Own vault stream head mismatch for ${deviceId}#${head.seq}.`
+    );
+  }
+  const epoch = Number.isInteger(verified.header.epoch)
+    ? verified.header.epoch
+    : 0;
+  return { seq: head.seq, lastHash: verified.batchHash, epoch };
 }
 
 /**
@@ -792,10 +1016,14 @@ function readCursors(rootDir) {
  * @returns {{ registry: DeviceRegistry, rootPublicKey: string, registryState: RegistryWatermark }}
  */
 function loadVerifiedRegistry(rootDir, vDir, config) {
+  const devicesPath = path.join(vDir, DEVICES_FILE);
+  const sigPath = path.join(vDir, DEVICES_SIG_FILE);
+  assertNoVaultSymlink(vDir, devicesPath);
+  assertNoVaultSymlink(vDir, sigPath);
   const registry = /** @type {DeviceRegistry | null} */ (
-    readJsonOrNull(path.join(vDir, DEVICES_FILE))
+    readJsonOrNull(devicesPath)
   );
-  const sig = readJsonOrNull(path.join(vDir, DEVICES_SIG_FILE));
+  const sig = readJsonOrNull(sigPath);
   if (
     !registry ||
     !Array.isArray(registry.devices) ||
@@ -811,26 +1039,34 @@ function loadVerifiedRegistry(rootDir, vDir, config) {
   }
   const hash = computeRegistryHash(registry);
   const cursors = readCursors(rootDir);
-  if (cursors.registry) {
-    if (registry.epoch < cursors.registry.epoch) {
-      throw new SyncError(
-        `Vault registry rollback detected: epoch ${registry.epoch} is lower than last seen epoch ${cursors.registry.epoch}.`
-      );
-    }
-    if (
-      registry.epoch === cursors.registry.epoch &&
-      hash !== cursors.registry.hash
-    ) {
-      throw new SyncError(
-        `Vault registry equivocation detected at epoch ${registry.epoch}: digest mismatch.`
-      );
-    }
+  const minEpoch = Math.max(
+    cursors.registry?.epoch ?? 0,
+    cursors.minRegistryEpoch ?? 0
+  );
+  if (minEpoch > 0 && registry.epoch < minEpoch) {
+    throw new SyncError(
+      `Vault registry rollback detected: epoch ${registry.epoch} is lower than last seen epoch ${minEpoch}.`
+    );
+  }
+  if (
+    cursors.registry &&
+    registry.epoch === cursors.registry.epoch &&
+    hash !== cursors.registry.hash
+  ) {
+    throw new SyncError(
+      `Vault registry equivocation detected at epoch ${registry.epoch}: digest mismatch.`
+    );
   }
   const registryState = { epoch: registry.epoch, hash };
-  if (!cursors.registry || registry.epoch > cursors.registry.epoch) {
+  if (
+    !cursors.registry ||
+    registry.epoch > cursors.registry.epoch ||
+    registry.epoch > (cursors.minRegistryEpoch ?? 0)
+  ) {
     updateCursors(rootDir, (latest) => ({
       ...latest,
       registry: newerRegistry(latest.registry, registryState),
+      minRegistryEpoch: Math.max(latest.minRegistryEpoch ?? 0, registry.epoch),
     }));
   }
   return {
@@ -867,6 +1103,223 @@ function writeJson(file, data, restrictMode = false) {
     fs.rmSync(tmp, { force: true });
     throw error;
   }
+}
+
+/**
+ * Re-home unpushed v2 notes created under a retired device identity to the
+ * new device identity on `--new-device --force` re-keying so they are not
+ * rejected by peers' `isNoteIdOwnedByPeer` checks and stranded locally.
+ * For same-vault re-keys, preserves `pushedOpIds` for already-published ops
+ * and retains legacy export/resolve tags for pre-sync `m<n>`/`t<n>` notes.
+ *
+ * @param {string} rootDir
+ * @param {{
+ *   oldDeviceId: string,
+ *   newDeviceId: string,
+ *   oldCursors: SyncCursors | null,
+ *   sameVault: boolean,
+ * }} params
+ * @returns {{ pushedOpIds: string[], legacyExportTags: Record<string, string>, legacyDeviceTags: string[] }}
+ */
+function rehomeNotesForRekey(
+  rootDir,
+  { oldDeviceId, newDeviceId, oldCursors, sameVault }
+) {
+  const memDir = memoryDir(rootDir);
+  const logPath = path.join(memDir, LOG_FILE);
+  const oldDev4 = oldDeviceId.slice(0, 4);
+  const newDev4 = newDeviceId.slice(0, 4);
+  const priorLegacyTags = Array.isArray(oldCursors?.legacyDeviceTags)
+    ? [...oldCursors.legacyDeviceTags]
+    : [];
+  const priorExportTags = normalizeLegacyExportTags(
+    oldCursors?.legacyExportTags
+  );
+  if (!fs.existsSync(logPath)) {
+    return {
+      pushedOpIds: [],
+      legacyExportTags: sameVault ? priorExportTags : {},
+      legacyDeviceTags: sameVault ? priorLegacyTags : [],
+    };
+  }
+  return withLock(
+    memDir,
+    () => {
+      const { ops } = readLog(memDir);
+      const oldOpIds = computeLogOpIds(ops, oldDeviceId);
+      const oldPushedSet = sameVault
+        ? new Set(
+            Array.isArray(oldCursors?.pushedOpIds)
+              ? oldCursors.pushedOpIds
+              : oldOpIds.slice(0, oldCursors?.pushedLogOps ?? 0)
+          )
+        : new Set();
+
+      let maxSeq = 0;
+      for (const op of ops) {
+        const id = op.op === 'add' ? op.note?.id : op.id;
+        if (typeof id !== 'string') continue;
+        const leg = LEGACY_ID_RE.exec(id);
+        if (leg) maxSeq = Math.max(maxSeq, Number(leg[2]));
+        const v2 = V2_ID_RE.exec(id);
+        if (v2 && v2[2] === newDev4) maxSeq = Math.max(maxSeq, Number(v2[3]));
+      }
+
+      // Determine which notes were actually exported to (or received from) this vault.
+      // Machine-local `add` ops are recorded in `pushedOpIds` when skipped on push,
+      // so they must NOT count as exported unless a promoted `update` was pushed.
+      /** @type {Set<string>} */
+      const exportedBeforeRekey = new Set();
+      if (sameVault) {
+        ops.forEach((op, idx) => {
+          const seen =
+            oldPushedSet.has(oldOpIds[idx]) || typeof op.syncedAt === 'string';
+          if (!seen) return;
+          if (op.op === 'add' && typeof op.note?.id === 'string') {
+            const scope = String(op.note.scope ?? 'machine');
+            if (scope !== 'machine' || isTaskDigest(op.note)) {
+              exportedBeforeRekey.add(op.note.id);
+            }
+          } else if (
+            op.op === 'update' &&
+            typeof op.id === 'string' &&
+            (op.set?.scope === 'user' || op.set?.scope === 'repo')
+          ) {
+            exportedBeforeRekey.add(op.id);
+          }
+        });
+      }
+
+      /** @type {Map<string, string>} */
+      const idMap = new Map();
+      /** @type {Record<string, string>} */
+      const legacyExportTags = sameVault ? { ...priorExportTags } : {};
+      /** @type {Set<number>} */
+      const alreadyPublishedIdx = new Set();
+
+      ops.forEach((op, idx) => {
+        const rawId = op.op === 'add' ? op.note?.id : op.id;
+        const noteExported =
+          typeof rawId === 'string' && exportedBeforeRekey.has(rawId);
+        const isPublished =
+          sameVault &&
+          noteExported &&
+          (oldPushedSet.has(oldOpIds[idx]) || typeof op.syncedAt === 'string');
+        if (isPublished) {
+          alreadyPublishedIdx.add(idx);
+          if (
+            typeof rawId === 'string' &&
+            LEGACY_ID_RE.test(rawId) &&
+            !legacyExportTags[rawId]
+          ) {
+            legacyExportTags[rawId] = oldDev4;
+          }
+          return;
+        }
+        if (op.op !== 'add' || typeof op.note?.id !== 'string') return;
+        const id = op.note.id;
+        if (noteExported) return;
+        // Re-home ALL unexported v2 notes (including machine-scope ones that may be
+        // promoted to user/repo later) to the new device identity.
+        const v2 = V2_ID_RE.exec(id);
+        if (!v2 || isNoteIdOwnedByPeer(id, newDeviceId)) return;
+        maxSeq += 1;
+        idMap.set(id, `${v2[1]}-${newDev4}-${maxSeq}`);
+      });
+
+      let rewritten = false;
+      const nextOps = ops.map((op, idx) => {
+        if (alreadyPublishedIdx.has(idx)) return op;
+        let next = op;
+        if (!sameVault && typeof next.syncedAt === 'string') {
+          const { syncedAt: _dropped, ...rest } = next;
+          next = rest;
+          rewritten = true;
+        }
+        if (
+          next.op === 'add' &&
+          next.note &&
+          typeof next.note.id === 'string'
+        ) {
+          const mapped = idMap.get(next.note.id);
+          const mappedSup =
+            typeof next.note.supersedes === 'string'
+              ? idMap.get(next.note.supersedes)
+              : undefined;
+          if (mapped || mappedSup) {
+            rewritten = true;
+            const parsedHlc = parseHlc(next.hlc);
+            next = {
+              ...next,
+              ...(next.device ? { device: newDeviceId } : {}),
+              ...(next.opId ? { opId: `${newDeviceId}-${next.opId}` } : {}),
+              ...(parsedHlc
+                ? {
+                    hlc: formatHlc(
+                      parsedHlc.ms,
+                      parsedHlc.counter,
+                      newDeviceId
+                    ),
+                  }
+                : {}),
+              note: {
+                ...next.note,
+                ...(mapped ? { id: mapped } : {}),
+                ...(mappedSup ? { supersedes: mappedSup } : {}),
+              },
+            };
+          }
+        } else if (typeof next.id === 'string') {
+          const mapped = idMap.get(next.id);
+          const mappedKeeper =
+            typeof next.keeperId === 'string'
+              ? idMap.get(next.keeperId)
+              : undefined;
+          if (mapped || mappedKeeper) {
+            rewritten = true;
+            const parsedHlc = parseHlc(next.hlc);
+            next = {
+              ...next,
+              ...(mapped ? { id: mapped } : {}),
+              ...(mappedKeeper ? { keeperId: mappedKeeper } : {}),
+              ...(next.device ? { device: newDeviceId } : {}),
+              ...(next.opId ? { opId: `${newDeviceId}-${next.opId}` } : {}),
+              ...(parsedHlc
+                ? {
+                    hlc: formatHlc(
+                      parsedHlc.ms,
+                      parsedHlc.counter,
+                      newDeviceId
+                    ),
+                  }
+                : {}),
+            };
+          }
+        }
+        return next;
+      });
+
+      if (rewritten) {
+        writeFileAtomic(
+          logPath,
+          nextOps.map((op) => `${JSON.stringify(op)}\n`).join('')
+        );
+        fs.rmSync(path.join(memDir, CACHE_DIR, NOTES_CACHE_FILE), {
+          force: true,
+        });
+      }
+
+      const newOpIds = computeLogOpIds(nextOps, newDeviceId);
+      const pushedOpIds = sameVault
+        ? [...alreadyPublishedIdx].map((idx) => newOpIds[idx])
+        : [];
+      const legacyDeviceTags = sameVault
+        ? [...new Set([...priorLegacyTags, ...Object.values(legacyExportTags)])]
+        : [];
+      return { pushedOpIds, legacyExportTags, legacyDeviceTags };
+    },
+    { label: 'Memory' }
+  );
 }
 
 /**
@@ -1046,6 +1499,8 @@ export function initSync(
 
     const existingRegPath = path.join(stagingDir, DEVICES_FILE);
     const existingSigPath = path.join(stagingDir, DEVICES_SIG_FILE);
+    assertNoVaultSymlink(stagingDir, existingRegPath);
+    assertNoVaultSymlink(stagingDir, existingSigPath);
     const trimmedKey =
       typeof rootPublicKey === 'string' ? rootPublicKey.trim() : '';
     const trimmedFp =
@@ -1274,6 +1729,21 @@ export function initSync(
     x25519PrivateKey: privateKeys.x25519PrivateKey,
     rootPrivateKey,
   };
+  const sameVaultRekey =
+    replacingIdentity &&
+    Boolean(existingIdentity) &&
+    Boolean(existingConfig?.rootPublicKey) &&
+    existingConfig?.rootPublicKey === pinnedRootKey;
+  const rekeyedState =
+    replacingIdentity && existingIdentity
+      ? rehomeNotesForRekey(rootDir, {
+          oldDeviceId: existingIdentity.deviceId,
+          newDeviceId: publicDevice.deviceId,
+          oldCursors: existingCursors,
+          sameVault: sameVaultRekey,
+        })
+      : null;
+
   /** @type {SyncCursors} */
   const cursors =
     preserveCursors && existingCursors
@@ -1283,10 +1753,18 @@ export function initSync(
         }
       : {
           pushedLogOps: 0,
-          pushedOpIds: [],
-          lastHlc: null,
+          pushedOpIds: rekeyedState ? rekeyedState.pushedOpIds : [],
+          lastHlc: sameVaultRekey ? (existingCursors?.lastHlc ?? null) : null,
           registry: initialRegistryState,
-          pushedArtifacts: {},
+          minRegistryEpoch: initialRegistryState?.epoch ?? 0,
+          pushedArtifacts: sameVaultRekey
+            ? { ...(existingCursors?.pushedArtifacts ?? {}) }
+            : {},
+          artifactHlcs: sameVaultRekey
+            ? { ...(existingCursors?.artifactHlcs ?? {}) }
+            : {},
+          legacyExportTags: rekeyedState ? rekeyedState.legacyExportTags : {},
+          legacyDeviceTags: rekeyedState ? rekeyedState.legacyDeviceTags : [],
           pushed: { seq: 0, lastHash: GENESIS_HASH },
           pulled: {},
         };
@@ -1692,6 +2170,69 @@ function revokeDeviceUnlocked(
   );
   writeJson(path.join(vDir, DEVICES_FILE), nextReg);
   writeJson(path.join(vDir, DEVICES_SIG_FILE), sig);
+  // Emit a signed empty checkpoint batch at the new epoch so peers detect
+  // devices.json rollbacks via header.epoch even before the next memory push.
+  const cursors = readCursors(rootDir);
+  const me = nextReg.devices.find((d) => d.deviceId === config.deviceId);
+  /** @type {StreamCursor | null} */
+  let checkpointCursor = null;
+  if (me && !me.revokedAt && (!me.mode || me.mode === 'full')) {
+    const vaultHead = inspectOwnVaultStream(
+      vDir,
+      config.deviceId,
+      me.ed25519PublicKey
+    );
+    if (vaultHead.seq < cursors.pushed.seq) {
+      throw new SyncError(
+        `Own vault stream truncation detected for ${config.deviceId}: vault head is seq ${vaultHead.seq}, lower than local cursor seq ${cursors.pushed.seq}.`
+      );
+    }
+    if (
+      vaultHead.seq === cursors.pushed.seq &&
+      vaultHead.seq > 0 &&
+      vaultHead.lastHash !== cursors.pushed.lastHash
+    ) {
+      throw new SyncError(
+        `Own vault stream head mismatch at seq ${vaultHead.seq}: local cursor does not match vault head.`
+      );
+    }
+    const prev =
+      vaultHead.seq > cursors.pushed.seq
+        ? { seq: vaultHead.seq, lastHash: vaultHead.lastHash }
+        : cursors.pushed;
+    const seq = prev.seq + 1;
+    const recipients = nextReg.devices.filter((d) => !d.revokedAt);
+    const envelope = encryptBatch({
+      payload: { ops: [] },
+      header: {
+        version: 1,
+        deviceId: config.deviceId,
+        epoch: nextReg.epoch,
+        seq,
+        prevHash: prev.lastHash,
+        createdAt: revokedAt,
+      },
+      recipients: recipients.map((r) => ({
+        deviceId: r.deviceId,
+        x25519PublicKey: r.x25519PublicKey,
+      })),
+      authorPrivateKey: identity.ed25519PrivateKey,
+    });
+    const batchFile = path.join(
+      vDir,
+      OPS_DIR,
+      config.deviceId,
+      `${String(seq).padStart(6, '0')}.enc.json`
+    );
+    assertNoVaultSymlink(vDir, batchFile);
+    if (fs.existsSync(batchFile)) {
+      throw new SyncError(
+        `Refused to overwrite existing batch file ${config.deviceId}#${seq}.`
+      );
+    }
+    writeJson(batchFile, envelope);
+    checkpointCursor = { seq, lastHash: envelope.batchHash };
+  }
   gitCommitAndPush(run, vDir, `chore(sync): revoke device ${targetDeviceId}`);
   const revokedState = {
     epoch: nextReg.epoch,
@@ -1700,6 +2241,10 @@ function revokeDeviceUnlocked(
   updateCursors(rootDir, (latest) => ({
     ...latest,
     registry: newerRegistry(latest.registry, revokedState),
+    minRegistryEpoch: Math.max(latest.minRegistryEpoch ?? 0, nextReg.epoch),
+    ...(checkpointCursor && checkpointCursor.seq > latest.pushed.seq
+      ? { pushed: checkpointCursor }
+      : {}),
   }));
   return { deviceId: targetDeviceId, revokedAt, epoch: nextReg.epoch };
 }
@@ -1773,6 +2318,9 @@ function collectOutgoing(rootDir, config, cursors, now = new Date()) {
   if (logMaxHlc && (!currentHlc || compareHlc(logMaxHlc, currentHlc) > 0)) {
     currentHlc = logMaxHlc;
   }
+  for (const artHlc of Object.values(cursors.artifactHlcs ?? {})) {
+    currentHlc = newerHlc(currentHlc, artHlc);
+  }
 
   /** @type {Map<string, string>} */
   const scopeById = new Map();
@@ -1790,19 +2338,7 @@ function collectOutgoing(rootDir, config, cursors, now = new Date()) {
   const exportedIds = new Set();
 
   // Assign a stable opId to every log op (survives log rewrites from pnpm memory undo).
-  /** @type {Map<string, number>} */
-  const hashCounts = new Map();
-  const opIds = ops.map((op) => {
-    if (typeof op.opId === 'string' && op.opId) {
-      return op.opId.startsWith(`${config.deviceId}-`)
-        ? op.opId
-        : `${config.deviceId}-${op.opId}`;
-    }
-    const base = `${config.deviceId}-h${sha256Hex(canonicalJson(op)).slice(0, 12)}`;
-    const count = (hashCounts.get(base) ?? 0) + 1;
-    hashCounts.set(base, count);
-    return count === 1 ? base : `${base}-${count}`;
-  });
+  const opIds = computeLogOpIds(ops, config.deviceId);
 
   // Track already-pushed ops by opId (migrating smoothly from legacy pushedLogOps when absent).
   /** @type {Set<string>} */
@@ -1865,7 +2401,7 @@ function collectOutgoing(rootDir, config, cursors, now = new Date()) {
     loadNotes(memDir).notes.map((note) => [note.id, note])
   );
 
-  /** @type {{ ops: Op[], personalization?: unknown, personas?: Record<string, string>, instructions?: string }} */
+  /** @type {{ ops: Op[], personalization?: unknown, personas?: Record<string, string | null>, instructions?: string, artifactHlcs?: Record<string, string> }} */
   const payload = { ops: [] };
   /** @type {string[]} */
   const warnings = [];
@@ -1935,13 +2471,14 @@ function collectOutgoing(rootDir, config, cursors, now = new Date()) {
       if (!isAllowedRepo(config.repoAllowlist, targetRepo, targetHash)) return;
     }
 
-    const mappedId = exportNoteId(rawId, dev4);
+    const legacyTag = cursors.legacyExportTags?.[rawId] ?? dev4;
+    const mappedId = exportNoteId(rawId, legacyTag);
     const parsedOpHlc = parseHlc(op.hlc);
     /** @type {string} */
     let opHlc;
     if (parsedOpHlc) {
       opHlc =
-        parsedOpHlc.node === 'local'
+        parsedOpHlc.node !== config.deviceId
           ? formatHlc(parsedOpHlc.ms, parsedOpHlc.counter, config.deviceId)
           : /** @type {string} */ (op.hlc);
       if (!currentHlc || compareHlc(opHlc, currentHlc) > 0) {
@@ -1962,7 +2499,7 @@ function collectOutgoing(rootDir, config, cursors, now = new Date()) {
       const exportedOp = {
         ...op,
         opId,
-        device: op.device ?? config.deviceId,
+        device: config.deviceId,
         hlc: opHlc,
         note: {
           ...op.note,
@@ -2013,9 +2550,17 @@ function collectOutgoing(rootDir, config, cursors, now = new Date()) {
       {
         ...op,
         opId,
-        device: op.device ?? config.deviceId,
+        device: config.deviceId,
         hlc: opHlc,
         id: mappedId,
+        ...(typeof op.keeperId === 'string'
+          ? {
+              keeperId: exportNoteId(
+                op.keeperId,
+                cursors.legacyExportTags?.[op.keeperId] ?? dev4
+              ),
+            }
+          : {}),
       },
       opId
     );
@@ -2025,6 +2570,12 @@ function collectOutgoing(rootDir, config, cursors, now = new Date()) {
   const nextArtifacts = { ...cursors.pushedArtifacts };
   /** @type {Record<string, string>} */
   const changedArtifacts = {};
+  /** @type {Record<string, string>} */
+  const changedArtifactHlcs = {};
+  const allocArtifactHlc = () => {
+    currentHlc = nextHlc(currentHlc, now.getTime(), config.deviceId);
+    return currentHlc;
+  };
   const persFile = path.join(memDir, 'personalization.json');
   const persRaw = readIfExists(persFile);
   if (persRaw !== null) {
@@ -2040,14 +2591,35 @@ function collectOutgoing(rootDir, config, cursors, now = new Date()) {
       payload.personalization = parsed;
       nextArtifacts.personalization = digest;
       changedArtifacts.personalization = digest;
+      changedArtifactHlcs.personalization = allocArtifactHlc();
     }
+  } else if (
+    nextArtifacts.personalization !== undefined &&
+    nextArtifacts.personalization !== DELETED_ARTIFACT_DIGEST
+  ) {
+    payload.personalization = {};
+    nextArtifacts.personalization = DELETED_ARTIFACT_DIGEST;
+    changedArtifacts.personalization = DELETED_ARTIFACT_DIGEST;
+    changedArtifactHlcs.personalization = allocArtifactHlc();
   }
-  /** @type {Record<string, string>} */
+  /** @type {Record<string, string | null>} */
   const changedPersonas = {};
   for (const key of PERSONA_KEYS) {
+    const artKey = `persona:${key}`;
     const file = path.join(memDir, agentPersonaFile(key));
     const raw = readIfExists(file);
-    if (raw === null || !personaFromMarkdown(raw)) continue;
+    if (raw === null || !personaFromMarkdown(raw)) {
+      if (
+        nextArtifacts[artKey] !== undefined &&
+        nextArtifacts[artKey] !== DELETED_ARTIFACT_DIGEST
+      ) {
+        changedPersonas[key] = null;
+        nextArtifacts[artKey] = DELETED_ARTIFACT_DIGEST;
+        changedArtifacts[artKey] = DELETED_ARTIFACT_DIGEST;
+        changedArtifactHlcs[artKey] = allocArtifactHlc();
+      }
+      continue;
+    }
     const secrets = findSecrets(raw);
     if (secrets.length > 0) {
       throw new SyncError(
@@ -2055,10 +2627,11 @@ function collectOutgoing(rootDir, config, cursors, now = new Date()) {
       );
     }
     const digest = sha256Hex(raw);
-    if (nextArtifacts[`persona:${key}`] !== digest) {
+    if (nextArtifacts[artKey] !== digest) {
       changedPersonas[key] = raw;
-      nextArtifacts[`persona:${key}`] = digest;
-      changedArtifacts[`persona:${key}`] = digest;
+      nextArtifacts[artKey] = digest;
+      changedArtifacts[artKey] = digest;
+      changedArtifactHlcs[artKey] = allocArtifactHlc();
     }
   }
   if (Object.keys(changedPersonas).length > 0) {
@@ -2081,7 +2654,20 @@ function collectOutgoing(rootDir, config, cursors, now = new Date()) {
       payload.instructions = instRaw;
       nextArtifacts.instructions = digest;
       changedArtifacts.instructions = digest;
+      changedArtifactHlcs.instructions = allocArtifactHlc();
     }
+  } else if (
+    instRaw === null &&
+    nextArtifacts.instructions !== undefined &&
+    nextArtifacts.instructions !== DELETED_ARTIFACT_DIGEST
+  ) {
+    payload.instructions = '';
+    nextArtifacts.instructions = DELETED_ARTIFACT_DIGEST;
+    changedArtifacts.instructions = DELETED_ARTIFACT_DIGEST;
+    changedArtifactHlcs.instructions = allocArtifactHlc();
+  }
+  if (Object.keys(changedArtifactHlcs).length > 0) {
+    payload.artifactHlcs = changedArtifactHlcs;
   }
 
   return {
@@ -2090,6 +2676,7 @@ function collectOutgoing(rootDir, config, cursors, now = new Date()) {
     nextLogOps: ops.length,
     nextPushedOpIds: [...nextPushedOpIds],
     changedArtifacts,
+    changedArtifactHlcs,
     nextLastHlc: currentHlc,
   };
 }
@@ -2160,6 +2747,7 @@ function pushSyncUnlocked(
     nextLogOps,
     nextPushedOpIds,
     changedArtifacts,
+    changedArtifactHlcs,
     nextLastHlc,
   } = collectOutgoing(rootDir, config, cursors, now);
 
@@ -2199,10 +2787,37 @@ function pushSyncUnlocked(
   }
 
   let batchSummary = null;
-  let nextPushedCursor = cursors.pushed;
+  const vaultHead = inspectOwnVaultStream(
+    vDir,
+    config.deviceId,
+    me.ed25519PublicKey
+  );
+  if (vaultHead.epoch > registry.epoch) {
+    throw new SyncError(
+      `Vault registry rollback detected: own verified batch ${config.deviceId}#${vaultHead.seq} references epoch ${vaultHead.epoch}, newer than loaded devices.json epoch ${registry.epoch}.`
+    );
+  }
+  if (vaultHead.seq < cursors.pushed.seq) {
+    throw new SyncError(
+      `Own vault stream truncation detected for ${config.deviceId}: vault head is seq ${vaultHead.seq}, lower than local cursor seq ${cursors.pushed.seq}.`
+    );
+  }
+  if (
+    vaultHead.seq === cursors.pushed.seq &&
+    vaultHead.seq > 0 &&
+    vaultHead.lastHash !== cursors.pushed.lastHash
+  ) {
+    throw new SyncError(
+      `Own vault stream head mismatch at seq ${vaultHead.seq}: local cursor does not match vault head.`
+    );
+  }
+  const prev =
+    vaultHead.seq > cursors.pushed.seq
+      ? { seq: vaultHead.seq, lastHash: vaultHead.lastHash }
+      : cursors.pushed;
+  let nextPushedCursor = prev;
   if (hasChanges) {
     const recipients = registry.devices.filter((d) => !d.revokedAt);
-    const prev = cursors.pushed;
     const seq = prev.seq + 1;
     const header = {
       version: 1,
@@ -2228,6 +2843,12 @@ function pushSyncUnlocked(
         config.deviceId,
         `${String(seq).padStart(6, '0')}.enc.json`
       );
+      assertNoVaultSymlink(vDir, file);
+      if (fs.existsSync(file)) {
+        throw new SyncError(
+          `Refused to overwrite existing batch file ${config.deviceId}#${seq}.`
+        );
+      }
       writeJson(file, envelope);
     }
     nextPushedCursor = { seq, lastHash: envelope.batchHash };
@@ -2249,7 +2870,13 @@ function pushSyncUnlocked(
         deviceId: nextConsRecord.deviceId,
         deviceName: nextConsRecord.deviceName,
       };
-      writeJson(path.join(vDir, CONSOLIDATION_DIR, `${config.deviceId}.json`), {
+      const consFile = path.join(
+        vDir,
+        CONSOLIDATION_DIR,
+        `${config.deviceId}.json`
+      );
+      assertNoVaultSymlink(vDir, consFile);
+      writeJson(consFile, {
         ...body,
         signature: signObject(body, identity.ed25519PrivateKey),
       });
@@ -2284,6 +2911,7 @@ function pushSyncUnlocked(
       ],
       lastHlc: newerHlc(latest.lastHlc, nextLastHlc),
       pushedArtifacts: { ...latest.pushedArtifacts, ...changedArtifacts },
+      artifactHlcs: mergeArtifactHlcs(latest.artifactHlcs, changedArtifactHlcs),
       pushed:
         nextPushedCursor.seq > latest.pushed.seq
           ? nextPushedCursor
@@ -2346,13 +2974,20 @@ function pullSyncUnlocked(
   const deviceMap = new Map(registry.devices.map((d) => [d.deviceId, d]));
 
   const opsRoot = path.join(vDir, OPS_DIR);
-  const peerDirs = fs.existsSync(opsRoot)
-    ? fs
-        .readdirSync(opsRoot, { withFileTypes: true })
-        .filter((d) => d.isDirectory() && d.name !== config.deviceId)
-        .map((d) => d.name)
-        .sort()
+  assertNoVaultSymlink(vDir, opsRoot);
+  const opsEntries = fs.existsSync(opsRoot)
+    ? fs.readdirSync(opsRoot, { withFileTypes: true })
     : [];
+  for (const d of opsEntries) {
+    if (d.isSymbolicLink()) {
+      throw new SyncError(`Refused symlink inside vault: ${OPS_DIR}/${d.name}`);
+    }
+  }
+  const peerDirs = opsEntries
+    .filter((d) => d.isDirectory() && d.name !== config.deviceId)
+    .map((d) => d.name)
+    .sort();
+  let maxObservedEpoch = registry.epoch;
 
   /** @type {Op[]} */
   const safeOps = [];
@@ -2361,13 +2996,14 @@ function pullSyncUnlocked(
   let refused = 0;
   /** @type {string[]} */
   const peersPulled = [];
-  /** @type {unknown} */
-  let nextPersonalization = null;
-  /** @type {Record<string, string>} */
-  const nextPersonas = {};
+  /** @type {{ value: import('../memory/personalize.js').Personalization, hlc: string, at: string } | null} */
+  let bestPersonalization = null;
+  /** @type {Record<string, { value: string | null, hlc: string, at: string }>} */
+  const bestPersonas = {};
+  /** @type {{ value: string, hlc: string, at: string } | null} */
+  let bestInstructions = null;
   /** @type {string | null} */
-  let nextInstructions = null;
-  let nextInstructionsAt = '';
+  let pulledArtifactMaxHlc = null;
   /** @type {Record<string, StreamCursor>} */
   const nextPulled = { ...cursors.pulled };
   /** @type {Record<string, StreamCursor>} */
@@ -2404,6 +3040,7 @@ function pullSyncUnlocked(
       savedPeerId,
       `${String(savedCursor.seq).padStart(6, '0')}.enc.json`
     );
+    assertNoVaultSymlink(vDir, headFile);
     if (!fs.existsSync(headFile)) {
       throw new SyncError(
         `Vault stream truncation detected for ${savedPeerId}: saved head seq ${savedCursor.seq} (${savedCursor.lastHash.slice(0, 12)}) is missing from the vault.`
@@ -2423,6 +3060,17 @@ function pullSyncUnlocked(
         `Vault stream head mismatch/tampering detected for ${savedPeerId} at seq ${savedCursor.seq}: expected ${savedCursor.lastHash.slice(0, 12)}.`
       );
     }
+    if (
+      Number.isInteger(verifiedHead.header.epoch) &&
+      verifiedHead.header.epoch > registry.epoch
+    ) {
+      throw new SyncError(
+        `Vault registry rollback detected: verified batch ${savedPeerId}#${savedCursor.seq} references epoch ${verifiedHead.header.epoch}, newer than loaded devices.json epoch ${registry.epoch}.`
+      );
+    }
+    if (Number.isInteger(verifiedHead.header.epoch)) {
+      maxObservedEpoch = Math.max(maxObservedEpoch, verifiedHead.header.epoch);
+    }
   }
 
   for (const peerId of peerDirs) {
@@ -2435,6 +3083,7 @@ function pullSyncUnlocked(
       continue;
     }
     const peerDir = path.join(opsRoot, peerId);
+    assertNoVaultSymlink(vDir, peerDir);
     /** @type {{ seq: number, file: string }[]} */
     const items = [];
     for (const fileName of fs.readdirSync(peerDir)) {
@@ -2471,6 +3120,7 @@ function pullSyncUnlocked(
           `Missing batch seq ${cursor.seq + 1} in stream ${peerId} (found ${item.seq}).`
         );
       }
+      assertNoVaultSymlink(vDir, item.file);
       const envelope = /** @type {any} */ (readJsonOrNull(item.file));
 
       // Verify signature, hash chain, and vault path binding BEFORE checking recipient access
@@ -2488,6 +3138,20 @@ function pullSyncUnlocked(
           `Batch header (${verifiedEnv.header.deviceId}#${verifiedEnv.header.seq}) does not match vault path (${peerId}#${item.seq}).`
         );
       }
+      if (
+        !Number.isInteger(verifiedEnv.header.epoch) ||
+        verifiedEnv.header.epoch < 1
+      ) {
+        throw new SyncError(
+          `Batch ${peerId}#${item.seq} has invalid registry epoch ${String(verifiedEnv.header.epoch)}.`
+        );
+      }
+      if (verifiedEnv.header.epoch > registry.epoch) {
+        throw new SyncError(
+          `Vault registry rollback detected: verified batch ${peerId}#${item.seq} references epoch ${verifiedEnv.header.epoch}, newer than loaded devices.json epoch ${registry.epoch}.`
+        );
+      }
+      maxObservedEpoch = Math.max(maxObservedEpoch, verifiedEnv.header.epoch);
 
       const isRecipient = verifiedEnv.recipients.some(
         (r) => r?.deviceId === config.deviceId
@@ -2607,6 +3271,25 @@ function pullSyncUnlocked(
         }
       }
 
+      const rawArtifactHlcs =
+        payload.artifactHlcs &&
+        typeof payload.artifactHlcs === 'object' &&
+        !Array.isArray(payload.artifactHlcs)
+          ? /** @type {Record<string, unknown>} */ (payload.artifactHlcs)
+          : {};
+      const batchAtClamped = clampRemoteAt(decrypted.header.createdAt, now);
+      /** @param {string} artKey */
+      const resolveArtifactHlc = (artKey) => {
+        const hlc = clampRemoteHlc(
+          rawArtifactHlcs[artKey],
+          decrypted.header.createdAt,
+          peerId,
+          now
+        );
+        pulledArtifactMaxHlc = newerHlc(pulledArtifactMaxHlc, hlc);
+        return hlc;
+      };
+
       if (payload.personalization !== undefined) {
         try {
           const candidate = normalizePersonalization(payload.personalization);
@@ -2626,14 +3309,24 @@ function pullSyncUnlocked(
           );
           if (personaHits.length > 0 || instructionHit) {
             quarantined.push({
-              at: decrypted.header.createdAt,
+              at: batchAtClamped,
               op: 'personalization',
               id: 'personalization',
               changes: candidate,
               reason: `sync: personalization looks like an instruction/override (${personaHits.join(', ') || 'instruction'}) from ${peerId}`,
             });
           } else {
-            nextPersonalization = candidate;
+            const artHlc = resolveArtifactHlc('personalization');
+            if (
+              !bestPersonalization ||
+              compareHlc(artHlc, bestPersonalization.hlc) > 0
+            ) {
+              bestPersonalization = {
+                value: candidate,
+                hlc: artHlc,
+                at: batchAtClamped,
+              };
+            }
           }
         } catch {
           refused += 1;
@@ -2643,26 +3336,38 @@ function pullSyncUnlocked(
         for (const [key, rawText] of Object.entries(payload.personas)) {
           if (
             !PERSONA_KEYS.includes(/** @type {any} */ (key)) ||
-            typeof rawText !== 'string'
+            (typeof rawText !== 'string' && rawText !== null)
           ) {
             continue;
           }
-          if (findSecrets(rawText).length > 0) {
-            refused += 1;
-            continue;
+          if (typeof rawText === 'string') {
+            if (findSecrets(rawText).length > 0) {
+              refused += 1;
+              continue;
+            }
+            const injections = injectionsIn(rawText);
+            if (injections.length > 0) {
+              quarantined.push({
+                at: batchAtClamped,
+                op: 'persona',
+                id: key,
+                changes: { text: rawText },
+                reason: `sync: persona override (${injections.join(', ')}) from ${peerId}`,
+              });
+              continue;
+            }
           }
-          const injections = injectionsIn(rawText);
-          if (injections.length > 0) {
-            quarantined.push({
-              at: decrypted.header.createdAt,
-              op: 'persona',
-              id: key,
-              changes: { text: rawText },
-              reason: `sync: persona override (${injections.join(', ')}) from ${peerId}`,
-            });
-            continue;
+          const artHlc = resolveArtifactHlc(`persona:${key}`);
+          if (
+            !bestPersonas[key] ||
+            compareHlc(artHlc, bestPersonas[key].hlc) > 0
+          ) {
+            bestPersonas[key] = {
+              value: rawText,
+              hlc: artHlc,
+              at: batchAtClamped,
+            };
           }
-          nextPersonas[key] = rawText;
         }
       }
       if (typeof payload.instructions === 'string') {
@@ -2672,25 +3377,23 @@ function pullSyncUnlocked(
           const injections = injectionsIn(payload.instructions);
           if (injections.length > 0) {
             quarantined.push({
-              at: decrypted.header.createdAt,
+              at: batchAtClamped,
               op: 'instructions',
               id: INSTRUCTIONS_FILE,
               changes: { text: payload.instructions },
               reason: `sync: instructions override (${injections.join(', ')}) from ${peerId}`,
             });
           } else {
-            const batchAt = decrypted.header.createdAt;
-            const batchMs = Date.parse(batchAt);
-            const prevMs = nextInstructionsAt
-              ? Date.parse(nextInstructionsAt)
-              : -Infinity;
+            const artHlc = resolveArtifactHlc('instructions');
             if (
-              !nextInstructionsAt ||
-              (Number.isFinite(batchMs) && batchMs > prevMs) ||
-              (batchMs === prevMs && batchAt > nextInstructionsAt)
+              !bestInstructions ||
+              compareHlc(artHlc, bestInstructions.hlc) > 0
             ) {
-              nextInstructions = payload.instructions;
-              nextInstructionsAt = batchAt;
+              bestInstructions = {
+                value: payload.instructions,
+                hlc: artHlc,
+                at: batchAtClamped,
+              };
             }
           }
         }
@@ -2699,43 +3402,145 @@ function pullSyncUnlocked(
   }
 
   const memDir = memoryDir(rootDir);
-  if (nextInstructions !== null) {
-    const localInst = readIfExists(path.join(memDir, INSTRUCTIONS_FILE));
-    const localHasBody =
-      localInst !== null && instructionsText(localInst).length > 0;
-    if (
-      localHasBody &&
-      localInst !== nextInstructions &&
-      sha256Hex(localInst) !== cursors.pushedArtifacts?.instructions
-    ) {
-      quarantined.push({
-        at: nextInstructionsAt || now.toISOString(),
-        op: 'instructions',
-        id: INSTRUCTIONS_FILE,
-        changes: { text: nextInstructions },
-        reason: 'sync: local instructions.md has unpushed edits',
-      });
-      nextInstructions = null;
+  /** @type {Record<string, string>} */
+  const appliedArtifactHlcs = {};
+  /** @type {Record<string, string>} */
+  const pulledArtifacts = {};
+
+  /** @type {string | null} */
+  let nextInstructions = null;
+  if (bestInstructions !== null) {
+    const localHlc = cursors.artifactHlcs?.instructions ?? null;
+    if (!localHlc || compareHlc(bestInstructions.hlc, localHlc) > 0) {
+      const localInst = readIfExists(path.join(memDir, INSTRUCTIONS_FILE));
+      const localHasBody =
+        localInst !== null && instructionsText(localInst).length > 0;
+      const localInstDigest =
+        localInst !== null ? sha256Hex(localInst) : DELETED_ARTIFACT_DIGEST;
+      const alreadySame =
+        localInst === bestInstructions.value ||
+        (localInst === null && bestInstructions.value === '');
+      const localDeletedUnpushed =
+        config.mode === 'full' &&
+        !localHasBody &&
+        cursors.pushedArtifacts?.instructions !== undefined &&
+        cursors.pushedArtifacts.instructions !== DELETED_ARTIFACT_DIGEST &&
+        localInstDigest !== cursors.pushedArtifacts.instructions;
+      if (
+        !alreadySame &&
+        ((localHasBody &&
+          localInstDigest !== cursors.pushedArtifacts?.instructions) ||
+          localDeletedUnpushed)
+      ) {
+        quarantined.push({
+          at: bestInstructions.at || now.toISOString(),
+          op: 'instructions',
+          id: INSTRUCTIONS_FILE,
+          changes: { text: bestInstructions.value },
+          reason: 'sync: local instructions.md has unpushed edits',
+        });
+      } else {
+        appliedArtifactHlcs.instructions = bestInstructions.hlc;
+        if (!alreadySame) {
+          nextInstructions = bestInstructions.value;
+        } else if (localInst !== null) {
+          pulledArtifacts.instructions = sha256Hex(localInst);
+        }
+      }
     }
   }
+
   /** @type {import('../memory/personalize.js').Personalization | null} */
   let mergedPersonalization = null;
-  if (nextPersonalization !== null) {
-    let local = {};
-    try {
-      local = readPersonalization(memDir);
-    } catch {
-      // broken local personalization is replaced
+  if (bestPersonalization !== null) {
+    const localHlc = cursors.artifactHlcs?.personalization ?? null;
+    if (!localHlc || compareHlc(bestPersonalization.hlc, localHlc) > 0) {
+      const localRaw = readIfExists(path.join(memDir, 'personalization.json'));
+      const localDigest =
+        localRaw !== null ? sha256Hex(localRaw) : DELETED_ARTIFACT_DIGEST;
+      let localObj = {};
+      let localValid = false;
+      if (localRaw !== null) {
+        try {
+          localObj = readPersonalization(memDir);
+          localValid = true;
+        } catch {
+          // broken local personalization is replaced
+        }
+      }
+      const sameContent =
+        (localValid &&
+          canonicalJson(localObj) ===
+            canonicalJson(bestPersonalization.value)) ||
+        (localRaw === null &&
+          Object.keys(bestPersonalization.value).length === 0);
+      const localDeletedUnpushed =
+        config.mode === 'full' &&
+        localRaw === null &&
+        cursors.pushedArtifacts?.personalization !== undefined &&
+        cursors.pushedArtifacts.personalization !== DELETED_ARTIFACT_DIGEST;
+      const localHasUnpushed =
+        localDeletedUnpushed ||
+        (config.mode === 'full' &&
+          localValid &&
+          localDigest !== cursors.pushedArtifacts?.personalization &&
+          (Object.keys(localObj).length > 0 ||
+            cursors.pushedArtifacts?.personalization !== undefined));
+      if (localHasUnpushed && !sameContent) {
+        quarantined.push({
+          at: bestPersonalization.at || now.toISOString(),
+          op: 'personalization',
+          id: 'personalization',
+          changes: bestPersonalization.value,
+          reason: 'sync: local personalization.json has unpushed edits',
+        });
+      } else {
+        appliedArtifactHlcs.personalization = bestPersonalization.hlc;
+        if (!sameContent) {
+          mergedPersonalization = bestPersonalization.value;
+        } else {
+          pulledArtifacts.personalization = localDigest;
+        }
+      }
     }
-    try {
-      mergedPersonalization = normalizePersonalization({
-        ...local,
-        .../** @type {object} */ (nextPersonalization),
+  }
+
+  /** @type {Record<string, string | null>} */
+  const nextPersonas = {};
+  for (const [key, best] of Object.entries(bestPersonas)) {
+    const artKey = `persona:${key}`;
+    const localHlc = cursors.artifactHlcs?.[artKey] ?? null;
+    if (localHlc && compareHlc(best.hlc, localHlc) <= 0) continue;
+    const localRaw = readIfExists(
+      path.join(memDir, agentPersonaFile(/** @type {any} */ (key)))
+    );
+    const localHasBody =
+      localRaw !== null && Boolean(personaFromMarkdown(localRaw));
+    const localDigest =
+      localHasBody && localRaw !== null
+        ? sha256Hex(localRaw)
+        : DELETED_ARTIFACT_DIGEST;
+    const sameContent =
+      best.value === null ? !localHasBody : localRaw === best.value;
+    const localHasUnpushed =
+      config.mode === 'full' &&
+      localDigest !== cursors.pushedArtifacts?.[artKey] &&
+      (localHasBody || cursors.pushedArtifacts?.[artKey] !== undefined);
+    if (localHasUnpushed && !sameContent) {
+      quarantined.push({
+        at: best.at || now.toISOString(),
+        op: 'persona',
+        id: key,
+        changes: { text: best.value ?? '' },
+        reason: `sync: local ${agentPersonaFile(/** @type {any} */ (key))} has unpushed edits`,
       });
-    } catch (error) {
-      preWarnings.push(
-        `Skipped synced personalization: ${/** @type {Error} */ (error).message}`
-      );
+      continue;
+    }
+    appliedArtifactHlcs[artKey] = best.hlc;
+    if (!sameContent) {
+      nextPersonas[key] = best.value;
+    } else {
+      pulledArtifacts[artKey] = localDigest;
     }
   }
 
@@ -2768,6 +3573,17 @@ function pullSyncUnlocked(
 
   let snapshot = null;
   if (storeWillChange) {
+    const personaWillChange =
+      mergedPersonalization !== null &&
+      mergedPersonalization.persona !== storedPersona(memDir);
+    const changedFiles = [
+      ...(willPersonalize ? [`${MEMORY_DIR}/personalization.json`] : []),
+      ...(personaWillChange ? [`${MEMORY_DIR}/persona.md`] : []),
+      ...(willInstructions ? [`${MEMORY_DIR}/${INSTRUCTIONS_FILE}`] : []),
+      ...personaKeys.map(
+        (key) => `${MEMORY_DIR}/${agentPersonaFile(/** @type {any} */ (key))}`
+      ),
+    ];
     snapshot = takeSnapshot(rootDir, {
       reason: 'sync',
       now,
@@ -2775,6 +3591,7 @@ function pullSyncUnlocked(
         ? `pull from ${peersPulled.join(', ')}`
         : 'sync pull',
       importedPersonas: personaKeys,
+      changedFiles,
     }).id;
   }
 
@@ -2784,13 +3601,12 @@ function pullSyncUnlocked(
     const merged = mergeSyncedOps(memDir, safeOps, {
       now,
       localDeviceId: config.deviceId,
+      legacyDeviceTags: cursors.legacyDeviceTags,
     });
     applied = merged.applied;
     skippedOps = merged.skipped;
     refused += merged.refused;
   }
-  /** @type {Record<string, string>} */
-  const pulledArtifacts = {};
   if (mergedPersonalization !== null) {
     const before = storedPersona(memDir);
     const written = writePersonalization(memDir, mergedPersonalization);
@@ -2803,11 +3619,18 @@ function pullSyncUnlocked(
     }
   }
   for (const key of personaKeys) {
-    writeFileAtomic(
-      path.join(memDir, agentPersonaFile(/** @type {any} */ (key))),
-      nextPersonas[key]
+    const personaPath = path.join(
+      memDir,
+      agentPersonaFile(/** @type {any} */ (key))
     );
-    pulledArtifacts[`persona:${key}`] = sha256Hex(nextPersonas[key]);
+    const nextValue = nextPersonas[key];
+    if (nextValue === null) {
+      fs.rmSync(personaPath, { force: true });
+      pulledArtifacts[`persona:${key}`] = DELETED_ARTIFACT_DIGEST;
+    } else {
+      writeFileAtomic(personaPath, nextValue);
+      pulledArtifacts[`persona:${key}`] = sha256Hex(nextValue);
+    }
   }
   if (nextInstructions !== null) {
     writeFileAtomic(path.join(memDir, INSTRUCTIONS_FILE), nextInstructions);
@@ -2820,7 +3643,7 @@ function pullSyncUnlocked(
     ...preWarnings,
     ...(storeWillChange ? refreshAfterWrite(rootDir) : []),
   ];
-  const pulledMaxHlc = maxHlcFromOps(safeOps);
+  const pulledMaxHlc = newerHlc(maxHlcFromOps(safeOps), pulledArtifactMaxHlc);
   updateCursors(rootDir, (latest) => {
     const mergedPulled = { ...latest.pulled };
     for (const [peer, cur] of Object.entries(updatedPulled)) {
@@ -2831,12 +3654,18 @@ function pullSyncUnlocked(
     return {
       ...latest,
       registry: newerRegistry(latest.registry, registryState),
+      minRegistryEpoch: Math.max(
+        latest.minRegistryEpoch ?? 0,
+        maxObservedEpoch,
+        registry.epoch
+      ),
       sharedConsolidation: newerConsolidation(
         latest.sharedConsolidation,
         nextSharedConsolidation
       ),
       lastHlc: newerHlc(latest.lastHlc, pulledMaxHlc),
       pushedArtifacts: { ...latest.pushedArtifacts, ...pulledArtifacts },
+      artifactHlcs: mergeArtifactHlcs(latest.artifactHlcs, appliedArtifactHlcs),
       pulled: mergedPulled,
     };
   });

@@ -5,7 +5,6 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { vi } from 'vitest';
-import { sessionFile as memorySessionFile } from '#utils/memory/hook.js';
 import { readOpen } from '#utils/memory/queue.js';
 import { memoryDir } from '#utils/memory/store.js';
 import { readSession, writeSession } from '#utils/task/store.js';
@@ -284,9 +283,7 @@ describe('session_start processHookInput', () => {
   });
 
   test('should keep the Antigravity task brief if memory startup throws', () => {
-    const dir = path.dirname(memorySessionFile(memoryDir(root), 'agy-1'));
-    fs.mkdirSync(path.dirname(dir), { recursive: true });
-    fs.writeFileSync(dir, 'sessions path is a file');
+    fs.mkdirSync(path.join(memoryDir(root), 'log.jsonl'), { recursive: true });
     makeTask('demo-261117');
     fs.writeFileSync(path.join(root, 'tasks', '.active'), 'demo-261117\n');
 

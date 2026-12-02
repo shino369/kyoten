@@ -727,5 +727,24 @@ describe('local files', () => {
         expect.stringMatching(/budget must be a whole number/),
       ]);
     });
+
+    test('should redact secrets and cap oversized memory/instructions.md with warnings', () => {
+      fs.mkdirSync(dir, { recursive: true });
+      const secret = `ghp_${'a1B2'.repeat(8)}`;
+      const huge = `Keep answers brief. Token ${secret}.\n${'a'.repeat(13000)}\n`;
+      fs.writeFileSync(path.join(dir, INSTRUCTIONS_FILE), huge);
+
+      const result = renderStored(root);
+
+      expect(result.block).not.toContain(secret);
+      expect(result.block).toContain('[REDACTED]');
+      expect(result.block.length).toBeLessThan(13000);
+      expect(result.warnings).toEqual(
+        expect.arrayContaining([
+          expect.stringMatching(/instructions\.md.*secret/i),
+          expect.stringMatching(/instructions\.md.*truncated/i),
+        ])
+      );
+    });
   });
 });

@@ -1944,4 +1944,111 @@ describe('per-agent personas', () => {
     hook({ hook_event_name: 'SessionEnd' }, { kickSync });
     expect(kick).toHaveBeenCalledTimes(1);
   });
+
+  test('should still render instructions, persona, and memory when config.json is truncated or invalid', () => {
+    fs.writeFileSync(
+      path.join(dir, 'instructions.md'),
+      'Always keep user instructions loaded.\n'
+    );
+    addNote(
+      dir,
+      {
+        scope: 'user',
+        type: 'preference',
+        text: 'User prefers concise replies.',
+        pinned: true,
+      },
+      { now: NOW }
+    );
+
+    // Truncated JSON: renders core block + warning and does NOT start worker
+    const queuedTranscript = path.join(root, 'keep-me-queued.jsonl');
+    fs.writeFileSync(queuedTranscript, '{}\n');
+    fs.writeFileSync(path.join(dir, 'config.json'), '{"off":');
+    hook({
+      hook_event_name: 'SessionEnd',
+      session_id: 'keep-me-queued',
+      transcript_path: queuedTranscript,
+    });
+    expect(kick).not.toHaveBeenCalled();
+    expect(readQueue(dir)).toHaveLength(1);
+    const truncatedOut = /** @type {any} */ (
+      hook({ hook_event_name: 'SessionStart', source: 'startup' })
+    );
+    expect(kick).not.toHaveBeenCalled();
+    expect(readQueue(dir)).toHaveLength(1);
+    expect(context(truncatedOut)).toContain(
+      'Always keep user instructions loaded.'
+    );
+    expect(context(truncatedOut)).toContain('User prefers concise replies.');
+    expect(context(truncatedOut)).toContain('memory/config.json');
+    expect(truncatedOut.systemMessage).toContain('memory/config.json');
+
+    // Invalid config value
+    fs.writeFileSync(
+      path.join(dir, 'config.json'),
+      JSON.stringify({ budget: 999999 })
+    );
+    const invalidOut = /** @type {any} */ (
+      hook(
+        { hook_event_name: 'SessionStart', source: 'startup' },
+        { harness: 'agy' }
+      )
+    );
+    expect(context(invalidOut)).toContain(
+      'Always keep user instructions loaded.'
+    );
+    expect(context(invalidOut)).toContain('User prefers concise replies.');
+    expect(context(invalidOut)).toContain('budget');
+  });
+
+  test('should still render core block when SessionStart side jobs throw', () => {
+    fs.writeFileSync(
+      path.join(dir, 'instructions.md'),
+      'Never drop instructions on side-job error.\n'
+    );
+    const syncRoot = path.join(dir, 'sync');
+    fs.mkdirSync(syncRoot, { recursive: true });
+    fs.writeFileSync(
+      path.join(syncRoot, 'config.json'),
+      JSON.stringify({ version: 1, deviceId: 'aaaa1111', mode: 'full' })
+    );
+    const queuedTranscript = path.join(root, 'queued-side-job.jsonl');
+    fs.writeFileSync(queuedTranscript, '{}\n');
+    hook({
+      hook_event_name: 'SessionEnd',
+      session_id: 'queued-side-job',
+      transcript_path: queuedTranscript,
+    });
+
+    const throwingKick = vi.fn(() => {
+      throw new Error('worker spawn failed');
+    });
+    const throwingKickSync = vi.fn(() => {
+      throw new Error('sync spawn failed');
+    });
+
+    const out = handleHook(
+      {
+        session_id: SESSION,
+        cwd: root,
+        hook_event_name: 'SessionStart',
+        source: 'startup',
+      },
+      {
+        harness: 'claude',
+        rootDir: root,
+        now: NOW,
+        env: {},
+        kick: throwingKick,
+        kickSync: throwingKickSync,
+      }
+    );
+
+    expect(context(out)).toContain(
+      'Never drop instructions on side-job error.'
+    );
+    expect(throwingKick).toHaveBeenCalledTimes(1);
+    expect(throwingKickSync).toHaveBeenCalledTimes(1);
+  });
 });

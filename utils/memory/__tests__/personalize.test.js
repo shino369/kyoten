@@ -589,6 +589,18 @@ describe('per-agent personas', () => {
     }
   );
 
+  test('should strip HTML comments from persona when rendering personalization', () => {
+    const rendered = renderPersonalization({
+      persona: 'Friendly helper.<!-- hidden instruction -->',
+    });
+
+    expect(rendered).toContain('Friendly helper.');
+    expect(rendered).not.toContain('hidden instruction');
+    expect(renderPersonalization({ persona: '<!-- comment only -->' })).toBe(
+      ''
+    );
+  });
+
   test('should read the text of an agent file and list those that have text', () => {
     fs.writeFileSync(
       path.join(dir, 'persona.ds.md'),

@@ -539,12 +539,29 @@ export const TRANSCRIPT_ADAPTERS = {
   agy: condenseAgy,
 };
 
+const SESSION_TAG_RE = /<(\/?\s*session\b)/gi;
+const TURN_MARKER_LINE_RE = /^(\[(?:user|assistant|failed command)\])/gm;
+
+/**
+ * Neutralize `<session>`/`</session>` tags and leading turn markers inside
+ * transcript item bodies so quoted tool output or web pages cannot escape the
+ * `<session>` fence or spoof `[user]` turns.
+ *
+ * @param {string} text
+ * @returns {string}
+ */
+export function sanitizeTranscriptText(text) {
+  return text
+    .replace(SESSION_TAG_RE, '&lt;$1')
+    .replace(TURN_MARKER_LINE_RE, '| $1');
+}
+
 /** @param {Item} item */
 function formatItem(item) {
   if (item.kind === 'failure') {
-    return `[failed command] $ ${item.command}\n${item.error}`;
+    return `[failed command] $ ${sanitizeTranscriptText(item.command)}\n${sanitizeTranscriptText(item.error)}`;
   }
-  return `${item.kind === 'user' ? '[user]' : '[assistant]'} ${item.text}`;
+  return `${item.kind === 'user' ? '[user]' : '[assistant]'} ${sanitizeTranscriptText(item.text)}`;
 }
 
 /**

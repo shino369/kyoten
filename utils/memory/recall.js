@@ -20,6 +20,7 @@
 import fs from 'fs';
 import path from 'path';
 import { writeFileAtomic } from '../task/store.js';
+import { namesRepo } from './repo.js';
 import {
   CACHE_DIR,
   isSpecificBlockingTrigger,
@@ -318,7 +319,7 @@ export function recall(
         if (!lowerQuery.includes(String(note.repoHash).toLowerCase())) {
           continue;
         }
-      } else if (!lowerQuery.includes(String(note.repo).toLowerCase())) {
+      } else if (!namesRepo(query, String(note.repo))) {
         continue;
       }
     }
@@ -489,7 +490,8 @@ function phrasePattern(phrase, wildcards = false) {
 }
 
 /**
- * Active, unpinned notes with a trigger in `command`, for PreToolUse.
+ * Active notes with a trigger in `command`, for PreToolUse. Pinned notes are
+ * already in the core block, except blocking triggers which must still fire.
  *
  * @param {Note[]} notes
  * @param {string} command
@@ -500,7 +502,7 @@ export function matchTriggers(notes, command) {
   return notes.filter(
     (note) =>
       note.status === 'active' &&
-      !note.pinned &&
+      (!note.pinned || note.triggerMode === 'block') &&
       note.triggers.some(
         (trigger) =>
           (note.triggerMode !== 'block' ||

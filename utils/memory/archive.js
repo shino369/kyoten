@@ -437,10 +437,20 @@ export function readArchive(file) {
   }
   /** @type {Map<string, Buffer>} */
   const files = new Map();
+  /** @type {Set<string>} */
+  const seenLower = new Set();
   for (const entry of entries) {
     checkPath(entry.path);
     if (entry.type !== 'file') continue;
     if (files.has(entry.path)) refuse(entry.path, 'is in the archive twice');
+    const folded = entry.path.toLowerCase();
+    if (seenLower.has(folded)) {
+      refuse(
+        entry.path,
+        'collides with another path differing only in letter case'
+      );
+    }
+    seenLower.add(folded);
     files.set(entry.path, entry.data);
   }
   const manifestData = files.get(MANIFEST_FILE);
@@ -800,12 +810,23 @@ export function applyImport(
     personas.length > 0 ||
     instructions !== null ||
     (replace && plan.notes !== null);
+  const personaWillChange =
+    settings !== null && settings.settings.persona !== storedPersona(dir);
+  const changedFiles = [
+    ...(settings !== null ? [`${MEMORY_DIR}/personalization.json`] : []),
+    ...(personaWillChange ? [`${MEMORY_DIR}/persona.md`] : []),
+    ...(instructions !== null ? [`${MEMORY_DIR}/${INSTRUCTIONS_FILE}`] : []),
+    ...personas.map(
+      (key) => `${MEMORY_DIR}/${agentPersonaFile(/** @type {any} */ (key))}`
+    ),
+  ];
   const snapshot = storeChanges
     ? takeSnapshot(rootDir, {
         reason: 'import',
         now,
         detail,
         importedPersonas: personas,
+        changedFiles,
       }).id
     : null;
   /** @type {string[]} */

@@ -101,6 +101,7 @@ import {
 } from './personalize.js';
 import {
   agentSide,
+  appendInbox,
   clearInbox,
   enqueue,
   readInbox,
@@ -110,6 +111,7 @@ import {
   registerOpen,
   workerRunning,
 } from './queue.js';
+import { looksLikeInstruction } from './instructions.js';
 import { RECALL_LIMIT, loadIndex, noteLabels, recall } from './recall.js';
 import { takeSnapshot } from './snapshot.js';
 import { formatUndo, undoLast } from './undo.js';
@@ -128,11 +130,13 @@ import {
   SCOPES,
   TYPES,
   addNote,
+  assertNoSecrets,
   checkNote,
   deleteNote,
   isStale,
   loadNotes,
   memoryDir,
+  normalizeInput,
   noteHistory,
   readLog,
   readUsage,
@@ -1547,26 +1551,50 @@ export const COMMANDS = {
       );
     }
     const { repo, repoHash } = noteRepoIdentity(deps, options, options.scope);
-    const { action, note } = addNote(
-      dir,
-      {
-        text,
-        scope: options.scope,
-        repo,
-        ...(repoHash ? { repoHash } : {}),
-        type: options.type,
-        tags: splitList(options.tags ?? ''),
-        cues: options.cues.length > 0 ? options.cues : undefined,
-        triggers: options.triggers,
-        triggerMode:
-          /** @type {import('./store.js').NoteInput['triggerMode']} */ (
-            options.triggerMode
-          ),
-        source: writerSource({ env: deps.env, rootDir: deps.rootDir }),
-        pinned: options.pin,
-      },
-      { now: deps.now() }
-    );
+    const source = writerSource({ env: deps.env, rootDir: deps.rootDir });
+    const noteInput = {
+      text,
+      scope: options.scope,
+      repo,
+      ...(repoHash ? { repoHash } : {}),
+      type: options.type,
+      tags: splitList(options.tags ?? ''),
+      cues: options.cues.length > 0 ? options.cues : undefined,
+      triggers: options.triggers,
+      triggerMode:
+        /** @type {import('./store.js').NoteInput['triggerMode']} */ (
+          options.triggerMode
+        ),
+      source,
+      pinned: options.pin,
+    };
+    if (source.via === 'agent' && looksLikeInstruction(text)) {
+      const fields = normalizeInput(noteInput);
+      assertNoSecrets(fields);
+      const held = {
+        at: deps.now().toISOString(),
+        op: 'ADD',
+        note: {
+          text: fields.text,
+          scope: fields.scope,
+          repo: fields.repo,
+          type: fields.type,
+          tags: fields.tags,
+          triggers: fields.triggers,
+          ...(fields.cues ? { cues: fields.cues } : {}),
+        },
+        reason: 'agent write reads like an instruction; review before saving',
+      };
+      appendInbox(dir, [held]);
+      output(
+        deps,
+        options,
+        { action: 'quarantined', held },
+        `Held in inbox for review (pnpm memory inbox): ${shorten(fields.text, ANNOUNCE_CHARS)}`
+      );
+      return 0;
+    }
+    const { action, note } = addNote(dir, noteInput, { now: deps.now() });
     const warnings = refreshAfterWrite(deps.rootDir);
     output(
       deps,
@@ -1808,7 +1836,10 @@ export const COMMANDS = {
 
   pin(options, deps) {
     const id = needId(options, 'pin');
-    const note = setPinned(dirOf(deps), id, true, { now: deps.now() });
+    const note = setPinned(dirOf(deps), id, true, {
+      now: deps.now(),
+      source: writerSource({ env: deps.env, rootDir: deps.rootDir }),
+    });
     return reportChange(
       deps,
       options,
@@ -1819,7 +1850,10 @@ export const COMMANDS = {
 
   unpin(options, deps) {
     const id = needId(options, 'unpin');
-    const note = setPinned(dirOf(deps), id, false, { now: deps.now() });
+    const note = setPinned(dirOf(deps), id, false, {
+      now: deps.now(),
+      source: writerSource({ env: deps.env, rootDir: deps.rootDir }),
+    });
     return reportChange(deps, options, note, `Unpinned ${id}.`);
   },
 
