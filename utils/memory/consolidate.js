@@ -44,6 +44,7 @@ import { namesRepo, repoName } from './repo.js';
 import {
   LOG_FILE,
   canArchive,
+  compareNoteIds,
   loadNotes,
   memoryDir,
   parseLog,
@@ -51,6 +52,7 @@ import {
   readUsage,
   replay,
 } from './store.js';
+import { readSharedConsolidation, readSyncMode } from '../sync/vault.js';
 import { jaccard, termSet } from './tokenize.js';
 
 export const CONSOLIDATED_FILE = 'consolidated.json';
@@ -73,7 +75,7 @@ const BUDGET_WARNING = 'The core block is over';
  * @typedef {import('./store.js').Note} Note
  * @typedef {import('./extract.js').ExtractDeps} ExtractDeps
  * @typedef {import('./extract.js').Run} Run
- * @typedef {{ at?: string, ops?: number, tried?: string, cursor?: number }} ConsolidatedState
+ * @typedef {{ at?: string, ops?: number, tried?: string, cursor?: number | string }} ConsolidatedState
  */
 
 /** @param {string} dir */
@@ -115,6 +117,32 @@ function writeConsolidated(dir, state) {
 }
 
 /**
+ * The latest known consolidation run across this machine and the sync vault
+ * (purely local file reads — never spawns git or touches the network).
+ *
+ * @param {string} rootDir
+ * @returns {{ at: string | null, source: 'local' | 'remote' | null, machine: string | null }}
+ */
+export function lastConsolidationInfo(rootDir) {
+  const dir = memoryDir(rootDir);
+  const localAt = readConsolidated(dir)?.at ?? null;
+  const shared = readSharedConsolidation(rootDir);
+  const localMs = typeof localAt === 'string' ? Date.parse(localAt) : NaN;
+  const sharedMs = shared ? Date.parse(shared.at) : NaN;
+  if (
+    shared &&
+    Number.isFinite(sharedMs) &&
+    (!Number.isFinite(localMs) || sharedMs > localMs)
+  ) {
+    return { at: shared.at, source: 'remote', machine: shared.deviceName };
+  }
+  if (Number.isFinite(localMs) && typeof localAt === 'string') {
+    return { at: localAt, source: 'local', machine: null };
+  }
+  return { at: null, source: null, machine: null };
+}
+
+/**
  * Why a consolidation is due now, or null.
  *
  * @param {string} rootDir
@@ -124,7 +152,10 @@ function writeConsolidated(dir, state) {
 export function consolidationDue(rootDir, { now = new Date() } = {}) {
   const dir = memoryDir(rootDir);
   if (!fs.existsSync(dir)) return null;
+  // A receive-only sync machine never runs automatic consolidation.
+  if (readSyncMode(rootDir) === 'receive') return null;
   const state = readConsolidated(dir);
+  const latestAt = lastConsolidationInfo(rootDir).at ?? undefined;
   /** @param {string | undefined} iso */
   const since = (iso) =>
     typeof iso === 'string' ? now.getTime() - Date.parse(iso) : Infinity;
@@ -138,10 +169,10 @@ export function consolidationDue(rootDir, { now = new Date() } = {}) {
     return null;
   }
   const changes = countOps(dir) - (state?.ops ?? 0);
-  if (since(state?.at) >= WEEK_MS && (changes >= MIN_CHANGES || state?.cursor))
+  if (since(latestAt) >= WEEK_MS && (changes >= MIN_CHANGES || state?.cursor))
     return 'weekly';
   if (
-    since(state?.at) >= DAY_MS &&
+    since(latestAt) >= DAY_MS &&
     renderStored(rootDir).warnings.some((w) => w.startsWith(BUDGET_WARNING))
   ) {
     return 'over budget';
@@ -152,7 +183,20 @@ export function consolidationDue(rootDir, { now = new Date() } = {}) {
 /** @param {Note} note */
 const tidyable = (note) =>
   note.status === 'active' && note.source.via !== 'digest';
-const idNumber = (/** @type {string} */ id) => Number(id.slice(1));
+/**
+ * A saved cursor as a note id. Older state files stored the numeric part of
+ * a legacy id, and legacy `m` and `t` ids share one sequence, so `42` maps to
+ * `t42`: the last id at or below it in `compareNoteIds` order (`m42` < `t42`).
+ *
+ * @param {number | string | undefined} cursor
+ * @returns {string}
+ */
+const cursorId = (cursor) =>
+  typeof cursor === 'number'
+    ? cursor > 0
+      ? `t${cursor}`
+      : ''
+    : (cursor ?? '');
 
 /**
  * Groups (ids, two or more) of similar notes in one scope and repo.
@@ -194,7 +238,7 @@ export function similarGroups(notes) {
     groups.set(root, [...(groups.get(root) ?? []), note]);
   });
   const byId = (/** @type {Note} */ a, /** @type {Note} */ b) =>
-    idNumber(a.id) - idNumber(b.id);
+    compareNoteIds(a.id, b.id);
   return [...groups.values()]
     .filter((group) => group.length > 1)
     .map((group) => group.sort(byId).map((note) => note.id));
@@ -202,15 +246,17 @@ export function similarGroups(notes) {
 
 /**
  * Reserve half the prompt for upkeep. The cursor is the last reviewed unit's
- * numeric id, so archiving or merging a note cannot shift the next page.
+ * id (ordered by `compareNoteIds`, so legacy and device-scoped ids both
+ * work), and archiving or merging a note cannot shift the next page.
  *
  * @param {Note[]} notes
- * @param {{ cursor?: number, now?: Date, usage?: Record<string, import('./store.js').Usage>, repo?: string | null }} [options]
+ * @param {{ cursor?: number | string, now?: Date, usage?: Record<string, import('./store.js').Usage>, repo?: string | null }} [options]
  */
 export function consolidationInput(
   notes,
-  { cursor = 0, now = new Date(), usage = {}, repo = null } = {}
+  { cursor, now = new Date(), usage = {}, repo = null } = {}
 ) {
+  const after = cursorId(cursor);
   const byId = new Map(notes.map((note) => [note.id, note]));
   const archive = new Set(
     notes
@@ -242,20 +288,22 @@ export function consolidationInput(
   for (const id of new Set([...archive, ...scopes.keys()])) {
     if (!grouped.has(id)) units.push([id]);
   }
-  const end = (/** @type {string[]} */ unit) => idNumber(unit[unit.length - 1]);
-  units.sort((a, b) => end(a) - end(b));
-  const remaining = units.filter((unit) => end(unit) > cursor);
+  const end = (/** @type {string[]} */ unit) => unit[unit.length - 1];
+  units.sort((a, b) => compareNoteIds(end(a), end(b)));
+  const remaining = units.filter(
+    (unit) => !after || compareNoteIds(end(unit), after) > 0
+  );
   const page = remaining.length > 0 ? remaining : units;
   const selected = new Set();
   /** @type {string[][]} */
   const groups = [];
-  let nextCursor = 0;
+  let nextCursor = '';
   for (const [i, unit] of page.entries()) {
     const extra = unit.filter((id) => !selected.has(id));
     if (selected.size + extra.length > MAX_SHOWN - MAX_USER_NOTES) break;
     unit.forEach((id) => selected.add(id));
     if (unit.length > 1) groups.push(unit);
-    nextCursor = i === page.length - 1 ? 0 : end(unit);
+    nextCursor = i === page.length - 1 ? '' : end(unit);
   }
   const upkeep = [...selected].map((id) => /** @type {Note} */ (byId.get(id)));
   const userSlots =

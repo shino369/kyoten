@@ -88,6 +88,7 @@ const COMMON_OR_INHERITED = /[\p{Script=Common}\p{Script=Inherited}]/u;
  * @typedef {object} RecallOptions
  * @property {Index} [index] built from `notes` when not given
  * @property {string | null} [repo] the current repository's name
+ * @property {string | null} [repoHash] the current repository's canonical remote identity hash
  * @property {boolean} [failure] the query is a failed command and its error
  * @property {Record<string, Usage>} [usage]
  * @property {Date} [now]
@@ -239,12 +240,27 @@ export function scoreTerms(index, id, terms) {
 }
 
 /**
+ * Whether a repo note belongs to the current repository, enforcing stable
+ * `repoHash` identity when both sides carry a remote hash.
+ *
  * @param {Note} note
- * @param {{ repo: string | null, failure: boolean, usage: Record<string, Usage>, now: Date }} context
+ * @param {string | null} repo
+ * @param {string | null} repoHash
+ * @returns {boolean}
  */
-function contextFactor(note, { repo, failure, usage, now }) {
+function matchesCurrentRepo(note, repo, repoHash) {
+  if (note.scope !== 'repo' || !repo || note.repo !== repo) return false;
+  if (note.repoHash && repoHash) return note.repoHash === repoHash;
+  return true;
+}
+
+/**
+ * @param {Note} note
+ * @param {{ repo: string | null, repoHash: string | null, failure: boolean, usage: Record<string, Usage>, now: Date }} context
+ */
+function contextFactor(note, { repo, repoHash, failure, usage, now }) {
   let factor = 1;
-  if (note.scope === 'repo' && note.repo === repo) factor *= BOOSTS.repo;
+  if (matchesCurrentRepo(note, repo, repoHash)) factor *= BOOSTS.repo;
   if (failure && note.scope === 'machine') factor *= BOOSTS.machineOnFailure;
   if (note.type === 'fact' || note.type === 'howto') {
     const since = Date.parse(`${note.checked ?? note.updated}T00:00:00Z`);
@@ -273,6 +289,7 @@ export function recall(
     archived = false,
     index = buildIndex(notes, archived ? 'archived' : 'active'),
     repo = null,
+    repoHash = null,
     failure = false,
     usage = {},
     now = new Date(),
@@ -290,12 +307,20 @@ export function recall(
   for (const note of notes) {
     if (note.status !== (archived ? 'archived' : 'active') || note.pinned)
       continue;
-    if (
-      note.scope === 'repo' &&
-      note.repo !== repo &&
-      !lowerQuery.includes(String(note.repo).toLowerCase())
-    ) {
-      continue;
+    if (note.scope === 'repo' && !matchesCurrentRepo(note, repo, repoHash)) {
+      const sameBasenameDifferentRemote =
+        Boolean(repo) &&
+        note.repo === repo &&
+        Boolean(note.repoHash) &&
+        Boolean(repoHash) &&
+        note.repoHash !== repoHash;
+      if (sameBasenameDifferentRemote) {
+        if (!lowerQuery.includes(String(note.repoHash).toLowerCase())) {
+          continue;
+        }
+      } else if (!lowerQuery.includes(String(note.repo).toLowerCase())) {
+        continue;
+      }
     }
     const { score, evidence, matched } = scoreTerms(index, note.id, terms);
     const cue = failure
@@ -304,7 +329,13 @@ export function recall(
           phrasePattern(phrase.normalize('NFKC')).test(cueQuery)
         );
     if (!cue && evidence + 1e-9 < GATE.minEvidence) continue;
-    const factor = contextFactor(note, { repo, failure, usage, now });
+    const factor = contextFactor(note, {
+      repo,
+      repoHash,
+      failure,
+      usage,
+      now,
+    });
     const result = { note, score: score * factor, matched };
     if (cue) prioritized.push(result);
     else results.push(result);

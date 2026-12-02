@@ -50,15 +50,18 @@ import {
   writeCandidate,
 } from './compact.js';
 import {
+  WEEK_MS,
   consolidate,
   consolidateLocked,
   consolidationAgent,
   consolidationDue,
   consolidationPolicyKey,
+  lastConsolidationInfo,
   prepareConsolidation,
   readConsolidated,
   validateConsolidateAgent,
 } from './consolidate.js';
+import { readSyncMode, recordPendingConsolidation } from '../sync/vault.js';
 import {
   ANNOUNCE_CHARS,
   announceSave,
@@ -119,7 +122,7 @@ import {
   initLocal,
   renderStored,
 } from './render.js';
-import { mainCheckout, repoName } from './repo.js';
+import { mainCheckout, repoIdentity } from './repo.js';
 import {
   MemoryError,
   SCOPES,
@@ -939,10 +942,12 @@ function historyLine(op) {
  *
  * @param {Deps} deps
  * @param {string} value
- * @returns {string}
+ * @returns {{ name: string, hash: string | null }}
  */
-function repoArg(deps, value) {
-  if (!/[\\/]/.test(value) && !/^[.~]/.test(value)) return value;
+function repoArgIdentity(deps, value) {
+  if (!/[\\/]/.test(value) && !/^[.~]/.test(value)) {
+    return { name: value, hash: null };
+  }
   const home = /^~(?=$|[\\/])/.test(value);
   const dir = path.resolve(
     deps.cwd,
@@ -951,39 +956,51 @@ function repoArg(deps, value) {
   if (!fs.statSync(dir, { throwIfNoEntry: false })?.isDirectory()) {
     throw new Error(`--repo ${value}: no such folder (${dir}).`);
   }
-  const name = repoName(dir);
-  if (!name) {
+  const identity = repoIdentity(dir);
+  if (!identity) {
     throw new Error(
       `--repo ${value}: ${dir} is not in a git repository.\nFix: pass the repository's name, or a folder inside it`
     );
   }
-  return name;
+  return identity;
 }
 
 /**
- * The repo of a note being written with `scope`: --repo when given (the
- * store refuses it for other scopes), the current repository for a repo
- * note, else null.
+ * @param {Deps} deps
+ * @param {string} value
+ * @returns {string}
+ */
+function repoArg(deps, value) {
+  return repoArgIdentity(deps, value).name;
+}
+
+/**
+ * The repo (and optional remote hash) of a note being written with `scope`:
+ * --repo when given (the store refuses it for other scopes), the current
+ * repository for a repo note, else `{ repo: null, repoHash: null }`.
  *
  * @param {Deps} deps
  * @param {Options} options
  * @param {string} scope
- * @returns {string | null}
+ * @returns {{ repo: string | null, repoHash: string | null }}
  */
-function noteRepo(deps, options, scope) {
-  if (options.repo !== undefined) return repoArg(deps, options.repo);
-  if (scope !== 'repo') return null;
-  const name = taskContext({
+function noteRepoIdentity(deps, options, scope) {
+  if (options.repo !== undefined) {
+    const id = repoArgIdentity(deps, options.repo);
+    return { repo: id.name, repoHash: id.hash };
+  }
+  if (scope !== 'repo') return { repo: null, repoHash: null };
+  const ctx = taskContext({
     rootDir: deps.rootDir,
     session: sessionFromEnv(deps.env),
     cwd: deps.cwd,
-  }).repo;
-  if (!name) {
+  });
+  if (!ctx.repo) {
     throw new Error(
       'Not in a git repository, so the repo is unknown.\nFix: add --repo <name> (or a path to the repository)'
     );
   }
-  return name;
+  return { repo: ctx.repo, repoHash: ctx.repoHash };
 }
 
 /**
@@ -1200,6 +1217,26 @@ export const COMMANDS = {
         `Saving to memory is off ${off === 'global' ? 'everywhere' : 'for this session'}, so the notes were not sent to a model.\nFix: pnpm memory on — or add --force if the user asked to consolidate now`
       );
     }
+    const syncMode = readSyncMode(deps.rootDir);
+    const last = lastConsolidationInfo(deps.rootDir);
+    const now = deps.now();
+    /** @type {string[]} */
+    const warnings = [];
+    if (syncMode === 'receive') {
+      warnings.push(
+        'Warning: This machine is in receive-only sync mode; consolidation changes will stay on this machine.'
+      );
+    }
+    if (last.at && now.getTime() - Date.parse(last.at) < WEEK_MS) {
+      const days = Math.max(
+        0,
+        Math.floor((now.getTime() - Date.parse(last.at)) / 86_400_000)
+      );
+      const where = last.machine ? ` on ${last.machine}` : '';
+      warnings.push(
+        `Warning: Last consolidation ran ${localTime(last.at)}${where} (${days} day(s) ago); running anyway.`
+      );
+    }
     const extractDeps = defaultExtractDeps({
       rootDir: deps.rootDir,
       env: deps.env,
@@ -1222,7 +1259,20 @@ export const COMMANDS = {
       );
       return 0;
     }
-    output(deps, options, { run }, formatRun(run, options).join('\n'));
+    if (
+      !options.dryRun &&
+      syncMode === 'full' &&
+      (run.status === 'consolidated' || run.status === 'nothing') &&
+      typeof run.at === 'string'
+    ) {
+      recordPendingConsolidation(deps.rootDir, run.at);
+    }
+    output(
+      deps,
+      options,
+      warnings.length > 0 ? { run, warnings } : { run },
+      [...warnings, ...formatRun(run, options)].join('\n')
+    );
     return run.status === 'failed' || run.policy === 'ambiguous-harness'
       ? 1
       : 0;
@@ -1496,12 +1546,14 @@ export const COMMANDS = {
         `Saving to memory is off ${off === 'global' ? 'everywhere' : 'for this session'}, so nothing was saved.\nFix: pnpm memory on — or add --force if the user asked to save this`
       );
     }
+    const { repo, repoHash } = noteRepoIdentity(deps, options, options.scope);
     const { action, note } = addNote(
       dir,
       {
         text,
         scope: options.scope,
-        repo: noteRepo(deps, options, options.scope),
+        repo,
+        ...(repoHash ? { repoHash } : {}),
         type: options.type,
         tags: splitList(options.tags ?? ''),
         cues: options.cues.length > 0 ? options.cues : undefined,
@@ -1535,20 +1587,25 @@ export const COMMANDS = {
     const { notes, index } = options.archived
       ? { ...loadNotes(dir), index: undefined }
       : loadIndex(dir);
+    const recallRepo =
+      options.repo !== undefined
+        ? repoArgIdentity(deps, options.repo)
+        : (() => {
+            const ctx = taskContext({
+              rootDir: deps.rootDir,
+              session: sessionFromEnv(deps.env),
+              cwd: deps.cwd,
+            });
+            return { name: ctx.repo, hash: ctx.repoHash };
+          })();
     const results = recall(
       scope ? notes.filter((note) => note.scope === scope) : notes,
       query,
       {
         index,
         archived: options.archived,
-        repo:
-          options.repo !== undefined
-            ? repoArg(deps, options.repo)
-            : taskContext({
-                rootDir: deps.rootDir,
-                session: sessionFromEnv(deps.env),
-                cwd: deps.cwd,
-              }).repo,
+        repo: recallRepo.name,
+        repoHash: recallRepo.hash,
         failure: options.failure,
         usage: readUsage(dir),
         now,
@@ -1698,9 +1755,14 @@ export const COMMANDS = {
     if (options.type !== undefined) changes.type = options.type;
     if (options.scope !== undefined) {
       changes.scope = options.scope;
-      changes.repo = noteRepo(deps, options, options.scope);
+      const { repo, repoHash } = noteRepoIdentity(deps, options, options.scope);
+      changes.repo = repo;
+      if (repoHash) changes.repoHash = repoHash;
+      else if (options.scope !== 'repo') changes.repoHash = null;
     } else if (options.repo !== undefined) {
-      changes.repo = repoArg(deps, options.repo);
+      const idObj = repoArgIdentity(deps, options.repo);
+      changes.repo = idObj.name;
+      if (idObj.hash) changes.repoHash = idObj.hash;
     }
     if (Object.keys(changes).length === 0) {
       throw new Error(

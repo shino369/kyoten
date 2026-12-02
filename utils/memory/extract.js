@@ -431,7 +431,9 @@ export function validateOps(
           });
         } else if (source.via === 'consolidate') {
           const retirement =
-            /^(merged into|superseded by) ([mt][1-9]\d*)\.?$/i.exec(why);
+            /^(merged into|superseded by) ([mt](?:[1-9]\d*|-[0-9a-f]{4,8}-[1-9]\d*))\.?$/i.exec(
+              why
+            );
           const keeper = retirement && byId.get(retirement[2].toLowerCase());
           if (
             !keeper ||
