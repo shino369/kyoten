@@ -1961,11 +1961,22 @@ describe('per-agent personas', () => {
       { now: NOW }
     );
 
-    // Truncated JSON
+    // Truncated JSON: renders core block + warning and does NOT start worker
+    const queuedTranscript = path.join(root, 'keep-me-queued.jsonl');
+    fs.writeFileSync(queuedTranscript, '{}\n');
     fs.writeFileSync(path.join(dir, 'config.json'), '{"off":');
+    hook({
+      hook_event_name: 'SessionEnd',
+      session_id: 'keep-me-queued',
+      transcript_path: queuedTranscript,
+    });
+    expect(kick).not.toHaveBeenCalled();
+    expect(readQueue(dir)).toHaveLength(1);
     const truncatedOut = /** @type {any} */ (
       hook({ hook_event_name: 'SessionStart', source: 'startup' })
     );
+    expect(kick).not.toHaveBeenCalled();
+    expect(readQueue(dir)).toHaveLength(1);
     expect(context(truncatedOut)).toContain(
       'Always keep user instructions loaded.'
     );

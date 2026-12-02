@@ -15,9 +15,21 @@ export const REDACTED = '[REDACTED]';
 /** Keys whose string values are always secret (e.g. `{ API_KEY: '...' }`). */
 const SECRET_KEY_NAME = /(TOKEN|SECRET|PASSWORD|API_?KEY|ACCESS_KEY)/i;
 
-/** LLM token-count/limit field names that contain "token" but are not secrets. */
-const NON_SECRET_TOKEN_KEY =
-  /(?:^|_)(?:max|min|total|input|output|prompt|completion|cached|cache|context|thinking|reasoning)_tokens?$|^tokens?_(?:count|limit|budget|used|usage|per)(?:_|$)/i;
+/** LLM token-count/limit field names that contain "token" but are not secrets when numeric. */
+const TOKEN_COUNT_KEY =
+  /(?:^|_)(?:max|min|total|input|output|prompt|completion|cached|cache|context|thinking|reasoning)_tokens$|^tokens?_(?:count|limit|budget|used|usage)$/i;
+const NUMERIC_VALUE = /^\d+(?:[._]\d+)*$/;
+
+/**
+ * @param {string} name
+ * @param {string} value
+ * @returns {boolean}
+ */
+function isNumericTokenCount(name, value) {
+  if (!TOKEN_COUNT_KEY.test(name)) return false;
+  const unquoted = /^(["']).*\1$/s.test(value) ? value.slice(1, -1) : value;
+  return NUMERIC_VALUE.test(unquoted);
+}
 
 /**
  * A value in `NAME=value` that refers to a secret without containing one: an
@@ -80,7 +92,7 @@ const SECRET_RULES = [
     pattern:
       /\b([A-Za-z0-9_]*(?:TOKEN|SECRET|PASSWORD|API_KEY|APIKEY|ACCESS_KEY)[A-Za-z0-9_]*)(["']?\s*[=:]\s*)("[^"]*"|'[^']*'|<[^>\n]*>|\S+)/gi,
     replace: (match, name, separator, value) =>
-      NON_SECRET_TOKEN_KEY.test(name) || isReference(value)
+      isNumericTokenCount(name, value) || isReference(value)
         ? match
         : `${name}${separator}${REDACTED}`,
   },
@@ -198,5 +210,5 @@ export function containsSecret(text) {
  * @returns {boolean}
  */
 export function isSecretKey(key) {
-  return SECRET_KEY_NAME.test(key) && !NON_SECRET_TOKEN_KEY.test(key);
+  return SECRET_KEY_NAME.test(key) && !TOKEN_COUNT_KEY.test(key);
 }

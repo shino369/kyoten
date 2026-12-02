@@ -1163,12 +1163,15 @@ export function addNote(
         ? findNearDuplicate(notes.values(), fields)
         : null;
     if (existing) {
-      if (protectedReason(existing, fields.source)) {
+      const protectedMsg = protectedReason(existing, fields.source);
+      if (
+        fields.text !== existing.text &&
+        (automatic(fields.source) || protectedMsg)
+      ) {
+        // Never silently overwrite a distinct fact from an automatic source
+        // or silently discard a distinct fact that resembles a protected note.
+      } else if (protectedMsg) {
         return { action: /** @type {const} */ ('unchanged'), note: existing };
-      }
-      if (automatic(fields.source) && fields.text !== existing.text) {
-        // Never silently overwrite a distinct fact from an automatic source;
-        // redundant candidates are handled by extract's duplicate check.
       } else {
         const mode = existing.triggerMode ?? 'inject';
         if (fields.triggerMode !== undefined && fields.triggerMode !== mode) {

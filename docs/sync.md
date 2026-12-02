@@ -6,13 +6,13 @@ See [cli.md](cli.md) for the complete command reference.
 
 ## What Syncs
 
-| Syncs                                                       | Never syncs                               |
-| ----------------------------------------------------------- | ----------------------------------------- |
-| `user`-scope notes and all their ops (edits, archive, undo) | `machine`-scope notes                     |
-| `repo`-scope notes for repos on the local allowlist         | repo notes of repos not on the allowlist  |
-| task digests (`t` ids), shown with their origin machine     | task folders (`tasks/`), logs, worktrees  |
-| `memory/personalization.json` and persona files             | secrets (refused on write and on receive) |
-| `memory/instructions.md`                                    | `memory/config.json`, sync identity keys  |
+| Syncs                                                          | Never syncs                               |
+| -------------------------------------------------------------- | ----------------------------------------- |
+| `user`-scope notes and all their ops (edits, archive, deletes) | `machine`-scope notes                     |
+| `repo`-scope notes for repos on the local allowlist            | repo notes of repos not on the allowlist  |
+| task digests (`t` ids), shown with their origin machine        | task folders (`tasks/`), logs, worktrees  |
+| `memory/personalization.json` and persona files                | secrets (refused on write and on receive) |
+| `memory/instructions.md`                                       | `memory/config.json`, sync identity keys  |
 
 - **Origin machine on task digests:** synced digests appear in Recent tasks with their source machine (for example, `t-a1b2-1 kyoten-v0-3 (home-pc, 2026-12-01)`). Running `pnpm task reopen` on a task created elsewhere tells you which machine holds its folder.
 - **Repository allowlist:** empty by default, so no `repo`-scope notes leave a machine until you opt in. Entries match a repository by name, by remote hash, or by `name#hash`.

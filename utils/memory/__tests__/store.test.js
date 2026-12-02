@@ -1598,12 +1598,25 @@ describe('memory store', () => {
         source: { via: 'extract' },
       });
 
+      const identicalOnPinned = addNote(dir, {
+        text: 'Never allow force pushes against main production release branch during automated nightly deployment.',
+        scope: 'repo',
+        repo: 'web',
+        type: 'preference',
+        tags: ['extra-tag'],
+        source: { via: 'extract' },
+      });
+
       const byId = new Map(loadNotes(dir).notes.map((n) => [n.id, n]));
       expect(byId.get(pinned.id)?.text).toBe(
         'Never allow force pushes against main production release branch during automated nightly deployment.'
       );
       expect(byId.get(pinned.id)?.pinned).toBe(true);
-      expect(onPinned.action).toBe('unchanged');
+      expect(byId.get(pinned.id)?.tags).toEqual([]);
+      expect(identicalOnPinned.action).toBe('unchanged');
+      expect(onPinned.action).toBe('added');
+      expect(onPinned.note.id).not.toBe(pinned.id);
+      expect(onPinned.note.pinned).toBe(false);
       expect(byId.get(normal.id)?.text).toBe(
         'Run full playwright integration tests only against main production release branch builds.'
       );

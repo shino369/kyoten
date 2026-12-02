@@ -588,16 +588,18 @@ export function handleHook(
     const syncFullReady =
       readSyncMode(home) === 'full' && isFirstPushConfirmed(home);
     if (queued) {
-      const { config } = readConfigSafe(dir);
-      const due = consolidationDue(home, { now });
-      startWorker(
-        config,
-        syncFullReady ||
-          (due !== null &&
-            !savingOff(config, session) &&
-            consolidationAgent(config, workerEnv) !== null &&
-            consolidationNotice(due, config, workerEnv) === null)
-      );
+      const { config, warning: configWarning } = readConfigSafe(dir);
+      if (!configWarning) {
+        const due = consolidationDue(home, { now });
+        startWorker(
+          config,
+          syncFullReady ||
+            (due !== null &&
+              !savingOff(config, session) &&
+              consolidationAgent(config, workerEnv) !== null &&
+              consolidationNotice(due, config, workerEnv) === null)
+        );
+      }
     } else if (syncFullReady && !workerRunning(dir)) {
       kick({
         rootDir: home,
@@ -626,17 +628,23 @@ export function handleHook(
     safeSide(() => pruneSessions(dir, now));
     safeSide(() => registerOpen(dir, entry));
     safeSide(() => catchUp(dir, { current: session, now }));
-    const due = safeSide(() => consolidationDue(home, { now }));
-    const notice = safeSide(() => consolidationNotice(due, config, workerEnv));
-    safeSide(() =>
-      startWorker(
-        config,
-        due !== null &&
-          notice === null &&
-          !savingOff(config, session) &&
-          consolidationAgent(config, workerEnv) !== null
-      )
-    );
+    const due = configWarning
+      ? null
+      : safeSide(() => consolidationDue(home, { now }));
+    const notice = configWarning
+      ? null
+      : safeSide(() => consolidationNotice(due, config, workerEnv));
+    if (!configWarning) {
+      safeSide(() =>
+        startWorker(
+          config,
+          due !== null &&
+            notice === null &&
+            !savingOff(config, session) &&
+            consolidationAgent(config, workerEnv) !== null
+        )
+      );
+    }
     const syncMode = safeSide(() => readSyncMode(home), 'off');
     let syncNotice = null;
     if (syncMode === 'full' || syncMode === 'receive') {

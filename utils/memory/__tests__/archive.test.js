@@ -895,6 +895,15 @@ describe('planImport and applyImport', () => {
     expect(p.notes?.refused).toBe(1);
   });
 
+  test('should refuse an archive with entries differing only by letter case', () => {
+    const file = craft([
+      { path: 'resources/Notes.txt', data: 'upper' },
+      { path: 'resources/notes.txt', data: 'lower' },
+    ]);
+
+    expect(() => readArchive(file)).toThrow(/letter case/);
+  });
+
   test('should keep local personalization and instructions unless replacing', () => {
     seedSource();
     initLocal(target);

@@ -240,7 +240,17 @@ export const personaWarnings = (persona) =>
  * @returns {string}
  */
 export function renderPersonalization(settings) {
-  const lines = fieldLines(settings);
+  let rendered = settings;
+  if (settings.persona !== undefined) {
+    const cleaned = stripPersonaComments(settings.persona).trim();
+    if (cleaned) {
+      rendered = { ...settings, persona: cleaned };
+    } else {
+      const { persona: _dropped, ...rest } = settings;
+      rendered = rest;
+    }
+  }
+  const lines = fieldLines(rendered);
   if (lines.length === 0) return '';
   return [
     '## Personalization',

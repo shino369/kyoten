@@ -437,10 +437,20 @@ export function readArchive(file) {
   }
   /** @type {Map<string, Buffer>} */
   const files = new Map();
+  /** @type {Set<string>} */
+  const seenLower = new Set();
   for (const entry of entries) {
     checkPath(entry.path);
     if (entry.type !== 'file') continue;
     if (files.has(entry.path)) refuse(entry.path, 'is in the archive twice');
+    const folded = entry.path.toLowerCase();
+    if (seenLower.has(folded)) {
+      refuse(
+        entry.path,
+        'collides with another path differing only in letter case'
+      );
+    }
+    seenLower.add(folded);
     files.set(entry.path, entry.data);
   }
   const manifestData = files.get(MANIFEST_FILE);

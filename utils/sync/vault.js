@@ -1806,6 +1806,69 @@ function revokeDeviceUnlocked(
   );
   writeJson(path.join(vDir, DEVICES_FILE), nextReg);
   writeJson(path.join(vDir, DEVICES_SIG_FILE), sig);
+  // Emit a signed empty checkpoint batch at the new epoch so peers detect
+  // devices.json rollbacks via header.epoch even before the next memory push.
+  const cursors = readCursors(rootDir);
+  const me = nextReg.devices.find((d) => d.deviceId === config.deviceId);
+  /** @type {StreamCursor | null} */
+  let checkpointCursor = null;
+  if (me && !me.revokedAt && (!me.mode || me.mode === 'full')) {
+    const vaultHead = inspectOwnVaultStream(
+      vDir,
+      config.deviceId,
+      me.ed25519PublicKey
+    );
+    if (vaultHead.seq < cursors.pushed.seq) {
+      throw new SyncError(
+        `Own vault stream truncation detected for ${config.deviceId}: vault head is seq ${vaultHead.seq}, lower than local cursor seq ${cursors.pushed.seq}.`
+      );
+    }
+    if (
+      vaultHead.seq === cursors.pushed.seq &&
+      vaultHead.seq > 0 &&
+      vaultHead.lastHash !== cursors.pushed.lastHash
+    ) {
+      throw new SyncError(
+        `Own vault stream head mismatch at seq ${vaultHead.seq}: local cursor does not match vault head.`
+      );
+    }
+    const prev =
+      vaultHead.seq > cursors.pushed.seq
+        ? { seq: vaultHead.seq, lastHash: vaultHead.lastHash }
+        : cursors.pushed;
+    const seq = prev.seq + 1;
+    const recipients = nextReg.devices.filter((d) => !d.revokedAt);
+    const envelope = encryptBatch({
+      payload: { ops: [] },
+      header: {
+        version: 1,
+        deviceId: config.deviceId,
+        epoch: nextReg.epoch,
+        seq,
+        prevHash: prev.lastHash,
+        createdAt: revokedAt,
+      },
+      recipients: recipients.map((r) => ({
+        deviceId: r.deviceId,
+        x25519PublicKey: r.x25519PublicKey,
+      })),
+      authorPrivateKey: identity.ed25519PrivateKey,
+    });
+    const batchFile = path.join(
+      vDir,
+      OPS_DIR,
+      config.deviceId,
+      `${String(seq).padStart(6, '0')}.enc.json`
+    );
+    assertNoVaultSymlink(vDir, batchFile);
+    if (fs.existsSync(batchFile)) {
+      throw new SyncError(
+        `Refused to overwrite existing batch file ${config.deviceId}#${seq}.`
+      );
+    }
+    writeJson(batchFile, envelope);
+    checkpointCursor = { seq, lastHash: envelope.batchHash };
+  }
   gitCommitAndPush(run, vDir, `chore(sync): revoke device ${targetDeviceId}`);
   const revokedState = {
     epoch: nextReg.epoch,
@@ -1814,6 +1877,10 @@ function revokeDeviceUnlocked(
   updateCursors(rootDir, (latest) => ({
     ...latest,
     registry: newerRegistry(latest.registry, revokedState),
+    minRegistryEpoch: Math.max(latest.minRegistryEpoch ?? 0, nextReg.epoch),
+    ...(checkpointCursor && checkpointCursor.seq > latest.pushed.seq
+      ? { pushed: checkpointCursor }
+      : {}),
   }));
   return { deviceId: targetDeviceId, revokedAt, epoch: nextReg.epoch };
 }

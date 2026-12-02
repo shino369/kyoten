@@ -279,9 +279,18 @@ describe('redact', () => {
       expect(redactSecrets(text)).toBe(text);
     });
 
-    test('should still flag secret keys like TOKEN_PERSONAL and hyphen-terminated Google/GitLab tokens', () => {
+    test('should still flag secret keys like TOKEN_PERSONAL, INPUT_TOKEN, non-numeric max_tokens, and hyphen-terminated Google/GitLab tokens', () => {
       expect(isSecretKey('TOKEN_PERSONAL')).toBe(true);
+      expect(isSecretKey('INPUT_TOKEN')).toBe(true);
+      expect(isSecretKey('CACHE_TOKEN')).toBe(true);
+      expect(isSecretKey('CONTEXT_TOKEN')).toBe(true);
       expect(findSecrets('TOKEN_PERSONAL=secretvalue123')).toEqual([
+        'secret-assignment',
+      ]);
+      expect(findSecrets('INPUT_TOKEN=Zx9kOpaqueValue')).toEqual([
+        'secret-assignment',
+      ]);
+      expect(findSecrets('max_tokens: opaqueSecretVal')).toEqual([
         'secret-assignment',
       ]);
       const googleHyphen = 'AI' + 'za' + 'a'.repeat(34) + '-';

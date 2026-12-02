@@ -344,9 +344,9 @@ describe('sync vault', { timeout: 30_000 }, () => {
     );
     expect(postRevPush.batch?.recipients).toContain(workInit.config.deviceId);
 
-    // Laptop cannot decrypt the post-revocation batch (skipped cleanly)
+    // Laptop cannot decrypt the revocation checkpoint or post-revocation batch (skipped cleanly)
     const laptopPostRevPull = pullSync(laptop);
-    expect(laptopPostRevPull.skippedBatches).toBe(1);
+    expect(laptopPostRevPull.skippedBatches).toBe(2);
     expect(laptopPostRevPull.applied).toBe(0);
 
     // A batch pushed by the revoked laptop is refused by home PC
@@ -2826,14 +2826,9 @@ describe('sync vault', { timeout: 30_000 }, () => {
     // Victim pulls once at epoch 3
     pullSync(victim);
 
-    // Home revokes thief (epoch 4) and pushes a legitimate epoch-4 batch
+    // Home revokes thief (epoch 4) — WITHOUT pushing any new note afterwards!
+    // revokeDevice emits a signed epoch-4 checkpoint batch automatically.
     revokeDevice(home, thiefInit.config.deviceId);
-    addNote(memoryDir(home), {
-      scope: 'user',
-      type: 'fact',
-      text: 'Legitimate post-revocation fact.',
-    });
-    pushSync(home);
 
     // Thief pushes a malicious batch and rolls devices.json back to epoch 3
     addNote(memoryDir(thief), {
@@ -2999,14 +2994,14 @@ describe('sync vault', { timeout: 30_000 }, () => {
       'utf-8'
     );
 
-    // Revoke thief (epoch 3) and push batch #1 at epoch 3
+    // Revoke thief (epoch 3, emits checkpoint batch #1) and push batch #2 at epoch 3
     revokeDevice(home, thiefInit.config.deviceId);
     addNote(memoryDir(home), {
       scope: 'user',
       type: 'fact',
       text: 'Post-revocation batch one.',
     });
-    expect(pushSync(home).batch?.seq).toBe(1);
+    expect(pushSync(home).batch?.seq).toBe(2);
 
     // Roll back local cursors registry watermark AND remote devices.json to epoch 2
     const cursorPath = path.join(syncDir(home), 'cursors.json');
