@@ -56,7 +56,13 @@ export function writerSource({
   rootDir,
   task = currentTask(rootDir, sessionFromEnv(env)),
 }) {
-  const harness = env.TASK_AGENT || (env.CLAUDECODE === '1' ? 'claude' : '');
+  const harness =
+    env.TASK_AGENT ||
+    env.KYOTEN_AGENT ||
+    (env.CLAUDECODE === '1' ? 'claude' : '') ||
+    (env.CODEX_THREAD_ID ? 'codex' : '') ||
+    (env.DSH_SESSION_ID ? 'dsh' : '') ||
+    (env.ANTIGRAVITY_CONVERSATION_ID ? 'agy' : '');
   const session = sessionFromEnv(env);
   return {
     via: harness ? 'agent' : 'user',

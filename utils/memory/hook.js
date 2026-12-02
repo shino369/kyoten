@@ -43,7 +43,14 @@ import { CALLER_HARNESS_ENV } from '../loop/adapters.js';
 import { runIfMain } from '../module-runner.js';
 import { SESSION_ID_RE, withLock, writeFileAtomic } from '../task/store.js';
 import { ROOT_DIR } from '../workspace-config.js';
-import { memoryPolicyKey, readConfig, savingOff } from './config.js';
+import {
+  DEFAULT_AUTO_CONSOLIDATE,
+  DEFAULT_AUTO_EXTRACT,
+  DEFAULT_CONFIG,
+  memoryPolicyKey,
+  readConfig,
+  savingOff,
+} from './config.js';
 import {
   consolidationAgent,
   consolidationDue,
@@ -349,6 +356,45 @@ function personaReminder(dir, agent) {
 }
 
 /**
+ * Run a non-essential hook side job without letting a failure drop session context.
+ *
+ * @template T
+ * @param {() => T} fn
+ * @param {T | null} [fallback]
+ * @returns {T | null}
+ */
+function safeSide(fn, fallback = null) {
+  try {
+    return fn();
+  } catch {
+    return fallback;
+  }
+}
+
+/**
+ * Read memory/config.json, falling back to defaults plus a one-line warning
+ * when the file is truncated or contains an invalid setting.
+ *
+ * @param {string} dir
+ * @returns {{ config: import('./config.js').MemoryConfig, warning: string | null }}
+ */
+function readConfigSafe(dir) {
+  try {
+    return { config: readConfig(dir), warning: null };
+  } catch (error) {
+    return {
+      config: {
+        ...DEFAULT_CONFIG,
+        offSessions: [],
+        autoConsolidate: { ...DEFAULT_AUTO_CONSOLIDATE },
+        autoExtract: { ...DEFAULT_AUTO_EXTRACT },
+      },
+      warning: `[Memory] ${error instanceof Error ? error.message : String(error)}`,
+    };
+  }
+}
+
+/**
  * The core block for this session: the same on every harness, with the
  * session agent's own persona (memory/persona.<key>.md) when it has one;
  * personalization off wins.
@@ -359,7 +405,9 @@ function personaReminder(dir, agent) {
  */
 function startupMemory(home, config, agent) {
   const own = config.personalizationEnabled
-    ? agentPersonalization(memoryDir(home), personaKeyFor(agent))
+    ? safeSide(() =>
+        agentPersonalization(memoryDir(home), personaKeyFor(agent))
+      )
     : null;
   return renderStored(home, config, own).block;
 }
@@ -540,16 +588,18 @@ export function handleHook(
     const syncFullReady =
       readSyncMode(home) === 'full' && isFirstPushConfirmed(home);
     if (queued) {
-      const config = readConfig(dir);
-      const due = consolidationDue(home, { now });
-      startWorker(
-        config,
-        syncFullReady ||
-          (due !== null &&
-            !savingOff(config, session) &&
-            consolidationAgent(config, workerEnv) !== null &&
-            consolidationNotice(due, config, workerEnv) === null)
-      );
+      const { config, warning: configWarning } = readConfigSafe(dir);
+      if (!configWarning) {
+        const due = consolidationDue(home, { now });
+        startWorker(
+          config,
+          syncFullReady ||
+            (due !== null &&
+              !savingOff(config, session) &&
+              consolidationAgent(config, workerEnv) !== null &&
+              consolidationNotice(due, config, workerEnv) === null)
+        );
+      }
     } else if (syncFullReady && !workerRunning(dir)) {
       kick({
         rootDir: home,
@@ -559,35 +609,52 @@ export function handleHook(
     return null;
   }
   if (event === 'SessionStart') {
-    if (normalized.source !== 'resume') {
-      updateSession(store, ({ injected, blocked }) => {
-        injected.clear();
-        if (normalized.source !== 'compact') blocked.clear();
-      });
-    }
-    pruneSessions(dir, now);
-    registerOpen(dir, entry);
-    catchUp(dir, { current: session, now });
-    const due = consolidationDue(home, { now });
-    const config = readConfig(dir);
-    const notice = consolidationNotice(due, config, workerEnv);
-    startWorker(
+    const { config, warning: configWarning } = readConfigSafe(dir);
+    // Render the core block first so a broken side job (locks, queue, worker,
+    // sync) can never silently drop the user's instructions, persona, or memory.
+    const core = startupMemory(
+      home,
       config,
-      due !== null &&
-        notice === null &&
-        !savingOff(config, session) &&
-        consolidationAgent(config, workerEnv) !== null
+      sessionAgent(env[AGENT_ENV], harness)
     );
-    const syncMode = readSyncMode(home);
+    if (normalized.source !== 'resume') {
+      safeSide(() =>
+        updateSession(store, ({ injected, blocked }) => {
+          injected.clear();
+          if (normalized.source !== 'compact') blocked.clear();
+        })
+      );
+    }
+    safeSide(() => pruneSessions(dir, now));
+    safeSide(() => registerOpen(dir, entry));
+    safeSide(() => catchUp(dir, { current: session, now }));
+    const due = configWarning
+      ? null
+      : safeSide(() => consolidationDue(home, { now }));
+    const notice = configWarning
+      ? null
+      : safeSide(() => consolidationNotice(due, config, workerEnv));
+    if (!configWarning) {
+      safeSide(() =>
+        startWorker(
+          config,
+          due !== null &&
+            notice === null &&
+            !savingOff(config, session) &&
+            consolidationAgent(config, workerEnv) !== null
+        )
+      );
+    }
+    const syncMode = safeSide(() => readSyncMode(home), 'off');
     let syncNotice = null;
     if (syncMode === 'full' || syncMode === 'receive') {
-      kickSync({ rootDir: home, env: workerEnv });
-      syncNotice = consumeSyncNotice(home);
+      safeSide(() => kickSync({ rootDir: home, env: workerEnv }));
+      syncNotice = safeSide(() => consumeSyncNotice(home));
     }
-    const news = announcement(dir);
+    const news = safeSide(() => announcement(dir));
     const off = savingOff(config, session);
     const parts = [
-      startupMemory(home, config, sessionAgent(env[AGENT_ENV], harness)),
+      core,
       legacyLine(rootDir, home),
       ...(off
         ? [
@@ -596,6 +663,13 @@ export function handleHook(
         : []),
       // Claude Code shows the user a UI message; Codex and Antigravity rely on
       // the agent (agy 1.5.14 panics when systemMessage.metadata is non-empty).
+      ...(configWarning
+        ? [
+            harness === 'claude'
+              ? configWarning
+              : `${configWarning}\nMention this to the user in one line.`,
+          ]
+        : []),
       ...(news
         ? [
             harness === 'claude'
@@ -619,7 +693,7 @@ export function handleHook(
         : []),
     ].filter(Boolean);
     const output = contextOutput(event, parts.join('\n\n'), harness);
-    const claudeMessage = [news, notice, syncNotice]
+    const claudeMessage = [configWarning, news, notice, syncNotice]
       .filter(Boolean)
       .join('\n\n');
     return /** @type {any} */ (
