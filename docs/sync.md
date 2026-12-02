@@ -108,12 +108,12 @@ pnpm sync repos rm kyoten
 - Invalid signatures, broken hash chains, path mismatches, registry rollbacks, and stream truncation fail closed.
 - Non-digest `machine`-scope notes and secrets are refused on both write and receive.
 - Instruction-like notes and prompt-injection overrides in personas or `instructions.md` are quarantined into `memory/inbox.jsonl` instead of entering active context.
-- Every pull that modifies local memory takes a snapshot (`reason: 'sync'`), so `pnpm memory undo` reverts it cleanly.
+- Every pull that modifies local memory takes a snapshot (`reason: 'sync'`), so `pnpm memory undo` reverts it cleanly. On `full` machines, undoing already-synced changes appends compensating ops so the revert propagates to peers on the next push.
 - Revoke a lost or retired device with `pnpm sync device revoke <device-id>` so future batches exclude its key and peers ignore any further writes from it. **Also revoke that device's git credentials** (SSH key, PAT, or credential token) on the git host so it can no longer push or roll back files in the vault repository.
 
 ## IDs, Ordering, and Trust Model
 
-- **IDs and causal ordering:** After `pnpm sync init`, new notes receive device-scoped IDs (`m-<dev4>-<n>` / `t-<dev4>-<n>`). Legacy `m<n>`/`t<n>` notes stay untouched locally and map cleanly on export. Ops carry a Hybrid Logical Clock (`hlc`); replay applies adds first, then ops by clock with per-field last-writer-wins (deletes always win; remote clocks are clamped to `now + 24 h`).
+- **IDs and causal ordering:** After `pnpm sync init`, new notes receive device-scoped IDs (`m-<dev4>-<n>` / `t-<dev4>-<n>`). Legacy `m<n>`/`t<n>` notes stay untouched locally and map cleanly on export (and keep their mapping across `--new-device` re-keying while unpushed notes are re-homed). Ops carry a Hybrid Logical Clock (`hlc`); replay applies adds first, then ops by clock with per-field last-writer-wins (deletes beat normal concurrent edits, while compensating undo ops can revive deleted notes; remote clocks are clamped to `now + 24 h`). `personalization.json`, per-agent personas, and `instructions.md` converge via per-artifact HLC/LWW, and overlapping consolidations guard against text loss with base/keeper text hashes.
 - **Trusted:** Your own `full` devices.
 - **Not trusted:** The git host (sees ciphertext and signed metadata only), `receive` devices (cannot write), revoked devices, and the network.
 - **Content risk:** Memory extraction can capture injected text from web pages or tool output, so instruction-like text arriving through sync is quarantined into `memory/inbox.jsonl`.

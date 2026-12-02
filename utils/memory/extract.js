@@ -441,13 +441,6 @@ export function validateOps(
             why,
             reason: PINNED_DELETE_REASON,
           });
-        } else if (note.source.via === 'user') {
-          quarantined.push({
-            op: 'DELETE',
-            id: note.id,
-            why,
-            reason: 'deleting a user-written note needs the user',
-          });
         } else if (source.via === 'consolidate') {
           const retirement =
             /^(merged into|superseded by) ([mt](?:[1-9]\d*|-[0-9a-f]{4,8}-[1-9]\d*))\.?$/i.exec(
@@ -513,13 +506,6 @@ export function validateOps(
           id: note.id,
           changes,
           reason: 'updating a pinned note needs the user',
-        });
-      } else if (note.source.via === 'user') {
-        quarantined.push({
-          op: 'UPDATE',
-          id: note.id,
-          changes,
-          reason: 'updating a user-written note needs the user',
         });
       } else if (looksLikeInstruction(next.text)) {
         quarantined.push({

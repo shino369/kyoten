@@ -595,7 +595,7 @@ describe('validateOps', () => {
     ]);
   });
 
-  test('should hold back updating pinned notes and mutating user-written notes', () => {
+  test('should hold back updating pinned notes while allowing unpinned user notes to be updated and tidied', () => {
     const pinned = add({
       text: 'Never allow force pushes on main.',
       tags: ['git'],
@@ -642,20 +642,14 @@ describe('validateOps', () => {
       { related: [{ ...pinned, pinned: true }, userWritten, userWritten2] }
     );
 
-    expect(apply).toEqual([]);
-    expect(quarantined).toHaveLength(3);
+    expect(quarantined).toHaveLength(1);
     expect(quarantined[0]).toMatchObject({
       op: 'UPDATE',
       id: pinned.id,
     });
-    expect(quarantined[1]).toMatchObject({
-      op: 'UPDATE',
-      id: userWritten.id,
-    });
-    expect(quarantined[2]).toMatchObject({
-      op: 'DELETE',
-      id: userWritten2.id,
-    });
+    expect(apply).toHaveLength(2);
+    expect(apply[0]).toMatchObject({ op: 'update', id: userWritten.id });
+    expect(apply[1]).toMatchObject({ op: 'delete', id: userWritten2.id });
   });
 
   test('should reject catch-all triggers and single-word cues from extraction', () => {

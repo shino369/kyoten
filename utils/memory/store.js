@@ -65,8 +65,10 @@ const DEVICE_HEX_RE = /^[0-9a-f]{4,16}$/;
 const REPO_HASH_RE = /^[0-9a-f]{8,64}$/;
 const HLC_RE = /^(\d{15})-([0-9a-f]{4})-([0-9a-z_-]+)$/;
 const HLC_MAX_COUNTER = 0xffff;
+const CONSOLIDATE_RETIRE_RE =
+  /^(?:merged into|superseded by) ([mt](?:[1-9]\d*|-[0-9a-f]{4,8}-[1-9]\d*))\.?$/i;
 const OPS = ['add', 'update', 'delete', 'pin', 'check', 'archive', 'restore'];
-const EDITABLE = [
+export const EDITABLE = [
   'text',
   'tags',
   'cues',
@@ -165,6 +167,11 @@ export function isTaskDigest(note) {
  * @property {Record<string, unknown>} [set] update
  * @property {string} [why] delete
  * @property {boolean} [pinned] pin
+ * @property {boolean} [undelete] restore a deleted note (compensating undo op)
+ * @property {string} [undoSnapshot] snapshot id reverted by this compensating undo op
+ * @property {string} [baseTextHash] sha256 prefix of target note text before consolidation op
+ * @property {string} [keeperId] replacement keeper note id for consolidation delete
+ * @property {string} [keeperTextHash] sha256 prefix of keeper note text for consolidation delete
  * @property {Source} [source] update, delete
  *
  * @typedef {{ hits: number, lastHit: string }} Usage
@@ -534,19 +541,28 @@ function makeOpId(device, nowMs) {
   return `${device}-${nowMs}-${crypto.randomUUID().slice(0, 8)}`;
 }
 
+/** @param {string} text */
+const textHash = (text) =>
+  crypto.createHash('sha256').update(text).digest('hex').slice(0, 16);
+
 /**
  * Resolve an incoming v2 note id (`m-<dev4>-<n>`) back to a pre-sync legacy id (`m<n>`)
- * when the v2 id's device tag matches this machine and the legacy note exists locally.
+ * when the v2 id's device tag matches this machine (or a prior re-keyed tag) and the
+ * legacy note exists locally.
  *
  * @param {Map<string, Note>} notes
  * @param {string} targetId
- * @param {string | null} localDeviceTag
+ * @param {string | string[] | null} localDeviceTag
  * @returns {string}
  */
 function resolveLocalTargetId(notes, targetId, localDeviceTag) {
   if (notes.has(targetId) || !localDeviceTag) return targetId;
+  const tags = Array.isArray(localDeviceTag)
+    ? localDeviceTag
+    : [localDeviceTag];
+  if (tags.length === 0) return targetId;
   const parsed = V2_ID_RE.exec(targetId);
-  if (parsed && parsed[2] === localDeviceTag) {
+  if (parsed && tags.includes(parsed[2])) {
     const legacyId = `${parsed[1]}${parsed[3]}`;
     if (notes.has(legacyId)) return legacyId;
   }
@@ -716,13 +732,40 @@ function applyOp(notes, op, lww) {
     }
     const note = notes.get(/** @type {string} */ (op.id));
     if (!note) return `${label}: unknown note`;
-    if (note.status === 'deleted') return `${label}: the note is deleted`;
     const noteStamps = lww?.get(note.id);
     const newer = (/** @type {string} */ field) =>
       !noteStamps ||
       !noteStamps[field] ||
       asciiCompare(stamp, noteStamps[field]) >= 0;
+    if (note.status === 'deleted') {
+      if (op.op === 'restore' && op.undelete === true) {
+        if (newer('status')) {
+          note.status = 'active';
+          delete note.deleted;
+          delete note.why;
+          delete note.archived;
+          if (day > note.updated) note.updated = day;
+          if (noteStamps) noteStamps.status = stamp;
+        }
+        if (newer('checked')) {
+          note.checked = day;
+          if (noteStamps) noteStamps.checked = stamp;
+        }
+        return null;
+      }
+      return `${label}: the note is deleted`;
+    }
     if (op.op === 'update') {
+      if (
+        op.source?.via === 'consolidate' &&
+        typeof op.baseTextHash === 'string' &&
+        typeof op.set?.text === 'string' &&
+        textHash(note.text) !== op.baseTextHash
+      ) {
+        // Guard against overlapping consolidations overwriting a note whose text
+        // already changed (e.g. another machine merged a different note into it).
+        return null;
+      }
       const candidateChanges = normalizeChanges(op.set);
       /** @type {Record<string, unknown>} */
       const filtered = {};
@@ -769,11 +812,45 @@ function applyOp(notes, op, lww) {
         if (noteStamps) noteStamps.checked = stamp;
       }
     } else if (op.op === 'delete') {
+      if (op.source?.via === 'consolidate') {
+        if (
+          typeof op.baseTextHash === 'string' &&
+          textHash(note.text) !== op.baseTextHash
+        ) {
+          // Source note was modified after consolidation read it; preserve the newer text.
+          return null;
+        }
+        const retireMatch =
+          typeof op.why === 'string'
+            ? CONSOLIDATE_RETIRE_RE.exec(op.why.trim())
+            : null;
+        const keeperId =
+          typeof op.keeperId === 'string'
+            ? op.keeperId
+            : retireMatch
+              ? retireMatch[1].toLowerCase()
+              : null;
+        if (keeperId) {
+          const keeper = notes.get(keeperId);
+          if (!keeper || keeper.status !== 'active') {
+            // Cross-merge guard: never delete the last surviving note when its keeper is gone.
+            return null;
+          }
+          if (
+            typeof op.keeperTextHash === 'string' &&
+            textHash(keeper.text) !== op.keeperTextHash
+          ) {
+            // Fan-in guard: keeper does not hold this consolidation's merged text; keep source alive.
+            return null;
+          }
+        }
+      }
       Object.assign(note, {
         status: 'deleted',
         deleted: day,
         why: op.why ?? '',
       });
+      if (noteStamps) noteStamps.status = stamp;
     } else if (op.op === 'pin') {
       if (newer('pinned')) {
         note.pinned = op.pinned === true;
@@ -1299,9 +1376,6 @@ function protectedReason(note, source) {
   if (note.pinned) {
     return `${note.id} is pinned and needs a manual edit.`;
   }
-  if (note.source.via === 'user') {
-    return `${note.id} was written by the user and needs a manual edit.`;
-  }
   return null;
 }
 
@@ -1361,26 +1435,42 @@ function assertAdmittedFields(
  * @param {{
  *   now?: Date,
  *   localDeviceId?: string,
+ *   legacyDeviceTags?: string[],
  * }} [options]
  * @returns {{ applied: number, skipped: number, refused: number, problems: string[] }}
  */
 export function mergeSyncedOps(
   dir,
   incomingOps,
-  { now = new Date(), localDeviceId } = {}
+  { now = new Date(), localDeviceId, legacyDeviceTags = [] } = {}
 ) {
   const syncedAt = now.toISOString();
   const resolvedLocalDevice = resolveDeviceId(dir, localDeviceId);
   const localDeviceTag = resolvedLocalDevice
     ? resolvedLocalDevice.slice(0, 4)
     : null;
+  const localDeviceTags = [
+    ...new Set([
+      ...(localDeviceTag ? [localDeviceTag] : []),
+      ...legacyDeviceTags.filter((tag) => typeof tag === 'string' && tag),
+    ]),
+  ];
   return mutate(dir, (notes) => {
     const existingLog = readLog(dir);
     /** @type {Set<string>} */
     const seenOpIds = new Set();
+    /** @type {Set<string>} */
+    const consolidateDeletedIds = new Set();
     for (const existing of existingLog.ops) {
       if (typeof existing.opId === 'string' && existing.opId) {
         seenOpIds.add(existing.opId);
+      }
+      if (
+        existing.op === 'delete' &&
+        existing.source?.via === 'consolidate' &&
+        typeof existing.id === 'string'
+      ) {
+        consolidateDeletedIds.add(existing.id);
       }
     }
     const ordered = [...incomingOps].sort((a, b) => {
@@ -1431,6 +1521,7 @@ export function mergeSyncedOps(
       }
       /** @type {string | undefined} */
       let resolvedTargetId;
+      let needsReplayRefresh = false;
       try {
         if (raw.op === 'add') {
           const id = raw.note?.id;
@@ -1439,7 +1530,7 @@ export function mergeSyncedOps(
             skipped += 1;
             continue;
           }
-          const existingId = resolveLocalTargetId(notes, id, localDeviceTag);
+          const existingId = resolveLocalTargetId(notes, id, localDeviceTags);
           if (notes.has(existingId)) {
             skipped += 1;
             continue;
@@ -1454,13 +1545,19 @@ export function mergeSyncedOps(
           resolvedTargetId = resolveLocalTargetId(
             notes,
             /** @type {string} */ (raw.id),
-            localDeviceTag
+            localDeviceTags
           );
           const note = notes.get(resolvedTargetId);
-          if (!note || note.status === 'deleted') {
+          const allowDeleted =
+            (raw.op === 'restore' && raw.undelete === true) ||
+            consolidateDeletedIds.has(resolvedTargetId);
+          if (!note || (note.status === 'deleted' && !allowDeleted)) {
             problems.push(`${raw.opId}: target note missing or deleted`);
             skipped += 1;
             continue;
+          }
+          if (note.status === 'deleted' && allowDeleted) {
+            needsReplayRefresh = true;
           }
           // Validate resolved target under the store lock: remote mutations may never
           // touch non-digest machine-local notes.
@@ -1505,11 +1602,37 @@ export function mergeSyncedOps(
         }
         continue;
       }
-      const opToCommit =
-        resolvedTargetId !== undefined && resolvedTargetId !== raw.id
-          ? { ...raw, id: resolvedTargetId, syncedAt }
-          : { ...raw, syncedAt };
+      const resolvedKeeperId =
+        typeof raw.keeperId === 'string'
+          ? resolveLocalTargetId(notes, raw.keeperId, localDeviceTags)
+          : undefined;
+      const opToCommit = {
+        ...raw,
+        ...(resolvedTargetId !== undefined && resolvedTargetId !== raw.id
+          ? { id: resolvedTargetId }
+          : {}),
+        ...(resolvedKeeperId !== undefined && resolvedKeeperId !== raw.keeperId
+          ? { keeperId: resolvedKeeperId }
+          : {}),
+        syncedAt,
+      };
       commit(dir, notes, opToCommit);
+      if (
+        opToCommit.op === 'delete' &&
+        opToCommit.source?.via === 'consolidate' &&
+        typeof opToCommit.id === 'string'
+      ) {
+        consolidateDeletedIds.add(opToCommit.id);
+        needsReplayRefresh = true;
+      } else if (opToCommit.source?.via === 'consolidate') {
+        needsReplayRefresh = true;
+      }
+      if (needsReplayRefresh) {
+        notes.clear();
+        for (const rebuilt of replay(readLog(dir).ops).notes) {
+          notes.set(rebuilt.id, rebuilt);
+        }
+      }
       seenOpIds.add(raw.opId);
       applied += 1;
     }
@@ -1568,6 +1691,10 @@ export function updateNote(
       }
     }
     if (Object.keys(diff).length === 0) return note;
+    const baseTextHash =
+      by.via === 'consolidate' && Object.hasOwn(diff, 'text')
+        ? textHash(note.text)
+        : undefined;
     const resolvedHlc = resolveWriteHlc(dir, now, { deviceId: device, hlc });
     return commit(dir, notes, {
       op: 'update',
@@ -1575,6 +1702,7 @@ export function updateNote(
       at: now.toISOString(),
       ...(device ? { opId: makeOpId(device, now.getTime()), device } : {}),
       ...(resolvedHlc ? { hlc: resolvedHlc } : {}),
+      ...(baseTextHash ? { baseTextHash } : {}),
       set: diff,
       source: by,
     });
@@ -1591,8 +1719,9 @@ export function updateNote(
  * @param {{ keeper: Note, sourceText: string }} merge
  * @param {string} at
  * @param {Source} source
+ * @param {string | undefined} [device]
  */
-function keepMergeMetadata(dir, notes, note, merge, at, source) {
+function keepMergeMetadata(dir, notes, note, merge, at, source, device) {
   const keeper = activeNote(notes, merge.keeper.id);
   if (
     keeper.id === note.id ||
@@ -1618,11 +1747,13 @@ function keepMergeMetadata(dir, notes, note, merge, at, source) {
     return;
   const metadata = { tags, cues, triggers };
   assertNoSecrets(normalizeInput({ ...keeper, ...metadata }));
-  const resolvedHlc = resolveWriteHlc(dir, new Date(at));
+  const nowDate = new Date(at);
+  const resolvedHlc = resolveWriteHlc(dir, nowDate, { deviceId: device });
   commit(dir, notes, {
     op: 'update',
     id: keeper.id,
     at,
+    ...(device ? { opId: makeOpId(device, nowDate.getTime()), device } : {}),
     ...(resolvedHlc ? { hlc: resolvedHlc } : {}),
     set: metadata,
     source,
@@ -1660,7 +1791,21 @@ export function deleteNote(
   return mutate(dir, (notes) => {
     const note = activeNote(notes, id);
     protectBlockingNote(note, by);
-    if (merge) keepMergeMetadata(dir, notes, note, merge, at, by);
+    if (merge) keepMergeMetadata(dir, notes, note, merge, at, by, device);
+    let baseTextHash;
+    let keeperId;
+    let keeperTextHash;
+    if (by.via === 'consolidate') {
+      baseTextHash = textHash(note.text);
+      const retireMatch = CONSOLIDATE_RETIRE_RE.exec(reason);
+      const keeper = retireMatch
+        ? notes.get(retireMatch[1].toLowerCase())
+        : undefined;
+      if (keeper) {
+        keeperId = keeper.id;
+        keeperTextHash = textHash(keeper.text);
+      }
+    }
     const resolvedHlc = resolveWriteHlc(dir, now, { deviceId: device, hlc });
     return commit(dir, notes, {
       op: 'delete',
@@ -1668,6 +1813,9 @@ export function deleteNote(
       at,
       ...(device ? { opId: makeOpId(device, now.getTime()), device } : {}),
       ...(resolvedHlc ? { hlc: resolvedHlc } : {}),
+      ...(baseTextHash ? { baseTextHash } : {}),
+      ...(keeperId ? { keeperId } : {}),
+      ...(keeperTextHash ? { keeperTextHash } : {}),
       why: reason,
       source: by,
     });

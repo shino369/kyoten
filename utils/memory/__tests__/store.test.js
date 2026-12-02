@@ -1624,8 +1624,8 @@ describe('memory store', () => {
       expect(onNormal.note.id).not.toBe(normal.id);
     });
 
-    test('should refuse automatic and agent mutations of pinned or user-written notes', () => {
-      const userNote = addNote(dir, {
+    test('should refuse automatic and agent mutations of pinned notes while allowing unpinned user notes to be updated or consolidated', () => {
+      const unpinnedUserNote = addNote(dir, {
         text: 'User manually prefers compact tables.',
         scope: 'user',
         type: 'preference',
@@ -1644,18 +1644,24 @@ describe('memory store', () => {
         { via: 'agent', harness: 'claude' },
       ]) {
         expect(() =>
-          updateNote(dir, userNote.id, { text: 'Changed.' }, { source })
-        ).toThrow(/written by the user/);
-        expect(() =>
-          deleteNote(dir, userNote.id, 'no longer needed', { source })
-        ).toThrow(/written by the user/);
-        expect(() =>
           updateNote(dir, pinnedAgentNote.id, { text: 'Changed.' }, { source })
         ).toThrow(/pinned/);
         expect(() =>
           deleteNote(dir, pinnedAgentNote.id, 'no longer needed', { source })
         ).toThrow(/pinned/);
       }
+
+      const updated = updateNote(
+        dir,
+        unpinnedUserNote.id,
+        { text: 'User prefers compact tables and summaries.' },
+        { source: { via: 'consolidate' } }
+      );
+      expect(updated.text).toBe('User prefers compact tables and summaries.');
+      const deleted = deleteNote(dir, unpinnedUserNote.id, 'merged', {
+        source: { via: 'agent', harness: 'claude' },
+      });
+      expect(deleted.status).toBe('deleted');
     });
 
     test('should gate privileged fields, broad triggers/cues, and instructions for agent and automatic writes', () => {
@@ -1719,6 +1725,99 @@ describe('memory store', () => {
       expect(() =>
         setPinned(dir, normal.id, true, { source: agentSrc })
       ).toThrow(/cannot pin/);
+    });
+
+    test('should allow compensating restore(undelete: true) to revive deleted notes in replay and mergeSyncedOps while keeping deletes winning over normal edits', () => {
+      const t1 = '2026-12-01T10:00:00.000Z';
+      const t2 = '2026-12-01T10:01:00.000Z';
+      const t3 = '2026-12-01T10:02:00.000Z';
+      const t4 = '2026-12-01T10:03:00.000Z';
+      const h1 = formatHlc(Date.parse(t1), 0, 'aaaa');
+      const h2 = formatHlc(Date.parse(t2), 0, 'aaaa');
+      const h3 = formatHlc(Date.parse(t3), 0, 'aaaa');
+      const h4 = formatHlc(Date.parse(t4), 0, 'bbbb');
+
+      const addOp = {
+        op: 'add',
+        opId: 'aaaa-1',
+        device: 'aaaa',
+        hlc: h1,
+        at: t1,
+        note: {
+          id: 'm-aaaa-1',
+          text: 'Original fact.',
+          scope: 'user',
+          repo: null,
+          type: 'fact',
+          tags: ['t1'],
+          triggers: [],
+          source: { via: 'extract' },
+          pinned: false,
+          supersedes: null,
+        },
+      };
+      const delOp = {
+        op: 'delete',
+        opId: 'aaaa-2',
+        device: 'aaaa',
+        hlc: h2,
+        at: t2,
+        id: 'm-aaaa-1',
+        why: 'merged mistakenly',
+      };
+      const undeleteOp = {
+        op: 'restore',
+        opId: 'aaaa-3',
+        device: 'aaaa',
+        hlc: h3,
+        at: t3,
+        id: 'm-aaaa-1',
+        undelete: true,
+      };
+      const laterEdit = {
+        op: 'update',
+        opId: 'bbbb-4',
+        device: 'bbbb',
+        hlc: h4,
+        at: t4,
+        id: 'm-aaaa-1',
+        set: { text: 'Edited after revival.' },
+      };
+
+      // Without undelete, delete still blocks later edits
+      const stillDeleted = replay([addOp, delOp, laterEdit]);
+      expect(stillDeleted.notes[0].status).toBe('deleted');
+
+      // With undelete (even when replayed out of order), note revives and accepts later edits
+      const revived = replay([laterEdit, undeleteOp, delOp, addOp]);
+      expect(revived.problems).toEqual([]);
+      expect(revived.notes[0]).toMatchObject({
+        id: 'm-aaaa-1',
+        status: 'active',
+        text: 'Edited after revival.',
+      });
+      expect(revived.notes[0].deleted).toBeUndefined();
+      expect(revived.notes[0].why).toBeUndefined();
+
+      // mergeSyncedOps accepts compensating restore(undelete: true) on an already-deleted note
+      mergeSyncedOps(dir, [addOp, delOp], { now: new Date(t2) });
+      expect(loadNotes(dir).notes[0].status).toBe('deleted');
+      const res = mergeSyncedOps(dir, [undeleteOp], { now: new Date(t3) });
+      expect(res.applied).toBe(1);
+      expect(loadNotes(dir).notes[0].status).toBe('active');
+
+      // restore(undelete: true) clears stale `archived` left on a note deleted while archived
+      const archOp = {
+        op: 'archive',
+        opId: 'aaaa-1b',
+        device: 'aaaa',
+        hlc: formatHlc(Date.parse(t1) + 1000, 0, 'aaaa'),
+        at: t1,
+        id: 'm-aaaa-1',
+      };
+      const revivedArch = replay([addOp, archOp, delOp, undeleteOp]);
+      expect(revivedArch.notes[0].status).toBe('active');
+      expect(revivedArch.notes[0].archived).toBeUndefined();
     });
   });
 });
