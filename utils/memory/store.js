@@ -19,6 +19,7 @@ import fs from 'fs';
 import path from 'path';
 import { findSecrets } from '../redact.js';
 import { readIfExists, withLock, writeFileAtomic } from '../task/store.js';
+import { looksLikeInstruction } from './instructions.js';
 import { jaccard, termSet } from './tokenize.js';
 
 export const MEMORY_DIR = 'memory';
@@ -357,6 +358,38 @@ export function isSpecificBlockingTrigger(trigger) {
   return trigger
     .split('*')
     .some((run) => [...run.replace(/\s/g, '')].length >= BLOCK_TRIGGER_MIN);
+}
+
+/** Minimum non-whitespace, wildcard-free characters for an automatic/agent trigger. */
+export const TRIGGER_MIN = 3;
+const CJK_CUE_RE =
+  /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
+
+/**
+ * Whether a trigger is specific enough for automatic or agent writes (rejects
+ * catch-all `*` or 1–2 char fragments).
+ *
+ * @param {string} trigger
+ */
+export function isSpecificTrigger(trigger) {
+  return trigger
+    .split('*')
+    .some((run) => [...run.replace(/\s/g, '')].length >= TRIGGER_MIN);
+}
+
+/**
+ * Whether a cue phrase is specific enough for automatic or agent writes:
+ * at least two whitespace-separated words, or at least three non-whitespace
+ * characters when written in CJK script.
+ *
+ * @param {string} cue
+ */
+export function isSpecificCue(cue) {
+  if (/\S+\s+\S+/.test(cue)) return true;
+  if (CJK_CUE_RE.test(cue) && [...cue.replace(/\s/g, '')].length >= 3) {
+    return true;
+  }
+  return false;
 }
 
 /** @param {Pick<NoteFields, 'triggers' | 'triggerMode'>} note */
@@ -1117,6 +1150,7 @@ export function addNote(
   assertNoSecrets(fields);
   // Imports restore saved notes as-is. Recall skips legacy broad blockers.
   if (fields.source.via !== 'import') assertSpecificBlockingTriggers(fields);
+  assertAdmittedFields(fields, fields.source);
   const device = resolveDeviceId(dir, deviceId);
   const deviceTag = device ? device.slice(0, 4) : null;
   const at = now.toISOString();
@@ -1129,27 +1163,32 @@ export function addNote(
         ? findNearDuplicate(notes.values(), fields)
         : null;
     if (existing) {
-      if (existing.triggerMode === 'block' && automatic(fields.source)) {
+      if (protectedReason(existing, fields.source)) {
         return { action: /** @type {const} */ ('unchanged'), note: existing };
       }
-      const mode = existing.triggerMode ?? 'inject';
-      if (fields.triggerMode !== undefined && fields.triggerMode !== mode) {
-        const edit = [
-          `pnpm memory edit ${existing.id} --trigger-mode ${fields.triggerMode}`,
-          ...fields.triggers.map(
-            (trigger) => `--trigger ${JSON.stringify(trigger)}`
-          ),
-        ].join(' ');
-        invalid(
-          `${existing.id} is a near-duplicate with trigger mode ${mode}; change it with ${edit}.`
-        );
+      if (automatic(fields.source) && fields.text !== existing.text) {
+        // Never silently overwrite a distinct fact from an automatic source;
+        // redundant candidates are handled by extract's duplicate check.
+      } else {
+        const mode = existing.triggerMode ?? 'inject';
+        if (fields.triggerMode !== undefined && fields.triggerMode !== mode) {
+          const edit = [
+            `pnpm memory edit ${existing.id} --trigger-mode ${fields.triggerMode}`,
+            ...fields.triggers.map(
+              (trigger) => `--trigger ${JSON.stringify(trigger)}`
+            ),
+          ].join(' ');
+          invalid(
+            `${existing.id} is a near-duplicate with trigger mode ${mode}; change it with ${edit}.`
+          );
+        }
+        return mergeInto(dir, notes, existing, fields, at, {
+          device,
+          opId: resolvedOpId,
+          hlc: resolvedHlc,
+          nowMs: now.getTime(),
+        });
       }
-      return mergeInto(dir, notes, existing, fields, at, {
-        device,
-        opId: resolvedOpId,
-        hlc: resolvedHlc,
-        nowMs: now.getTime(),
-      });
     }
     const { unchecked, ...rest } = fields;
     const id = nextId(notes, fields.source.via, deviceTag);
@@ -1235,10 +1274,77 @@ function mergeInto(dir, notes, existing, fields, at, meta = {}) {
 const automatic = (source) =>
   source.via === 'extract' || source.via === 'consolidate';
 
+/** @param {Source} source */
+const agentSession = (source) =>
+  source.via === 'agent' && Boolean(source.harness);
+
+/** @param {Source} source */
+const restricted = (source) => automatic(source) || agentSession(source);
+
+/**
+ * Why `source` is not allowed to mutate or overwrite `note`, or null when allowed.
+ *
+ * @param {Note} note
+ * @param {Source} source
+ * @returns {string | null}
+ */
+function protectedReason(note, source) {
+  if (!restricted(source)) return null;
+  if (note.triggerMode === 'block') {
+    return `${note.id} has a blocking trigger and needs a manual edit.`;
+  }
+  if (note.pinned) {
+    return `${note.id} is pinned and needs a manual edit.`;
+  }
+  if (note.source.via === 'user') {
+    return `${note.id} was written by the user and needs a manual edit.`;
+  }
+  return null;
+}
+
 /** @param {Note} note @param {Source} source */
 function protectBlockingNote(note, source) {
-  if (note.triggerMode === 'block' && automatic(source)) {
-    invalid(`${note.id} has a blocking trigger and needs a manual edit.`);
+  const reason = protectedReason(note, source);
+  if (reason) invalid(reason);
+}
+
+/**
+ * Admission gate for automatic (`extract` / `consolidate`) and agent-session writes.
+ *
+ * @param {NoteFields} fields
+ * @param {Source} source
+ * @param {{ checkText?: boolean, checkTriggers?: boolean, checkCues?: boolean }} [checks]
+ */
+function assertAdmittedFields(
+  fields,
+  source,
+  { checkText = true, checkTriggers = true, checkCues = true } = {}
+) {
+  if (!restricted(source)) return;
+  if (fields.pinned) {
+    invalid(
+      'Automatic and agent writes cannot pin notes directly. Ask the user to run pnpm memory pin <id>.'
+    );
+  }
+  if (fields.triggerMode === 'block') {
+    invalid(
+      'Automatic and agent writes cannot create blocking triggers directly. Ask the user to run this command.'
+    );
+  }
+  if (checkText && looksLikeInstruction(fields.text)) {
+    invalid(
+      'Refused: text reads like an instruction for an agent, not a fact.'
+    );
+  }
+  if (checkTriggers && fields.triggers.some((t) => !isSpecificTrigger(t))) {
+    invalid(
+      `Triggers from automatic or agent writes must include at least ${TRIGGER_MIN} non-wildcard characters.`
+    );
+  }
+  if (checkCues && (fields.cues ?? []).some((c) => !isSpecificCue(c))) {
+    invalid(
+      'Cues from automatic or agent writes must be multi-word or specific CJK phrases (at least 3 characters).'
+    );
   }
 }
 
@@ -1442,6 +1548,11 @@ export function updateNote(
     if (Object.hasOwn(set, 'triggers') || Object.hasOwn(set, 'triggerMode')) {
       assertSpecificBlockingTriggers(next);
     }
+    assertAdmittedFields(next, by, {
+      checkText: Object.hasOwn(set, 'text'),
+      checkTriggers: Object.hasOwn(set, 'triggers'),
+      checkCues: Object.hasOwn(set, 'cues'),
+    });
     /** @type {Record<string, unknown>} */
     const diff = {};
     for (const key of Object.keys(set)) {
@@ -1609,15 +1720,20 @@ export function restoreNote(dir, id, now = new Date()) {
  * @param {string} dir
  * @param {string} id
  * @param {boolean} pinned
- * @param {{ now?: Date, deviceId?: string, hlc?: string }} [options]
+ * @param {{ now?: Date, source?: Source, deviceId?: string, hlc?: string }} [options]
  * @returns {Note}
  */
 export function setPinned(
   dir,
   id,
   pinned,
-  { now = new Date(), deviceId, hlc } = {}
+  { now = new Date(), source, deviceId, hlc } = {}
 ) {
+  if (source && restricted(normalizeSource(source))) {
+    invalid(
+      'Automatic and agent writes cannot pin or unpin notes directly. Ask the user to run pnpm memory pin/unpin <id>.'
+    );
+  }
   const device = resolveDeviceId(dir, deviceId);
   return mutate(dir, (notes) => {
     const note = activeNote(notes, id);

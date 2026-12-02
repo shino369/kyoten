@@ -885,4 +885,38 @@ describe('loadIndex', () => {
     expect(index.N).toBe(1);
     expect(fs.existsSync(indexFile())).toBe(false);
   });
+
+  test('should still match pinned blocking triggers while skipping pinned inject triggers', () => {
+    const pinnedBlocker = note('m1', {
+      pinned: true,
+      triggerMode: 'block',
+      triggers: ['git push --force'],
+    });
+    const pinnedInject = note('m2', {
+      pinned: true,
+      triggerMode: 'inject',
+      triggers: ['git push --force'],
+    });
+
+    expect(
+      matchTriggers(
+        [pinnedBlocker, pinnedInject],
+        'git push --force origin'
+      ).map((n) => n.id)
+    ).toEqual(['m1']);
+  });
+
+  test('should match other repo names as whole words only (not substring like ui in build)', () => {
+    const uiNote = note('m1', {
+      scope: 'repo',
+      repo: 'ui',
+      text: 'The build pipeline runs Vite on port 5173.',
+      tags: ['build', 'vite'],
+    });
+
+    expect(ids([uiNote], 'build vite pipeline', { repo: 'api' })).toEqual([]);
+    expect(ids([uiNote], 'ui build vite pipeline', { repo: 'api' })).toEqual([
+      'm1',
+    ]);
+  });
 });

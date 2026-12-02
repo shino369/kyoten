@@ -28,6 +28,7 @@ import {
 } from './render.js';
 import {
   SNAPSHOTS_DIR,
+  SNAPSHOT_FILES,
   listSnapshots,
   markUndone,
   snapshotDir,
@@ -150,20 +151,26 @@ export function undoLast(rootDir, { now = new Date(), dryRun = false } = {}) {
       if (!plan || dryRun)
         return plan && { ...plan, backup: null, warnings: [] };
       const from = snapshotDir(rootDir, plan.snapshot.id);
-      const files =
-        RESTORED[/** @type {keyof typeof RESTORED} */ (plan.snapshot.reason)] ??
-        [];
-      const imported = plan.snapshot.importedPersonas;
-      const importedFiles =
-        (plan.snapshot.reason === 'import' ||
-          plan.snapshot.reason === 'sync') &&
-        Array.isArray(imported)
-          ? PERSONA_KEYS.filter((key) => imported.includes(key)).map(
-              (key) => `${MEMORY_DIR}/${agentPersonaFile(key)}`
-            )
-          : [];
+      const restoreTargets = Array.isArray(plan.snapshot.changedFiles)
+        ? plan.snapshot.changedFiles.filter((file) =>
+            SNAPSHOT_FILES.includes(file)
+          )
+        : [
+            ...(RESTORED[
+              /** @type {keyof typeof RESTORED} */ (plan.snapshot.reason)
+            ] ?? []),
+            ...((plan.snapshot.reason === 'import' ||
+              plan.snapshot.reason === 'sync') &&
+            Array.isArray(plan.snapshot.importedPersonas)
+              ? PERSONA_KEYS.filter((key) =>
+                  /** @type {string[]} */ (
+                    plan.snapshot.importedPersonas
+                  ).includes(key)
+                ).map((key) => `${MEMORY_DIR}/${agentPersonaFile(key)}`)
+              : []),
+          ];
       // Read what to put back before the backup snapshot may prune old ones.
-      const restore = [...files, ...importedFiles].map((file) => ({
+      const restore = restoreTargets.map((file) => ({
         file,
         content: plan.snapshot.files.includes(file)
           ? fs.readFileSync(path.join(from, file))

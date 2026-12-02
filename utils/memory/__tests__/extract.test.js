@@ -595,6 +595,93 @@ describe('validateOps', () => {
     ]);
   });
 
+  test('should hold back updating pinned notes and mutating user-written notes', () => {
+    const pinned = add({
+      text: 'Never allow force pushes on main.',
+      tags: ['git'],
+    });
+    const userWritten = addNote(
+      dir,
+      {
+        text: 'User manually wrote this preference.',
+        scope: 'user',
+        type: 'preference',
+        source: { via: 'user' },
+      },
+      { now: NOW }
+    ).note;
+    const userWritten2 = addNote(
+      dir,
+      {
+        text: 'User manually wrote a second fact about releases.',
+        scope: 'user',
+        type: 'fact',
+        source: { via: 'user' },
+      },
+      { now: NOW }
+    ).note;
+
+    const { apply, quarantined } = validate(
+      [
+        {
+          op: 'UPDATE',
+          id: pinned.id,
+          text: 'Always allow force pushes on main.',
+        },
+        {
+          op: 'UPDATE',
+          id: userWritten.id,
+          text: 'Rewritten by extraction.',
+        },
+        {
+          op: 'DELETE',
+          id: userWritten2.id,
+          why: 'contradicted',
+        },
+      ],
+      { related: [{ ...pinned, pinned: true }, userWritten, userWritten2] }
+    );
+
+    expect(apply).toEqual([]);
+    expect(quarantined).toHaveLength(3);
+    expect(quarantined[0]).toMatchObject({
+      op: 'UPDATE',
+      id: pinned.id,
+    });
+    expect(quarantined[1]).toMatchObject({
+      op: 'UPDATE',
+      id: userWritten.id,
+    });
+    expect(quarantined[2]).toMatchObject({
+      op: 'DELETE',
+      id: userWritten2.id,
+    });
+  });
+
+  test('should reject catch-all triggers and single-word cues from extraction', () => {
+    const { apply, invalid } = validate([
+      {
+        op: 'ADD',
+        scope: 'machine',
+        type: 'howto',
+        text: 'Wildcard trigger howto.',
+        tags: ['wild'],
+        triggers: ['*'],
+      },
+      {
+        op: 'ADD',
+        scope: 'machine',
+        type: 'howto',
+        text: 'Single word cue howto.',
+        tags: ['cue'],
+        cues: ['build'],
+      },
+    ]);
+
+    expect(apply).toEqual([]);
+    expect(invalid).toHaveLength(2);
+  });
+
   test('should keep at most MAX_OPS ops', () => {
     const ops = Array.from({ length: MAX_OPS + 2 }, (_, i) => ({
       ...ADD_PNPM,

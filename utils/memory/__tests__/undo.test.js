@@ -335,6 +335,31 @@ describe('undoLast', () => {
     expect(fs.existsSync(agentPersona)).toBe(true);
   });
 
+  test('should preserve later local edits to files a sync pull did not modify', () => {
+    const instPath = path.join(dir, INSTRUCTIONS_FILE);
+    fs.writeFileSync(instPath, 'Original local instructions.\n');
+    addNote(dir, {
+      scope: 'user',
+      type: 'fact',
+      text: 'Pre-sync note.',
+    });
+
+    takeSnapshot(root, {
+      reason: 'sync',
+      now: JOB,
+      detail: 'pull from peer',
+      changedFiles: [],
+    });
+    // Later local edit to instructions.md after sync pull
+    fs.writeFileSync(instPath, 'Newer local instructions after sync.\n');
+
+    undoLast(root, { now: LATER });
+
+    expect(fs.readFileSync(instPath, 'utf-8')).toBe(
+      'Newer local instructions after sync.\n'
+    );
+  });
+
   test('should do nothing before memory is set up', () => {
     fs.rmSync(dir, { recursive: true });
 

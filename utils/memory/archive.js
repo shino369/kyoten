@@ -800,12 +800,23 @@ export function applyImport(
     personas.length > 0 ||
     instructions !== null ||
     (replace && plan.notes !== null);
+  const personaWillChange =
+    settings !== null && settings.settings.persona !== storedPersona(dir);
+  const changedFiles = [
+    ...(settings !== null ? [`${MEMORY_DIR}/personalization.json`] : []),
+    ...(personaWillChange ? [`${MEMORY_DIR}/persona.md`] : []),
+    ...(instructions !== null ? [`${MEMORY_DIR}/${INSTRUCTIONS_FILE}`] : []),
+    ...personas.map(
+      (key) => `${MEMORY_DIR}/${agentPersonaFile(/** @type {any} */ (key))}`
+    ),
+  ];
   const snapshot = storeChanges
     ? takeSnapshot(rootDir, {
         reason: 'import',
         now,
         detail,
         importedPersonas: personas,
+        changedFiles,
       }).id
     : null;
   /** @type {string[]} */
