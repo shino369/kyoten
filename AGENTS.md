@@ -73,6 +73,7 @@ outputs. Layout, `utils/` modules, scripts, and doc scopes: `docs/repo-map.md`.
 | CLI help reference            | `pnpm docs:cli` · `pnpm docs:cli --check` (`docs/cli.md`)                            |
 | Memory: status, save, search  | `pnpm memory` · `pnpm memory add "…" …` · `pnpm memory recall "…"` §13               |
 | Memory: move or back up       | `pnpm memory export` · `pnpm memory import <file> --dry-run`                         |
+| Memory: E2EE git vault sync   | `pnpm sync status` · `pnpm sync pull` · `pnpm sync push` (`docs/sync.md`)            |
 
 Every workspace script prints a `Fix:` line when it fails — run that command.
 
@@ -306,3 +307,5 @@ changes what you do. `reviewer` and `verifier` stay clean-context. Use `--compac
 `--audit` to check without applying.
 
 **Move or back up** only when asked: `pnpm memory export`, then `pnpm memory import <file> --dry-run`.
+
+**Sync across machines** (opt-in, off by default): `pnpm sync` syncs `user` notes, allowlisted `repo` notes, task digests, personas, and `memory/instructions.md` via a private E2EE git vault (`docs/sync.md`).
