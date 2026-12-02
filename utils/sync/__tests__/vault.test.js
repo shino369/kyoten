@@ -44,6 +44,7 @@ import {
   exportRootKey,
   importRootKey,
   initSync,
+  isFirstPushConfirmed,
   listSyncRepos,
   pullSync,
   pushSync,
@@ -3926,5 +3927,269 @@ describe('sync vault', { timeout: 30_000 }, () => {
     expect(
       loadNotes(memoryDir(peer2)).notes.some((n) => n.text === ownerNote.text)
     ).toBe(true);
+  });
+
+  test('B1: preserves remote ops targeting locally deleted notes so undelete converges cleanly', () => {
+    const vault = makeBareVault();
+    const home = makeWorkspace('home');
+    const peer = makeWorkspace('peer');
+    const t0 = new Date('2026-12-01T10:00:00.000Z');
+    const t1 = new Date('2026-12-01T10:01:00.000Z');
+    const t2 = new Date('2026-12-01T10:02:00.000Z');
+    const t3 = new Date('2026-12-01T10:03:00.000Z');
+
+    const hInit = initSync(home, {
+      vault,
+      name: 'home',
+      mode: 'full',
+      bootstrap: true,
+      mdmHint: false,
+    });
+    const pInit = initSync(peer, {
+      vault,
+      name: 'peer',
+      mode: 'full',
+      rootFingerprint: hInit.rootFingerprint,
+      mdmHint: false,
+    });
+    enrollDevice(home, { pubkey: pInit.publicDevice, mode: 'full' });
+
+    const { note } = addNote(
+      memoryDir(home),
+      {
+        text: 'Original note text.',
+        scope: 'user',
+        type: 'fact',
+        tags: ['b1'],
+      },
+      { now: t0 }
+    );
+    pushSync(home, { now: t0 });
+    pullSync(peer, { now: t0 });
+
+    // Peer edits before home deletes, without pushing yet
+    updateNote(
+      memoryDir(peer),
+      note.id,
+      { text: 'Peer edited text.' },
+      { now: t1 }
+    );
+
+    // Home snapshots and deletes note, then pushes
+    takeSnapshot(home, { reason: 'extract', now: t2, detail: 'del' });
+    deleteNote(memoryDir(home), note.id, 'bad merge', {
+      now: t2,
+      source: { via: 'extract' },
+    });
+    pushSync(home, { now: t2 });
+
+    // Peer pushes its earlier edit; home pulls while note is locally deleted
+    pushSync(peer, { now: t2 });
+    const homePull = pullSync(home, { now: t2 });
+    expect(homePull.applied).toBe(0);
+    expect(loadNotes(memoryDir(home)).problems).toEqual([]);
+
+    // Peer pulls home's delete, then home undoes the delete and both sync
+    pullSync(peer, { now: t2 });
+    undoLast(home, { now: t3 });
+    pushSync(home, { now: t3 });
+    pullSync(peer, { now: t3 });
+
+    const homeLoaded = loadNotes(memoryDir(home));
+    const peerLoaded = loadNotes(memoryDir(peer));
+    expect(homeLoaded.problems).toEqual([]);
+    expect(peerLoaded.problems).toEqual([]);
+    expect(homeLoaded.notes.find((n) => n.id === note.id)).toMatchObject({
+      status: 'active',
+      text: 'Peer edited text.',
+    });
+    expect(peerLoaded.notes.find((n) => n.id === note.id)).toMatchObject({
+      status: 'active',
+      text: 'Peer edited text.',
+    });
+  });
+
+  test('B2: revoking another device before first push does not confirm first push', () => {
+    const vault = makeBareVault();
+    const home = makeWorkspace('home');
+    const peer = makeWorkspace('peer');
+
+    const hInit = initSync(home, {
+      vault,
+      name: 'home',
+      mode: 'full',
+      bootstrap: true,
+      mdmHint: false,
+    });
+    const pInit = initSync(peer, {
+      vault,
+      name: 'peer',
+      mode: 'receive',
+      rootFingerprint: hInit.rootFingerprint,
+      mdmHint: false,
+    });
+    enrollDevice(home, { pubkey: pInit.publicDevice, mode: 'receive' });
+    expect(isFirstPushConfirmed(home)).toBe(false);
+
+    revokeDevice(home, pInit.publicDevice.deviceId);
+    expect(isFirstPushConfirmed(home)).toBe(false);
+
+    // Cursor files written before firstPushConfirmed existed still infer true when pushed.seq > 0
+    const cursorsFile = path.join(syncDir(home), 'cursors.json');
+    const raw = JSON.parse(fs.readFileSync(cursorsFile, 'utf-8'));
+    delete raw.firstPushConfirmed;
+    fs.writeFileSync(cursorsFile, JSON.stringify(raw, null, 2), 'utf-8');
+    expect(isFirstPushConfirmed(home)).toBe(true);
+  });
+
+  test('B4: consolidating A into K while peer deletes K converges both devices', () => {
+    const vault = makeBareVault();
+    const home = makeWorkspace('home');
+    const peer = makeWorkspace('peer');
+    const t0 = new Date('2026-12-01T10:00:00.000Z');
+    const t1 = new Date('2026-12-01T10:01:00.000Z');
+    const t2 = new Date('2026-12-01T10:02:00.000Z');
+    const t3 = new Date('2026-12-01T10:03:00.000Z');
+
+    const hInit = initSync(home, {
+      vault,
+      name: 'home',
+      mode: 'full',
+      bootstrap: true,
+      mdmHint: false,
+    });
+    const pInit = initSync(peer, {
+      vault,
+      name: 'peer',
+      mode: 'full',
+      rootFingerprint: hInit.rootFingerprint,
+      mdmHint: false,
+    });
+    enrollDevice(home, { pubkey: pInit.publicDevice, mode: 'full' });
+
+    const { note: noteA } = addNote(
+      memoryDir(home),
+      { text: 'Fact A for merge.', scope: 'user', type: 'fact', tags: ['b4'] },
+      { now: t0 }
+    );
+    const { note: noteK } = addNote(
+      memoryDir(home),
+      { text: 'Fact K keeper.', scope: 'user', type: 'fact', tags: ['b4'] },
+      { now: t0 }
+    );
+    pushSync(home, { now: t0 });
+    pullSync(peer, { now: t0 });
+
+    // Home merges A into K and pushes
+    updateNote(
+      memoryDir(home),
+      noteK.id,
+      { text: 'Fact K keeper + Fact A for merge.' },
+      { now: t1, source: { via: 'consolidate' } }
+    );
+    deleteNote(memoryDir(home), noteA.id, `merged into ${noteK.id}`, {
+      now: t2,
+      source: { via: 'consolidate' },
+    });
+    pushSync(home, { now: t2 });
+
+    // Peer deletes K by hand before pulling
+    deleteNote(memoryDir(peer), noteK.id, 'no longer needed', { now: t3 });
+
+    pullSync(peer, { now: t3 });
+    pushSync(peer, { now: t3 });
+    pullSync(home, { now: t3 });
+
+    for (const host of [home, peer]) {
+      const loaded = loadNotes(memoryDir(host));
+      expect(loaded.problems).toEqual([]);
+      expect(loaded.notes.find((n) => n.id === noteA.id)?.status).toBe(
+        'deleted'
+      );
+      expect(loaded.notes.find((n) => n.id === noteK.id)?.status).toBe(
+        'deleted'
+      );
+    }
+  });
+
+  test('B5: re-keying does not duplicate a legacy machine note promoted to user', () => {
+    const vault = makeBareVault();
+    const home = makeWorkspace('home');
+    const peer = makeWorkspace('peer');
+    const t0 = new Date('2026-12-01T10:00:00.000Z');
+    const t1 = new Date('2026-12-01T10:01:00.000Z');
+    const t2 = new Date('2026-12-01T10:02:00.000Z');
+
+    // Create a legacy machine-scoped note before sync init
+    const { note: legacy } = addNote(
+      memoryDir(home),
+      {
+        text: 'Legacy promoted fact.',
+        scope: 'machine',
+        type: 'fact',
+        tags: ['b5'],
+      },
+      { now: t0 }
+    );
+    expect(legacy.id).toBe('m1');
+
+    const pInit = initSync(peer, {
+      vault,
+      name: 'peer',
+      mode: 'full',
+      bootstrap: true,
+      mdmHint: false,
+    });
+    const hInit = initSync(home, {
+      vault,
+      name: 'home',
+      mode: 'full',
+      rootFingerprint: pInit.rootFingerprint,
+      mdmHint: false,
+    });
+    enrollDevice(peer, { pubkey: hInit.publicDevice, mode: 'full' });
+
+    // Initial push skips machine-local m1; then promote m1 to user and push
+    pushSync(home, { now: t0 });
+    updateNote(memoryDir(home), legacy.id, { scope: 'user' }, { now: t1 });
+    pushSync(home, { now: t1 });
+    pullSync(peer, { now: t1 });
+    expect(
+      loadNotes(memoryDir(peer)).notes.filter(
+        (n) => n.text === 'Legacy promoted fact.'
+      )
+    ).toHaveLength(1);
+
+    // Re-key home on the same vault and push another op on m1
+    const rekeyed = initSync(home, {
+      vault,
+      name: 'home-rekeyed',
+      mode: 'full',
+      rootFingerprint: pInit.rootFingerprint,
+      newDevice: true,
+      force: true,
+      mdmHint: false,
+    });
+    enrollDevice(peer, { pubkey: rekeyed.publicDevice, mode: 'full' });
+    const savedCursors = JSON.parse(
+      fs.readFileSync(path.join(syncDir(home), 'cursors.json'), 'utf-8')
+    );
+    expect(savedCursors.legacyExportTags?.m1).toBe(
+      hInit.publicDevice.deviceId.slice(0, 4)
+    );
+    updateNote(
+      memoryDir(home),
+      legacy.id,
+      { text: 'Legacy promoted fact updated.' },
+      { now: t2 }
+    );
+    pushSync(home, { now: t2 });
+    pullSync(peer, { now: t2 });
+
+    const peerNotes = loadNotes(memoryDir(peer)).notes;
+    expect(peerNotes).toHaveLength(1);
+    expect(peerNotes[0].id).toBe(
+      `m-${hInit.publicDevice.deviceId.slice(0, 4)}-1`
+    );
   });
 });

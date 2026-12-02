@@ -891,7 +891,10 @@ function readCursors(rootDir) {
         Number.isFinite(Date.parse(data.pendingConsolidationAt))
           ? data.pendingConsolidationAt
           : null,
-      firstPushConfirmed: Boolean(data.firstPushConfirmed || pushed.seq > 0),
+      firstPushConfirmed:
+        typeof data.firstPushConfirmed === 'boolean'
+          ? data.firstPushConfirmed
+          : pushed.seq > 0,
       pushedArtifacts: data.pushedArtifacts ?? {},
       artifactHlcs: normalizeArtifactHlcs(data.artifactHlcs),
       legacyExportTags: normalizeLegacyExportTags(data.legacyExportTags),
@@ -1205,7 +1208,6 @@ function rehomeNotesForRekey(
         if (isPublished) {
           alreadyPublishedIdx.add(idx);
           if (
-            op.op === 'add' &&
             typeof rawId === 'string' &&
             LEGACY_ID_RE.test(rawId) &&
             !legacyExportTags[rawId]

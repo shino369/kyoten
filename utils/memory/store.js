@@ -753,7 +753,9 @@ function applyOp(notes, op, lww) {
         }
         return null;
       }
-      return `${label}: the note is deleted`;
+      return typeof op.syncedAt === 'string'
+        ? null
+        : `${label}: the note is deleted`;
     }
     if (op.op === 'update') {
       if (
@@ -820,16 +822,7 @@ function applyOp(notes, op, lww) {
           // Source note was modified after consolidation read it; preserve the newer text.
           return null;
         }
-        const retireMatch =
-          typeof op.why === 'string'
-            ? CONSOLIDATE_RETIRE_RE.exec(op.why.trim())
-            : null;
-        const keeperId =
-          typeof op.keeperId === 'string'
-            ? op.keeperId
-            : retireMatch
-              ? retireMatch[1].toLowerCase()
-              : null;
+        const keeperId = typeof op.keeperId === 'string' ? op.keeperId : null;
         if (keeperId) {
           const keeper = notes.get(keeperId);
           if (!keeper || keeper.status !== 'active') {
@@ -1459,18 +1452,9 @@ export function mergeSyncedOps(
     const existingLog = readLog(dir);
     /** @type {Set<string>} */
     const seenOpIds = new Set();
-    /** @type {Set<string>} */
-    const consolidateDeletedIds = new Set();
     for (const existing of existingLog.ops) {
       if (typeof existing.opId === 'string' && existing.opId) {
         seenOpIds.add(existing.opId);
-      }
-      if (
-        existing.op === 'delete' &&
-        existing.source?.via === 'consolidate' &&
-        typeof existing.id === 'string'
-      ) {
-        consolidateDeletedIds.add(existing.id);
       }
     }
     const ordered = [...incomingOps].sort((a, b) => {
@@ -1522,6 +1506,7 @@ export function mergeSyncedOps(
       /** @type {string | undefined} */
       let resolvedTargetId;
       let needsReplayRefresh = false;
+      let targetDeletedNoop = false;
       try {
         if (raw.op === 'add') {
           const id = raw.note?.id;
@@ -1548,16 +1533,17 @@ export function mergeSyncedOps(
             localDeviceTags
           );
           const note = notes.get(resolvedTargetId);
-          const allowDeleted =
-            (raw.op === 'restore' && raw.undelete === true) ||
-            consolidateDeletedIds.has(resolvedTargetId);
-          if (!note || (note.status === 'deleted' && !allowDeleted)) {
-            problems.push(`${raw.opId}: target note missing or deleted`);
+          if (!note) {
+            problems.push(`${raw.opId}: target note missing`);
             skipped += 1;
             continue;
           }
-          if (note.status === 'deleted' && allowDeleted) {
-            needsReplayRefresh = true;
+          if (note.status === 'deleted') {
+            if (raw.op === 'restore' && raw.undelete === true) {
+              needsReplayRefresh = true;
+            } else {
+              targetDeletedNoop = true;
+            }
           }
           // Validate resolved target under the store lock: remote mutations may never
           // touch non-digest machine-local notes.
@@ -1617,14 +1603,7 @@ export function mergeSyncedOps(
         syncedAt,
       };
       commit(dir, notes, opToCommit);
-      if (
-        opToCommit.op === 'delete' &&
-        opToCommit.source?.via === 'consolidate' &&
-        typeof opToCommit.id === 'string'
-      ) {
-        consolidateDeletedIds.add(opToCommit.id);
-        needsReplayRefresh = true;
-      } else if (opToCommit.source?.via === 'consolidate') {
+      if (opToCommit.source?.via === 'consolidate') {
         needsReplayRefresh = true;
       }
       if (needsReplayRefresh) {
@@ -1634,7 +1613,8 @@ export function mergeSyncedOps(
         }
       }
       seenOpIds.add(raw.opId);
-      applied += 1;
+      if (targetDeletedNoop) skipped += 1;
+      else applied += 1;
     }
 
     return { applied, skipped, refused, problems };

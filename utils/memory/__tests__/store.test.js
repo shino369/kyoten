@@ -1819,5 +1819,53 @@ describe('memory store', () => {
       expect(revivedArch.notes[0].status).toBe('active');
       expect(revivedArch.notes[0].archived).toBeUndefined();
     });
+
+    test('B3: pre-PR consolidation deletes without keeperId stay deleted on peers with remapped keeper ids', () => {
+      const t1 = '2026-12-01T10:00:00.000Z';
+      const t2 = '2026-12-01T10:01:00.000Z';
+      const baseNote = {
+        scope: 'user',
+        repo: null,
+        type: 'fact',
+        tags: ['t1'],
+        triggers: [],
+        source: { via: 'extract' },
+        pinned: false,
+        supersedes: null,
+      };
+      const addSource = {
+        op: 'add',
+        opId: 'aaaa-1',
+        device: 'aaaa',
+        hlc: formatHlc(Date.parse(t1), 0, 'aaaa'),
+        at: t1,
+        note: { ...baseNote, id: 'm-aaaa-1', text: 'Source note.' },
+      };
+      const addKeeper = {
+        op: 'add',
+        opId: 'aaaa-2',
+        device: 'aaaa',
+        hlc: formatHlc(Date.parse(t1), 1, 'aaaa'),
+        at: t1,
+        note: { ...baseNote, id: 'm-aaaa-2', text: 'Merged keeper note.' },
+      };
+      // Legacy consolidation delete written before keeperId existed: why holds author's local id `m2`
+      const legacyDel = {
+        op: 'delete',
+        opId: 'aaaa-3',
+        device: 'aaaa',
+        hlc: formatHlc(Date.parse(t2), 0, 'aaaa'),
+        at: t2,
+        id: 'm-aaaa-1',
+        why: 'merged into m2',
+        source: { via: 'consolidate' },
+      };
+
+      const replayed = replay([addSource, addKeeper, legacyDel]);
+      expect(replayed.problems).toEqual([]);
+      expect(replayed.notes.find((n) => n.id === 'm-aaaa-1')?.status).toBe(
+        'deleted'
+      );
+    });
   });
 });
