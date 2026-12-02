@@ -19,7 +19,7 @@ Everything runs on plain Node.js ESM with zero runtime dependencies and no build
 
 - **🤝 One Home Base, Four Harnesses** — Canonical instructions (`AGENTS.md`), shared hooks (`utils/harness/hooks.js`), and synced role prompts across Claude Code, Codex, Antigravity CLI (`agy`), and DeepSeek Harness (`dsh`), kept in sync with `pnpm harness sync`.
 - **📝 Task Continuity & Clean-Context Reviews (`pnpm task`)** — Per-session active task tracking (`plan.md`, `state.json`, `NOTES.md`), step dependencies, verification gates, and an independent 2-round review + triage loop.
-- **🧠 Local Personal Memory & Personalization (`pnpm memory`)** — Machine-local, git-ignored memory with core-block injection, prompt/failure recall, multi-agent background extraction and consolidation, and customizable agent voice (`pnpm memory personalize`).
+- **🧠 Personal Memory, Personalization & E2EE Sync (`pnpm memory`, `pnpm sync`)** — Git-ignored local memory with core-block injection, prompt/failure recall, multi-agent background extraction and consolidation, customizable agent voice (`pnpm memory personalize`), and opt-in end-to-end encrypted git-vault sync across machines (`docs/sync.md`).
 - **🚀 Multi-Agent Orchestration (`pnpm agent`, `pnpm loop`, `pnpm swarm`)** — Ask another agent for a headless second opinion, run unattended fix-and-review loops in a git worktree, or parallelize ready steps across worktrees with a clean context.
 - **🧩 Modular Skills Ecosystem (`skills-lock.json`)** — Tracked workspace skills plus pinned external skills (including portable skills from [`shino369/kyoten-skills`](https://github.com/shino369/kyoten-skills)), managed cleanly with `pnpm skills:install`, `pnpm skills:check`, and `pnpm skills:link`.
 - **🛡️ Built-in Guardrails & Quality Gate (`pnpm check`)** — Secret protection, undoable deletion (`pnpm task rm`), supply-chain hardening, cross-harness git hooks, TypeScript typechecking, ESLint, Prettier, and Vitest with a 95% coverage floor.
@@ -122,12 +122,13 @@ permission-bypass flag. Full guide: [docs/kyoten.md](docs/kyoten.md).
 │   ├── cli.md               # Generated CLI reference (pnpm docs:cli)
 │   ├── harness.md           # Full harness architecture & worked examples
 │   ├── kyoten.md            # Launcher and managed-home guide
+│   ├── sync.md              # Opt-in E2EE git-vault memory sync guide
 │   └── testing/             # Deep testing & mocking guides
 ├── e2e/                     # Playwright e2e tests
 ├── tasks/                   # Machine-local task folders (git-ignored)
 ├── templates/task/          # plan / NOTES / REVIEW / STUDIES templates for pnpm task
 ├── tools/                   # catalog.json (tracked) + local.json (this machine, git-ignored)
-├── utils/                   # Shared Node ESM utilities (task, memory, harness, loop, swarm, agent, tools)
+├── utils/                   # Shared Node ESM utilities (task, memory, sync, harness, loop, swarm, agent, tools)
 ├── AGENTS.md                # Canonical instructions for every agent harness
 ├── CLAUDE.md                # @AGENTS.md + Claude-Code-only notes
 ├── skills-lock.json         # Pinned external skills lockfile (skills.sh)
@@ -186,9 +187,9 @@ tasks/some-task-260101/
 
 Each session binds its own active task (with `tasks/.active` as the default for new sessions). `SessionStart` injects the resume brief automatically across supported harnesses, and code tasks follow a structured quality loop: **plan → test-first build → clean-context review (`pnpm task review`) → independent triage → fix** (up to 2 rounds). Full details live in `AGENTS.md` §4 and [docs/harness.md](docs/harness.md). `tasks/` and `logs/` are git-ignored — tasks stay personal to each machine.
 
-## 🧠 Local Personal Memory & Personalization
+## 🧠 Local Personal Memory, Personalization & E2EE Sync
 
-Agents remember lasting preferences, machine workarounds, and repo facts across sessions and harnesses — strictly on your machine (`memory/` is git-ignored; nothing is ever pushed). The memory hook injects your instructions, one persona, and the memory at every session start on every harness:
+Agents remember lasting preferences, machine workarounds, and repo facts across sessions and harnesses — kept locally in git-ignored `memory/` (nothing leaves your machine unless you opt into `pnpm sync`). The memory hook injects your instructions, one persona, and the memory at every session start on every harness:
 
 ```bash
 pnpm memory init                    # once (pnpm workspace:setup runs it)
@@ -211,8 +212,9 @@ pnpm memory export                  # checksummed .tar.gz backup; restore via im
 - **Pausing saves:** Running `pnpm memory off` pauses both extraction and weekly consolidation (manual `pnpm memory consolidate` refuses unless `--force` is passed; `--dry-run` is always allowed).
 - **Managed homes:** A new home starts with automatic saving off unless you opt in at setup. Enable it later with `kyoten run memory on`.
 - **Per-agent personas:** Set one with `pnpm memory personalize --for <claude|codex|ds|agy> --persona-file persona.md`. The launcher's hooks apply the selected persona per session. The `ds` persona serves both DSH and dscc.
+- **Opt-in E2EE sync (`pnpm sync`):** Off by default. Sync `user` notes, explicitly allowlisted `repo` notes, task digests (with origin machine), personas, and `memory/instructions.md` across machines via a private git repository encrypted with Node.js native `node:crypto` (X25519 + HKDF-SHA256 + ChaCha20-Poly1305 + Ed25519 signatures). Supports `full`, `receive` (auto-default on MDM machines), and `off` modes, automatic `SessionStart` pull / `SessionEnd` push, and `pnpm memory undo` snapshots; `machine` notes and secrets never sync. See [docs/sync.md](docs/sync.md).
 
-See `AGENTS.md` §13 and [docs/harness.md](docs/harness.md) for the full memory lifecycle.
+See `AGENTS.md` §13, [docs/harness.md](docs/harness.md), and [docs/sync.md](docs/sync.md) for the full memory lifecycle and sync guide.
 
 ## 🧩 Skills
 

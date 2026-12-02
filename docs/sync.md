@@ -2,7 +2,7 @@
 
 `pnpm sync` keeps your personal agent consistent across machines through a private git repository you own. Everything written to the vault is end-to-end encrypted and signed using Node.js native `node:crypto` (zero runtime dependencies, off by default).
 
-See [DESIGN_memory-sync.md](DESIGN_memory-sync.md) for the full design and threat model, and [cli.md](cli.md) for the complete command reference.
+See [cli.md](cli.md) for the complete command reference.
 
 ## What Syncs
 
@@ -110,3 +110,11 @@ pnpm sync repos rm kyoten
 - Instruction-like notes and prompt-injection overrides in personas or `instructions.md` are quarantined into `memory/inbox.jsonl` instead of entering active context.
 - Every pull that modifies local memory takes a snapshot (`reason: 'sync'`), so `pnpm memory undo` reverts it cleanly.
 - Revoke a lost or retired device with `pnpm sync device revoke <device-id>` so future batches exclude its key and peers ignore any further writes from it.
+
+## IDs, Ordering, and Trust Model
+
+- **IDs and causal ordering:** After `pnpm sync init`, new notes receive device-scoped IDs (`m-<dev4>-<n>` / `t-<dev4>-<n>`). Legacy `m<n>`/`t<n>` notes stay untouched locally and map cleanly on export. Ops carry a Hybrid Logical Clock (`hlc`); replay applies adds first, then ops by clock with per-field last-writer-wins (deletes always win; remote clocks are clamped to `now + 24 h`).
+- **Trusted:** Your own `full` devices.
+- **Not trusted:** The git host (sees ciphertext and signed metadata only), `receive` devices (cannot write), revoked devices, and the network.
+- **Content risk:** Memory extraction can capture injected text from web pages or tool output, so instruction-like text arriving through sync is quarantined into `memory/inbox.jsonl`.
+- **Not hidden by E2EE:** The git host still observes device IDs, batch sizes, and push timing; LLM providers still see prompts and code on each machine.

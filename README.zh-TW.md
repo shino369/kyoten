@@ -19,7 +19,7 @@
 
 - **🤝 單一據點，四大代理環境**——提供標準指令（`AGENTS.md`）、共用 Hooks（`utils/harness/hooks.js`）與角色提示詞，並透過 `pnpm harness sync` 在 Claude Code、Codex、Antigravity CLI（`agy`）與 DeepSeek Harness（`dsh`）之間保持同步。
 - **📝 任務延續與乾淨脈絡審查（`pnpm task`）**——各工作階段獨立追蹤使用中任務（`plan.md`、`state.json`、`NOTES.md`），支援步驟相依性、驗證關卡，以及獨立的 2 輪審查與分流覆核循環。
-- **🧠 本機個人記憶與個人化設定（`pnpm memory`）**——僅存於本機且由 Git 忽略的記憶系統，支援核心區塊注入、提示詞／失敗喚回、多代理背景擷取與彙整，以及可自訂的代理語氣（`pnpm memory personalize`）。
+- **🧠 本機個人記憶、個人化設定與 E2EE 同步（`pnpm memory`、`pnpm sync`）**——由 Git 忽略的本機記憶系統，支援核心區塊注入、提示詞／失敗喚回、多代理背景擷取與彙整、可自訂的代理語氣（`pnpm memory personalize`），以及可選用的跨機器端對端加密 Git Vault 同步（`docs/sync.md`）。
 - **🚀 多代理協作（`pnpm agent`、`pnpm loop`、`pnpm swarm`）**——以非互動模式向其他代理徵詢第二意見、在 Git worktree 中執行全自動修正與審查循環，或在多個 worktree 中以乾淨脈絡平行處理已就緒的步驟。
 - **🧩 模組化技能生態系（`skills-lock.json`）**——整合受追蹤的工作區自建技能與鎖定版本的外部技能（包含來自 [`shino369/kyoten-skills`](https://github.com/shino369/kyoten-skills) 的可攜式技能），透過 `pnpm skills:install`、`pnpm skills:check` 與 `pnpm skills:link` 俐落管理。
 - **🛡️ 內建安全護欄與品質把關（`pnpm check`）**——涵蓋機密防護、可復原刪除（`pnpm task rm`）、供應鏈安全強化、跨代理環境 Git Hooks、TypeScript 型別檢查、ESLint、Prettier，以及採用 95% 涵蓋率門檻的 Vitest。
@@ -111,12 +111,13 @@ pnpm check
 │   ├── cli.md               # Generated CLI reference (pnpm docs:cli)
 │   ├── harness.md           # Full harness architecture & worked examples
 │   ├── kyoten.md            # Launcher and managed-home guide
+│   ├── sync.md              # Opt-in E2EE git-vault memory sync guide
 │   └── testing/             # Deep testing & mocking guides
 ├── e2e/                     # Playwright e2e tests
 ├── tasks/                   # Machine-local task folders (git-ignored)
 ├── templates/task/          # plan / NOTES / REVIEW / STUDIES templates for pnpm task
 ├── tools/                   # catalog.json (tracked) + local.json (this machine, git-ignored)
-├── utils/                   # Shared Node ESM utilities (task, memory, harness, loop, swarm, agent, tools)
+├── utils/                   # Shared Node ESM utilities (task, memory, sync, harness, loop, swarm, agent, tools)
 ├── AGENTS.md                # Canonical instructions for every agent harness
 ├── CLAUDE.md                # @AGENTS.md + Claude-Code-only notes
 ├── skills-lock.json         # Pinned external skills lockfile (skills.sh)
@@ -175,9 +176,9 @@ tasks/some-task-260101/
 
 每個工作階段都會綁定各自的使用中任務（新工作階段預設採用 `tasks/.active`）。`SessionStart` 會在支援的代理環境中自動注入續接摘要，程式碼任務則依循結構化的品質循環：**規劃 → 測試優先實作 → 乾淨脈絡審查（`pnpm task review`）→ 獨立分流覆核 → 修正**（最多 2 輪）。完整說明請參閱 `AGENTS.md` §4 與 [docs/harness.md](docs/harness.md)。`tasks/` 與 `logs/` 皆由 Git 忽略——任務內容僅保留於各自電腦的本機環境中。
 
-## 🧠 本機個人記憶與個人化設定
+## 🧠 本機個人記憶、個人化設定與 E2EE 同步
 
-讓代理跨工作階段與代理環境記住長期偏好、本機變通做法與儲存庫事實——僅存於你的本機（`memory/` 由 Git 忽略，絕不會推送出去）。記憶 Hook 會在每個代理環境的工作階段開始時，注入你的指示、一種代理語氣（persona）與記憶：
+讓代理跨工作階段與代理環境記住長期偏好、本機變通做法與儲存庫事實——資料保存於由 Git 忽略的 `memory/` 中（除非主動啟用 `pnpm sync`，否則絕不會傳送離開本機）。記憶 Hook 會在每個代理環境的工作階段開始時，注入你的指示、一種代理語氣（persona）與記憶：
 
 ```bash
 pnpm memory init                    # once (pnpm workspace:setup runs it)
@@ -200,8 +201,9 @@ pnpm memory export                  # checksummed .tar.gz backup; restore via im
 - **暫停儲存**：執行 `pnpm memory off` 會同時暫停擷取與每週彙整（手動執行 `pnpm memory consolidate` 時除非加上 `--force`，否則會拒絕執行；`--dry-run` 則隨時可用）。
 - **受管據點**：新建的據點預設關閉自動儲存，除非你在初始化設定時主動選擇開啟；之後可透過 `kyoten run memory on` 啟用。
 - **各代理專屬角色設定**：透過 `pnpm memory personalize --for <claude|codex|ds|agy> --persona-file persona.md` 設定，啟動器的 Hooks 會依工作階段自動套用對應角色。`ds` 角色同時適用於 DSH 與 dscc。
+- **選用 E2EE 跨機器同步（`pnpm sync`）**：預設關閉。透過你自己的私人 Git 儲存庫，使用 Node.js 內建的 `node:crypto`（X25519 + HKDF-SHA256 + ChaCha20-Poly1305 + Ed25519 簽章）對 `user` 筆記、列入允許清單的 `repo` 筆記、任務摘要（附來源機器名稱）、角色設定與 `memory/instructions.md` 進行端對端加密同步。支援 `full`、`receive`（MDM 納管裝置會自動預設此模式）與 `off` 模式、`SessionStart` 自動拉取／`SessionEnd` 自動推送，以及 `pnpm memory undo` 快照復原；`machine` 筆記與機密資料絕不會同步。詳情請參閱 [docs/sync.md](docs/sync.md)。
 
-完整的記憶生命週期說明請參閱 `AGENTS.md` §13 與 [docs/harness.md](docs/harness.md)。
+完整的記憶生命週期與同步說明請參閱 `AGENTS.md` §13、[docs/harness.md](docs/harness.md) 與 [docs/sync.md](docs/sync.md)。
 
 ## 🧩 技能（Skills）
 
