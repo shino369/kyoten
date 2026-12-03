@@ -14,6 +14,7 @@ import {
   removeStaging,
   stageCopy,
 } from '../sources.js';
+import { CAN_LINK_FILES, linkDir } from '../../__tests__/support/links.js';
 
 /** @type {string} */
 let root;
@@ -218,15 +219,18 @@ describe('findItem', () => {
     expect(findItem(root, 'hook', 'x')).toBeNull();
   });
 
-  test('should find a linked item so the copy can refuse it', () => {
-    writeTree(root, { 'real.md': agentMd('x') });
-    fs.mkdirSync(path.join(root, 'agents'));
-    fs.symlinkSync(
-      path.join(root, 'real.md'),
-      path.join(root, 'agents', 'x.md')
-    );
-    expect(findItem(root, 'agent', 'x')).toBe('agents/x.md');
-  });
+  test.skipIf(!CAN_LINK_FILES)(
+    'should find a linked item so the copy can refuse it',
+    () => {
+      writeTree(root, { 'real.md': agentMd('x') });
+      fs.mkdirSync(path.join(root, 'agents'));
+      fs.symlinkSync(
+        path.join(root, 'real.md'),
+        path.join(root, 'agents', 'x.md')
+      );
+      expect(findItem(root, 'agent', 'x')).toBe('agents/x.md');
+    }
+  );
 
   test('should refuse an unsafe name', () => {
     expect(() => findItem(root, 'agent', '../x')).toThrow(/not a valid name/);
@@ -302,10 +306,7 @@ describe('stageCopy', () => {
   test('should refuse an item reached through a linked folder', () => {
     writeTree(root, { 'outside/x.md': agentMd('x') });
     fs.mkdirSync(path.join(root, 'src'));
-    fs.symlinkSync(
-      path.join(root, 'outside'),
-      path.join(root, 'src', 'agents')
-    );
+    linkDir(path.join(root, 'outside'), path.join(root, 'src', 'agents'));
     expect(() =>
       stageCopy({
         root: path.join(root, 'src'),
@@ -343,7 +344,7 @@ describe('copyItem and fileProblems', () => {
     expect(fileProblems(to, [])).toEqual([]);
   });
 
-  test('should not copy links and report them', () => {
+  test.skipIf(!CAN_LINK_FILES)('should not copy links and report them', () => {
     const from = path.join(root, 'from');
     writeTree(from, { 'hook.json': '{}', 'real.js': 'x' });
     fs.symlinkSync(path.join(from, 'real.js'), path.join(from, 'link.js'));
@@ -356,7 +357,7 @@ describe('copyItem and fileProblems', () => {
     ]);
   });
 
-  test('should report a linked item itself', () => {
+  test.skipIf(!CAN_LINK_FILES)('should report a linked item itself', () => {
     writeTree(root, { 'real.md': 'x' });
     fs.symlinkSync(path.join(root, 'real.md'), path.join(root, 'a.md'));
     const { links } = copyItem(

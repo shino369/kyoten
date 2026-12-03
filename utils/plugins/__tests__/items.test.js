@@ -14,6 +14,7 @@ import {
   syncPlugins,
 } from '../items.js';
 import { readState } from '../state.js';
+import { CAN_LINK_FILES } from '../../__tests__/support/links.js';
 
 /** @type {string} */
 let root;
@@ -373,7 +374,7 @@ describe('listPlugins', () => {
     ).toEqual(['plugins/hooks/no-prod-db/hook.json is missing']);
   });
 
-  test('should report a linked item', () => {
+  test.skipIf(!CAN_LINK_FILES)('should report a linked item', () => {
     write('elsewhere.md', agentMd('x'));
     fs.mkdirSync(path.join(root, 'plugins/agents'), { recursive: true });
     fs.symlinkSync(

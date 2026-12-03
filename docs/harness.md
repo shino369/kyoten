@@ -287,6 +287,11 @@ these limits:
   as `pnpm --dir <repo> check`, outside the sandbox. For the same reason the `repo` in a task's
   `state.json` is trusted as `pnpm task` wrote it; an agent that edits `state.json` can change the
   verify commands as well.
+- **DSH on Windows: a hook cannot start a child process with pipes** under the default
+  `workspace-write` sandbox. Hooks follow the deployment policy (`DSH_PERMISSION_MODE`), not the
+  session preset, and the restricted token forbids creating named pipes, so the child fails with
+  `EPERM`. kyoten's plugin hooks and the memory auto-pull's git call fail open there; start DSH
+  with `DSH_PERMISSION_MODE=danger-full-access` to run them, at the cost of an unconfined agent.
 - **A file from a refused patch may still be formatted.** Codex runs its PreToolUse hooks
   together, so the formatter queues a patch's files while the guard refuses it. Formatting
   rewrites only whitespace and layout, never reads the file out, and a missing file is skipped.

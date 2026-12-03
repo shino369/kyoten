@@ -14,6 +14,7 @@ import {
   withStateLock,
   writeState,
 } from '../state.js';
+import { CAN_LINK_FILES, linkDir } from '../../__tests__/support/links.js';
 
 /** @type {string} */
 let root;
@@ -214,17 +215,13 @@ describe('resolveUnder', () => {
   test('should refuse a symlinked folder on the way', () => {
     fs.mkdirSync(path.join(root, 'elsewhere'));
     fs.mkdirSync(path.join(root, 'plugins'));
-    fs.symlinkSync(
-      path.join(root, 'elsewhere'),
-      path.join(root, 'plugins', 'hooks'),
-      'dir'
-    );
+    linkDir(path.join(root, 'elsewhere'), path.join(root, 'plugins', 'hooks'));
     expect(() => resolveUnder(root, ['plugins', 'hooks', 'x'])).toThrow(
       /plugins\/hooks is a link[\s\S]*Fix:/
     );
   });
 
-  test('should refuse a symlinked item', () => {
+  test.skipIf(!CAN_LINK_FILES)('should refuse a symlinked item', () => {
     fs.mkdirSync(path.join(root, 'plugins', 'agents'), { recursive: true });
     fs.writeFileSync(path.join(root, 'target.md'), 'x');
     fs.symlinkSync(

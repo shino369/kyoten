@@ -9,6 +9,7 @@ import {
   listSkillInfo,
   removeSkill,
 } from '../manage.js';
+import { CAN_LINK_FILES, linkDir } from '../../../__tests__/support/links.js';
 
 /** @type {string} */
 let root;
@@ -139,7 +140,7 @@ describe('addUrlSkills', () => {
 
   test('should accept a Claude link that already points at the skill', async () => {
     fs.mkdirSync(path.join(root, '.claude/skills'), { recursive: true });
-    fs.symlinkSync(
+    linkDir(
       path.join('..', '..', '.agents', 'skills', 'x'),
       path.join(root, '.claude/skills/x')
     );
@@ -187,18 +188,21 @@ describe('addDirSkill', () => {
     expect(exists('.agents/skills/my-skill')).toBe(false);
   });
 
-  test('should refuse links and secret-looking files', async () => {
-    write('src/my-skill/SKILL.md', skillMd('my-skill'));
-    write('src/my-skill/.env', 'X=1');
-    write('src/target.md', 'x');
-    fs.symlinkSync(
-      path.join(root, 'src/target.md'),
-      path.join(root, 'src/my-skill/link.md')
-    );
-    expect(() => add({})).toThrow(
-      /link\.md: is a link.*\.env: looks like a secret/
-    );
-  });
+  test.skipIf(!CAN_LINK_FILES)(
+    'should refuse links and secret-looking files',
+    async () => {
+      write('src/my-skill/SKILL.md', skillMd('my-skill'));
+      write('src/my-skill/.env', 'X=1');
+      write('src/target.md', 'x');
+      fs.symlinkSync(
+        path.join(root, 'src/target.md'),
+        path.join(root, 'src/my-skill/link.md')
+      );
+      expect(() => add({})).toThrow(
+        /link\.md: is a link.*\.env: looks like a secret/
+      );
+    }
+  );
 
   test('should refuse a skill that is already installed', async () => {
     workspace();
@@ -229,7 +233,7 @@ describe('removeSkill', () => {
   test('should trash an added skill and drop its lock entry', async () => {
     workspace();
     fs.mkdirSync(path.join(root, '.claude/skills'), { recursive: true });
-    fs.symlinkSync(
+    linkDir(
       path.join('..', '..', '.agents', 'skills', 'pdf-tools'),
       path.join(root, '.claude/skills/pdf-tools')
     );

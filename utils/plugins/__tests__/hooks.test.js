@@ -11,6 +11,7 @@ import {
   onSystemPath,
   wiredEvents,
 } from '../hooks.js';
+import { CAN_LINK_FILES } from '../../__tests__/support/links.js';
 
 /** @type {string} */
 let dir;
@@ -213,7 +214,7 @@ describe('checkHook', () => {
     expect(problems).toContain(problem);
   });
 
-  test('should refuse a linked script', () => {
+  test.skipIf(!CAN_LINK_FILES)('should refuse a linked script', () => {
     fs.writeFileSync(path.join(path.dirname(dir), 'real.sh'), '');
     fs.symlinkSync(
       path.join(path.dirname(dir), 'real.sh'),

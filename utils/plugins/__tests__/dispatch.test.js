@@ -6,6 +6,7 @@ import path from 'path';
 import { PLUGIN_HOOKS } from '../../harness/hooks.js';
 import { LOG_FILE, dispatch, noopOutput } from '../dispatch.js';
 import { emptyState, writeState } from '../state.js';
+import { linkDir } from '../../__tests__/support/links.js';
 
 /** @type {string} */
 let root;
@@ -376,11 +377,7 @@ describe('dispatch', () => {
     });
     const hooksDir = path.join(root, 'plugins', 'hooks');
     fs.renameSync(path.join(hooksDir, 'real'), path.join(root, 'elsewhere'));
-    fs.symlinkSync(
-      path.join(root, 'elsewhere'),
-      path.join(hooksDir, 'real'),
-      'dir'
-    );
+    linkDir(path.join(root, 'elsewhere'), path.join(hooksDir, 'real'));
     expect(await run({})).toBeNull();
     expect(logLines()[0]).toMatchObject({ hook: 'real', problem: 'invalid' });
   });

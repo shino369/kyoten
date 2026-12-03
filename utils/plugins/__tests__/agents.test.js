@@ -10,6 +10,7 @@ import {
   syncAgents,
 } from '../agents.js';
 import { emptyState } from '../state.js';
+import { CAN_LINK_FILES, linkDir } from '../../__tests__/support/links.js';
 
 /** @type {string} */
 let root;
@@ -349,19 +350,26 @@ describe('syncAgents', () => {
     expect(exists('.codex/agents/plugin--old.toml')).toBe(false);
   });
 
-  test('should remove a plugin-- link without touching its target', () => {
-    write('target.md', 'keep\n');
-    fs.symlinkSync(
-      path.join(root, 'target.md'),
-      path.join(root, '.claude/agents/plugin--x.md')
-    );
-    const result = syncAgents({ rootDir: root, state: emptyState(), now: NOW });
-    expect(result.actions).toEqual([
-      { file: '.claude/agents/plugin--x.md', action: 'removed' },
-    ]);
-    expect(read('target.md')).toBe('keep\n');
-    expect(exists('.claude/agents/plugin--x.md')).toBe(false);
-  });
+  test.skipIf(!CAN_LINK_FILES)(
+    'should remove a plugin-- link without touching its target',
+    () => {
+      write('target.md', 'keep\n');
+      fs.symlinkSync(
+        path.join(root, 'target.md'),
+        path.join(root, '.claude/agents/plugin--x.md')
+      );
+      const result = syncAgents({
+        rootDir: root,
+        state: emptyState(),
+        now: NOW,
+      });
+      expect(result.actions).toEqual([
+        { file: '.claude/agents/plugin--x.md', action: 'removed' },
+      ]);
+      expect(read('target.md')).toBe('keep\n');
+      expect(exists('.claude/agents/plugin--x.md')).toBe(false);
+    }
+  );
 
   test('should report a plugin-- entry the trash refuses and leave it', () => {
     fs.mkdirSync(path.join(root, '.claude/agents/plugin--x.md'));
@@ -412,32 +420,31 @@ describe('syncAgents', () => {
     expect(result.actions).toEqual([]);
   });
 
-  test('should report a linked source file and skip it', () => {
-    write('elsewhere.md', agentMd('x'));
-    fs.mkdirSync(path.join(root, 'plugins/agents'), { recursive: true });
-    fs.symlinkSync(
-      path.join(root, 'elsewhere.md'),
-      path.join(root, 'plugins/agents/x.md')
-    );
-    const result = syncAgents({
-      rootDir: root,
-      state: stateWith(['x']),
-      now: NOW,
-    });
-    expect(result.problems).toEqual([
-      expect.stringMatching(/^agent x: plugins\/agents\/x\.md is a link/),
-    ]);
-  });
+  test.skipIf(!CAN_LINK_FILES)(
+    'should report a linked source file and skip it',
+    () => {
+      write('elsewhere.md', agentMd('x'));
+      fs.mkdirSync(path.join(root, 'plugins/agents'), { recursive: true });
+      fs.symlinkSync(
+        path.join(root, 'elsewhere.md'),
+        path.join(root, 'plugins/agents/x.md')
+      );
+      const result = syncAgents({
+        rootDir: root,
+        state: stateWith(['x']),
+        now: NOW,
+      });
+      expect(result.problems).toEqual([
+        expect.stringMatching(/^agent x: plugins\/agents\/x\.md is a link/),
+      ]);
+    }
+  );
 
   test('should report a linked agent folder and skip that harness', () => {
     write('plugins/agents/x.md', agentMd('x'));
     fs.rmSync(path.join(root, '.agents/agents'), { recursive: true });
     fs.mkdirSync(path.join(root, 'other'));
-    fs.symlinkSync(
-      path.join(root, 'other'),
-      path.join(root, '.agents/agents'),
-      'dir'
-    );
+    linkDir(path.join(root, 'other'), path.join(root, '.agents/agents'));
     const result = syncAgents({
       rootDir: root,
       state: stateWith(['x']),

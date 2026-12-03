@@ -202,7 +202,13 @@ echo '{"event":"pre_tool","tool":{"kind":"shell","command":"psql prod"}}' \
 - **Codex** trusts hooks by their position. The three kyoten plugin entries come after every
   built-in one, so run `/hooks` in Codex once after the release that adds them; adding or changing
   plugins later needs no new trust.
-- **DSH** runs hooks through its Claude hooks bridge, as for kyoten's own hooks.
+- **DSH** runs hooks through its Claude hooks bridge, as for kyoten's own hooks. A `post_tool`
+  hook also sees a call that a `pre_tool` hook denied (DSH reports the denial as a tool error).
+- **DSH on Windows:** hooks run under the deployment sandbox policy, not the session's preset, and
+  the default `workspace-write` sandbox cannot create the pipes the dispatcher gives each hook. So
+  every plugin hook fails with `spawn EPERM` (logged to `plugins.jsonl`, nothing runs). Start DSH
+  with `DSH_PERMISSION_MODE=danger-full-access` for plugin hooks to run, which leaves the agent
+  unconfined too. macOS and Linux are not affected.
 - **agy** runs plugin hooks only on `PostToolUse` for now.
 
 ## Files and backup
