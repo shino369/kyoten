@@ -126,7 +126,9 @@ export function checkAgent(text, fileName, builtins) {
   const nameProblem = checkName(base);
   if (nameProblem) {
     problems.push(`name: ${nameProblem}`);
-  } else if (fields.has('name') && fields.get('name') !== base) {
+  } else if (!fields.has('name')) {
+    problems.push(`name: missing (it must be "${base}", the file name)`);
+  } else if (fields.get('name') !== base) {
     problems.push(`name: must be "${base}" (the file name)`);
   } else if (builtins.has(base)) {
     problems.push(`name: "${base}" is a built-in role`);

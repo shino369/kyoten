@@ -86,6 +86,11 @@ describe('checkAgent', () => {
     ['no frontmatter', 'Just text\n', 'frontmatter: missing'],
     ['no description', '---\nname: a\n---\nBody\n', 'description: missing'],
     [
+      'no name',
+      '---\ndescription: d\n---\nBody\n',
+      'name: missing (it must be "a", the file name)',
+    ],
+    [
       'a name that is not the file name',
       agentMd('other'),
       'name: must be "a" (the file name)',

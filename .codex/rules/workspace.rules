@@ -1322,6 +1322,96 @@ prefix_rule(
 )
 
 prefix_rule(
+    pattern = ["pnpm", "plugin", "add"],
+    decision = "prompt",
+    justification = "Ask the user first (.claude/settings.json permissions.ask; AGENTS.md §1).",
+)
+
+prefix_rule(
+    pattern = ["rtk", "pnpm", "plugin", "add"],
+    decision = "prompt",
+    justification = "Ask the user first (.claude/settings.json permissions.ask; AGENTS.md §1).",
+)
+
+prefix_rule(
+    pattern = ["rtk", ["proxy", "bypass", "err", "test", "summary"], "pnpm", "plugin", "add"],
+    decision = "prompt",
+    justification = "Ask the user first (.claude/settings.json permissions.ask; AGENTS.md §1).",
+)
+
+prefix_rule(
+    pattern = ["rtk", ["-v", "-vv", "-vvv", "--verbose", "--ultra-compact", "--skip-env"], "pnpm", "plugin", "add"],
+    decision = "prompt",
+    justification = "Ask the user first (.claude/settings.json permissions.ask; AGENTS.md §1).",
+)
+
+prefix_rule(
+    pattern = ["rtk", ["-v", "-vv", "-vvv", "--verbose", "--ultra-compact", "--skip-env"], ["proxy", "bypass", "err", "test", "summary"], "pnpm", "plugin", "add"],
+    decision = "prompt",
+    justification = "Ask the user first (.claude/settings.json permissions.ask; AGENTS.md §1).",
+)
+
+prefix_rule(
+    pattern = ["kyoten", "plugin", "add"],
+    decision = "prompt",
+    justification = "Ask the user first (.claude/settings.json permissions.ask; AGENTS.md §1).",
+)
+
+prefix_rule(
+    pattern = ["rtk", "kyoten", "plugin", "add"],
+    decision = "prompt",
+    justification = "Ask the user first (.claude/settings.json permissions.ask; AGENTS.md §1).",
+)
+
+prefix_rule(
+    pattern = ["rtk", ["proxy", "bypass", "err", "test", "summary"], "kyoten", "plugin", "add"],
+    decision = "prompt",
+    justification = "Ask the user first (.claude/settings.json permissions.ask; AGENTS.md §1).",
+)
+
+prefix_rule(
+    pattern = ["rtk", ["-v", "-vv", "-vvv", "--verbose", "--ultra-compact", "--skip-env"], "kyoten", "plugin", "add"],
+    decision = "prompt",
+    justification = "Ask the user first (.claude/settings.json permissions.ask; AGENTS.md §1).",
+)
+
+prefix_rule(
+    pattern = ["rtk", ["-v", "-vv", "-vvv", "--verbose", "--ultra-compact", "--skip-env"], ["proxy", "bypass", "err", "test", "summary"], "kyoten", "plugin", "add"],
+    decision = "prompt",
+    justification = "Ask the user first (.claude/settings.json permissions.ask; AGENTS.md §1).",
+)
+
+prefix_rule(
+    pattern = ["node", "utils/plugins/cli.js", "add"],
+    decision = "prompt",
+    justification = "Ask the user first (.claude/settings.json permissions.ask; AGENTS.md §1).",
+)
+
+prefix_rule(
+    pattern = ["rtk", "node", "utils/plugins/cli.js", "add"],
+    decision = "prompt",
+    justification = "Ask the user first (.claude/settings.json permissions.ask; AGENTS.md §1).",
+)
+
+prefix_rule(
+    pattern = ["rtk", ["proxy", "bypass", "err", "test", "summary"], "node", "utils/plugins/cli.js", "add"],
+    decision = "prompt",
+    justification = "Ask the user first (.claude/settings.json permissions.ask; AGENTS.md §1).",
+)
+
+prefix_rule(
+    pattern = ["rtk", ["-v", "-vv", "-vvv", "--verbose", "--ultra-compact", "--skip-env"], "node", "utils/plugins/cli.js", "add"],
+    decision = "prompt",
+    justification = "Ask the user first (.claude/settings.json permissions.ask; AGENTS.md §1).",
+)
+
+prefix_rule(
+    pattern = ["rtk", ["-v", "-vv", "-vvv", "--verbose", "--ultra-compact", "--skip-env"], ["proxy", "bypass", "err", "test", "summary"], "node", "utils/plugins/cli.js", "add"],
+    decision = "prompt",
+    justification = "Ask the user first (.claude/settings.json permissions.ask; AGENTS.md §1).",
+)
+
+prefix_rule(
     pattern = ["rtk", "run"],
     decision = "prompt",
     justification = "rtk run hides the command it runs from these rules: ask the user first, or run the command without rtk.",

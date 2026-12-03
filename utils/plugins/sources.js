@@ -9,6 +9,7 @@ import { spawnSync } from 'child_process';
 import fs from 'fs';
 import path from 'path';
 import { parseRole } from '../harness/roles.js';
+import { childEnv } from '../kyoten/git-env.js';
 import { relPosix, toPosix } from '../paths.js';
 import { planRemoval, trashPaths } from '../task/trash.js';
 import { STATE_DIR, checkName } from './state.js';
@@ -71,19 +72,6 @@ export function checkUrl(input) {
 }
 
 /**
- * The environment without the caller's `GIT_*` variables, so a clone cannot
- * be pointed at another repository or config.
- *
- * @param {NodeJS.ProcessEnv} env
- * @returns {NodeJS.ProcessEnv}
- */
-export function cleanGitEnv(env) {
-  return Object.fromEntries(
-    Object.entries(env).filter(([key]) => !/^GIT_/i.test(key))
-  );
-}
-
-/**
  * Open the source of an `add`: clone a URL into a fresh staging folder, or
  * use a folder in place (with an empty staging folder for the item copies).
  * The caller passes exactly one of `url` and `dir`, and removes `staging`
@@ -137,7 +125,9 @@ export function fetchSource({
     /** @type {{ url: string, label: string }} */ (checked);
   try {
     const dest = path.join(staging, 'src');
-    const gitEnv = cleanGitEnv(env);
+    // Without the variables that point git at another repository or config;
+    // the user's own (GIT_SSH_COMMAND, GIT_ASKPASS, …) stay.
+    const gitEnv = childEnv(env);
     const clone = run(
       'git',
       [
@@ -446,6 +436,17 @@ export function stageCopy({ root, kind, name, staging, label }) {
     throw new Error(
       `${missingItemMessage(label, kind, name, listItems(root))}\nFix: check the ${kind} name`
     );
+  }
+  // The item itself may be a link (copyItem reports it), but no folder on
+  // the way to it: that could read files from outside the source.
+  if (rel !== '.') {
+    const parent = fs.realpathSync(path.dirname(path.join(root, rel)));
+    const top = fs.realpathSync(root);
+    if (parent !== top && !parent.startsWith(top + path.sep)) {
+      throw new Error(
+        `${label}: ${rel} is reached through a link to outside the source.\nFix: use a source with real folders`
+      );
+    }
   }
   const staged = path.join(
     staging,

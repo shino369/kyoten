@@ -5,7 +5,6 @@ import { vi } from 'vitest';
 
 import {
   checkUrl,
-  cleanGitEnv,
   copyItem,
   fetchSource,
   fileProblems,
@@ -13,6 +12,7 @@ import {
   listItems,
   missingItemMessage,
   removeStaging,
+  stageCopy,
 } from '../sources.js';
 
 /** @type {string} */
@@ -80,14 +80,6 @@ describe('checkUrl', () => {
   });
 });
 
-describe('cleanGitEnv', () => {
-  test('should drop GIT_* variables and keep the rest', () => {
-    expect(
-      cleanGitEnv({ GIT_DIR: '/x', git_config: 'y', PATH: '/bin', HOME: '/h' })
-    ).toEqual({ PATH: '/bin', HOME: '/h' });
-  });
-});
-
 describe('fetchSource', () => {
   const opts = () => ({
     rootDir: root,
@@ -110,7 +102,7 @@ describe('fetchSource', () => {
       ...opts(),
       url: 'someone/agent-kit',
       run,
-      env: { GIT_DIR: '/bad', PATH: '/bin' },
+      env: { GIT_DIR: '/bad', GIT_SSH_COMMAND: 'ssh -i k', PATH: '/bin' },
     });
     expect(fetched.source).toEqual({
       url: 'https://github.com/someone/agent-kit.git',
@@ -139,7 +131,8 @@ describe('fetchSource', () => {
       path.join(fetched.staging, 'src'),
     ]);
     expect(options.stdio).toBe('inherit');
-    expect(options.env).toEqual({ PATH: '/bin' });
+    // The repository-redirecting variables go; the user's git settings stay.
+    expect(options.env).toEqual({ GIT_SSH_COMMAND: 'ssh -i k', PATH: '/bin' });
   });
 
   test('should remove staging and fail with a Fix line when the clone fails', () => {
@@ -281,6 +274,48 @@ describe('listItems and missingItemMessage', () => {
         hook: [],
       })
     ).toBe('kit has no skill "x". Skills in it: none.');
+  });
+});
+
+describe('stageCopy', () => {
+  test('should copy an item into staging and report its problems', () => {
+    writeTree(root, {
+      'src/hooks/x/hook.json': hookJson('x'),
+      'src/hooks/x/.env': '',
+    });
+    const staging = path.join(root, 'staging');
+    expect(
+      stageCopy({
+        root: path.join(root, 'src'),
+        kind: 'hook',
+        name: 'x',
+        staging,
+        label: 'src',
+      })
+    ).toEqual({
+      rel: 'hooks/x',
+      staged: path.join(staging, 'hooks', 'x'),
+      problems: ['.env: looks like a secret (move it out of the item)'],
+    });
+  });
+
+  test('should refuse an item reached through a linked folder', () => {
+    writeTree(root, { 'outside/x.md': agentMd('x') });
+    fs.mkdirSync(path.join(root, 'src'));
+    fs.symlinkSync(
+      path.join(root, 'outside'),
+      path.join(root, 'src', 'agents')
+    );
+    expect(() =>
+      stageCopy({
+        root: path.join(root, 'src'),
+        kind: 'agent',
+        name: 'x',
+        staging: path.join(root, 'staging'),
+        label: 'src',
+      })
+    ).toThrow(/agents\/x\.md is reached through a link[\s\S]*Fix:/);
+    expect(fs.existsSync(path.join(root, 'staging'))).toBe(false);
   });
 });
 

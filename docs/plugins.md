@@ -14,7 +14,9 @@ There is no bundle format: a repository or folder can hold any number of items, 
 them by name. An item is on as soon as it is added and off when it is removed. kyoten's own skills,
 roles, and hooks are built in: `list` shows built-in skills, and their names are reserved.
 
-Items run with your rights, like any hook. Add only what you trust.
+Items run with your rights, like any hook. Add only what you trust. Agents ask you before they run
+`kyoten plugin add` or edit `plugins/` or `.kyoten/plugins.json` (`.claude/settings.json`
+`permissions.ask`; Codex, DSH, and agy ask for the command).
 
 ## Commands
 
@@ -50,7 +52,8 @@ for this release and print the `kyoten plugin` command that replaces them.
 
 `plugins/agents/<name>.md` is a Claude Code agent file. Its `name` must equal the file name and may
 not be a built-in role's. Only these frontmatter keys are accepted, one `key: value` line each:
-`name`, `description` (required), `tools` (plain tool names, comma-separated), `model`, `skills`. A
+`name` and `description` (both required), `tools` (plain tool names, comma-separated), `model`,
+`skills`. A
 key the Codex and agy renderers would drop (`disallowedTools`, `permissionMode`) or a line they would
 misread (a comment, a YAML list) could give those roles more rights than the Claude one, so it is
 refused.
@@ -92,15 +95,15 @@ and `list` reports the clash.
 }
 ```
 
-| Field           | Rule                                                                                                                                                               |
-| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `schema`        | `1`                                                                                                                                                                |
-| `name`          | the folder name                                                                                                                                                    |
-| `description`   | optional string                                                                                                                                                    |
-| `harnesses`     | one or more of `claude`, `codex`, `dsh`, `agy` (`dscc` counts as `claude`)                                                                                         |
-| `hooks[].event` | `pre_tool`, `post_tool`, or `stop`                                                                                                                                 |
-| `hooks[].tools` | tool events only: any of `shell`, `edit`, `read` (default: all three)                                                                                              |
-| `hooks[].run`   | argv, no shell, run with the hook folder as the working directory. `run[0]` is `node` (the Node running kyoten), a file in the hook folder, or a command on `PATH` |
+| Field           | Rule                                                                                                                                                                                                                   |
+| --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `schema`        | `1`                                                                                                                                                                                                                    |
+| `name`          | the folder name                                                                                                                                                                                                        |
+| `description`   | optional string                                                                                                                                                                                                        |
+| `harnesses`     | one or more of `claude`, `codex`, `dsh`, `agy` (`dscc` counts as `claude`)                                                                                                                                             |
+| `hooks[].event` | `pre_tool`, `post_tool`, or `stop`                                                                                                                                                                                     |
+| `hooks[].tools` | tool events only: any of `shell`, `edit`, `read` (default: all three)                                                                                                                                                  |
+| `hooks[].run`   | argv, no shell, run with the hook folder as the working directory. `run[0]` is `node` (the Node running kyoten), a file in the hook folder, or a command on `PATH` (on Windows a `.cmd`/`.bat` runs through `cmd.exe`) |
 
 Unknown keys are errors, so a typo is reported instead of silently doing nothing. Edits to
 `hook.json` or the scripts apply at the next event.

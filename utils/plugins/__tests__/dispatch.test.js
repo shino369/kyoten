@@ -297,6 +297,32 @@ describe('dispatch', () => {
     ]);
   });
 
+  test('should run a .cmd hook through cmd.exe on Windows', async () => {
+    addHook('win', { hooks: [{ event: 'pre_tool', script: '' }] });
+    const dir = path.join(root, 'plugins', 'hooks', 'win');
+    fs.writeFileSync(path.join(dir, 'guard.cmd'), '@echo off\r\n');
+    fs.chmodSync(path.join(dir, 'guard.cmd'), 0o755);
+    const file = path.join(dir, 'hook.json');
+    const hook = JSON.parse(fs.readFileSync(file, 'utf8'));
+    hook.hooks[0].run = ['guard.cmd', 'arg'];
+    fs.writeFileSync(file, JSON.stringify(hook));
+    /** @type {any[]} */
+    const calls = [];
+    /** @type {any} */
+    const spawnFn = (/** @type {any[]} */ ...args) => {
+      calls.push(args);
+      throw new Error('recorded');
+    };
+    await run({ spawnFn, platform: 'win32', env: { ComSpec: 'cmd.exe' } });
+    expect(calls).toHaveLength(1);
+    const [command, args, options] = calls[0];
+    expect(command).toBe('cmd.exe');
+    expect(args.slice(0, 3)).toEqual(['/d', '/s', '/c']);
+    // A temp path with ~ (Windows short names) comes quoted.
+    expect(args[3]).toMatch(/guard\.cmd"? arg"$/);
+    expect(options).toMatchObject({ cwd: dir, windowsVerbatimArguments: true });
+  });
+
   test('should skip and log an invalid hook.json', async () => {
     addHook('bad', { hooks: [{ event: 'pre_tool', script: denyScript('x') }] });
     fs.writeFileSync(

@@ -687,4 +687,37 @@ describe('the committed rules', () => {
     );
     expect(codexRules).not.toContain('pattern = ["agy"]');
   });
+
+  test('should ask before an agent adds a plugin or edits plugins/', () => {
+    const settings = JSON.parse(
+      fs.readFileSync(path.join(ROOT_DIR, '.claude/settings.json'), 'utf-8')
+    );
+    const perms = readPermissions(settings);
+    for (const cmd of [
+      'pnpm plugin add --url a/b --hook x',
+      'kyoten plugin add --dir . --agent y',
+      'node utils/plugins/cli.js add --dir . --hook x',
+    ]) {
+      expect(
+        guardDecision(
+          { tool_name: 'bash', tool_input: { command: cmd } },
+          perms,
+          { harness: 'dsh', ...where }
+        )
+      ).toMatchObject({ decision: 'ask' });
+    }
+    expect(
+      guardDecision(
+        { tool_name: 'bash', tool_input: { command: 'pnpm plugin list' } },
+        perms,
+        { harness: 'dsh', ...where }
+      )
+    ).toBeNull();
+    expect(settings.permissions.ask).toEqual(
+      expect.arrayContaining([
+        'Edit(./plugins/**)',
+        'Edit(./.kyoten/plugins.json)',
+      ])
+    );
+  });
 });

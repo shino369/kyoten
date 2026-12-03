@@ -31,7 +31,12 @@
       "Bash(killall:*)",
       "Bash(git push:*)",
       "Bash(git rebase:*)",
-      "Bash(git merge:*)"
+      "Bash(git merge:*)",
+      "Bash(pnpm plugin add:*)",
+      "Bash(kyoten plugin add:*)",
+      "Bash(node utils/plugins/cli.js add:*)",
+      "Edit(./plugins/**)",
+      "Edit(./.kyoten/plugins.json)"
     ],
     "deny": [
       "Read(./.env)",

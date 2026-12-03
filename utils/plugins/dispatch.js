@@ -30,6 +30,7 @@ import {
 import { quietRun } from '../memory/extract-env.js';
 import { runIfMain } from '../module-runner.js';
 import { redactSecrets } from '../redact.js';
+import { resolveCommand as platformCommand } from '../spawn.js';
 import { readIfExists } from '../task/store.js';
 import { HOOK_FILE, checkHook, resolveCommand, wiredEvents } from './hooks.js';
 import {
@@ -71,10 +72,22 @@ export function noopOutput(harness) {
  * Run one hook: write the payload to its stdin, collect its output, and
  * settle at `timeoutMs` whether or not it has exited (it is killed).
  *
- * @param {{ command: string, args: string[], cwd: string, input: string, timeoutMs: number, env: NodeJS.ProcessEnv, spawnFn: typeof spawn }} options
+ * On Windows a `.cmd`/`.bat` (a pnpm or npx shim, or a script in the hook
+ * folder) runs through cmd.exe, as utils/spawn.js does for kyoten's own tools.
+ *
+ * @param {{ command: string, args: string[], cwd: string, input: string, timeoutMs: number, env: NodeJS.ProcessEnv, platform: NodeJS.Platform, spawnFn: typeof spawn }} options
  * @returns {Promise<RunResult>}
  */
-function runHook({ command, args, cwd, input, timeoutMs, env, spawnFn }) {
+function runHook({
+  command,
+  args,
+  cwd,
+  input,
+  timeoutMs,
+  env,
+  platform,
+  spawnFn,
+}) {
   return new Promise((resolve) => {
     let stdout = '';
     let stderr = '';
@@ -93,14 +106,16 @@ function runHook({ command, args, cwd, input, timeoutMs, env, spawnFn }) {
       settle({ timedOut: true });
     }, timeoutMs);
     try {
-      child = spawnFn(command, args, {
+      const resolved = platformCommand(command, args, { env, platform });
+      child = spawnFn(resolved.bin, resolved.args, {
         cwd,
         env,
         stdio: ['pipe', 'pipe', 'pipe'],
         windowsHide: true,
+        ...resolved.options,
       });
     } catch (error) {
-      // spawn throws at once for some inputs (EINVAL for a .cmd on Windows).
+      // Refused at once: an argument cmd.exe cannot take, or a spawn EINVAL.
       settle({ error: message(error) });
       return;
     }
@@ -177,6 +192,7 @@ function writeLog(rootDir, now, entries) {
  *   now?: Date,
  *   timeoutMs?: number,
  *   specs?: HookSpec[],
+ *   platform?: NodeJS.Platform,
  *   spawnFn?: typeof spawn,
  * }} options
  * @returns {Promise<string | null>}
@@ -190,6 +206,7 @@ export async function dispatch({
   now = new Date(),
   timeoutMs = HOOK_TIMEOUT_MS,
   specs = HOOKS,
+  platform = process.platform,
   spawnFn = spawn,
 }) {
   const noop = noopOutput(harness);
@@ -259,6 +276,7 @@ export async function dispatch({
           input: payload,
           timeoutMs,
           env,
+          platform,
           spawnFn,
         }).then((result) => ({ hook: name, result }))
       );
