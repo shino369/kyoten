@@ -12,18 +12,19 @@
 import { spawnSync } from 'child_process';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { runIfMain } from './module-runner.js';
-import { SAFE_NAME, SAFE_SOURCE, buildInstallArgs } from './skills-install.js';
-import { PROBLEM_STATUSES, formatResult, linkSkills } from './skills-link.js';
+import { runIfMain } from '../../module-runner.js';
+import { printLegacyNotice } from './legacy.js';
+import { SAFE_NAME, SAFE_SOURCE, buildInstallArgs } from './install.js';
+import { PROBLEM_STATUSES, formatResult, linkSkills } from './link.js';
 import {
   DEFAULT_LOCK_FILE,
   LOCAL_LOCK_FILE,
   readOptionalSkillsLock,
   restoreFileSnapshot,
   writeSkillsLock,
-} from './skills-lock.js';
-import { readIfExists } from './task/store.js';
-import { DEFAULT_LINK_TARGETS } from './workspace-config.js';
+} from './lock.js';
+import { readIfExists } from '../../task/store.js';
+import { DEFAULT_LINK_TARGETS } from '../../workspace-config.js';
 
 const HELP = `Usage: pnpm skills:add <source> --skill <name>... [options]
 
@@ -43,6 +44,8 @@ Examples
 
 export const ROOT_DIR = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
+  '..',
+  '..',
   '..'
 );
 
@@ -214,7 +217,7 @@ export async function addSkills({
   const existingLocal = tracked
     ? null
     : await readOptionalSkillsLock(localLockPath);
-  /** @type {import('./skills-lock.js').SkillsLock | null} */
+  /** @type {import('./lock.js').SkillsLock | null} */
   let afterLock = null;
   let spawnStatus = null;
 
@@ -247,7 +250,7 @@ export async function addSkills({
 
   if (!tracked) {
     const trackedSkills = originalLock?.skills ?? {};
-    /** @type {import('./skills-lock.js').SkillsLock} */
+    /** @type {import('./lock.js').SkillsLock} */
     const nextLocal = {
       version: existingLocal?.version ?? afterLock?.version ?? 2,
       skills: { ...(existingLocal?.skills ?? {}) },
@@ -334,6 +337,7 @@ export async function main({
 
 /* c8 ignore next 8 - CLI entry point */
 runIfMain(import.meta.url, async () => {
+  printLegacyNotice('add');
   try {
     process.exit(await main());
   } catch (error) {

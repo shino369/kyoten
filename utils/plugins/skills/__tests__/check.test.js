@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'fs/promises';
 import os from 'os';
 import path from 'path';
 import { vi } from 'vitest';
-import { formatResult, main, summarize } from '../skills-check.js';
+import { formatResult, main, summarize } from '../check.js';
 
 /** @type {string[]} */
 let tempDirs = [];

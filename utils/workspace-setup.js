@@ -26,9 +26,9 @@ import {
 import { hasLegacyCore, initLocal } from './memory/render.js';
 import { mainCheckout } from './memory/repo.js';
 import { runIfMain } from './module-runner.js';
-import { installSkills } from './skills-install.js';
-import { PROBLEM_STATUSES, linkSkills } from './skills-link.js';
-import { checkSkills } from './skills-lock.js';
+import { installSkills } from './plugins/skills/install.js';
+import { PROBLEM_STATUSES, linkSkills } from './plugins/skills/link.js';
+import { checkSkills } from './plugins/skills/lock.js';
 import { installHint } from './tools/catalog.js';
 import { setupTools } from './tools/cli.js';
 import {

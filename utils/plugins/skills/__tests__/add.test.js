@@ -3,8 +3,8 @@ import { mkdtemp, readFile, rm, writeFile } from 'fs/promises';
 import os from 'os';
 import path from 'path';
 import { vi } from 'vitest';
-import { addSkills, main, parseArgs } from '../skills-add.js';
-import { LOCAL_LOCK_FILE } from '../skills-lock.js';
+import { addSkills, main, parseArgs } from '../add.js';
+import { LOCAL_LOCK_FILE } from '../lock.js';
 
 /** @type {string[]} */
 let tempDirs = [];
@@ -187,7 +187,7 @@ describe('addSkills', () => {
     };
     const linkMock = vi.fn(
       () =>
-        /** @type {import('../skills-link.js').LinkResult[]} */ ([
+        /** @type {import('../link.js').LinkResult[]} */ ([
           { target: '.claude/skills', name: 'dependency-update', status: 'ok' },
           {
             target: '.claude/skills',

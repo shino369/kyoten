@@ -9,8 +9,8 @@ import {
   listSkills,
   main,
   parseArgs,
-} from '../skills-link.js';
-import { LINK_KINDS, linkDir } from './support/links.js';
+} from '../link.js';
+import { LINK_KINDS, linkDir } from '../../../__tests__/support/links.js';
 
 /** @param {string} text */
 const escape = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');

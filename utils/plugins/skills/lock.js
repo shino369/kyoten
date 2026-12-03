@@ -8,8 +8,8 @@
 import fs from 'fs';
 import { readFile } from 'fs/promises';
 import path from 'path';
-import { readIfExists, writeFileAtomic } from './task/store.js';
-import { SKILLS_DIR } from './workspace-config.js';
+import { readIfExists, writeFileAtomic } from '../../task/store.js';
+import { SKILLS_DIR } from '../../workspace-config.js';
 
 export const DEFAULT_LOCK_FILE = 'skills-lock.json';
 export const LOCAL_LOCK_FILE = 'skills-lock.local.json';

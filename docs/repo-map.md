@@ -24,7 +24,7 @@ Quick index of kyoten's layout, `utils/` modules, `package.json` scripts, and do
 - `module-runner.js` — `runIfMain` guard so CLI modules stay importable in tests
 - `paths.js` — POSIX path display helpers (`toPosix`) for cross-OS messages and Markdown
 - `redact.js` — Shared secret-detection and redaction rules (audit log, memory, review diffs)
-- `skills-add.js`, `skills-check.js`, `skills-install.js`, `skills-link.js`, `skills-lock.js` — Third-party and opt-in skill installation, lock verification, and `.claude/skills/` linking
+- `plugins/skills/` (`add`, `check`, `install`, `link`, `lock`, `legacy`) — Third-party and opt-in skill installation, lock verification, and `.claude/skills/` linking
 - `spawn.js` — Cross-OS shell-free process spawner (Windows `.cmd` shim handling)
 - `workspace-config.js` — Shared constants (`ROOT_DIR`, `OWNED_SKILLS`, `MIN_NODE_MAJOR`) and ignore globs (`vendoredGlobs`, `localGlobs`)
 - `workspace-setup.js` — `pnpm workspace:setup` and `pnpm workspace:check` orchestrator

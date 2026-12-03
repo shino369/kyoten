@@ -12,17 +12,18 @@
  * - Prunes links that point into `.agents/skills/` at a skill that no longer
  *   exists. Links pointing elsewhere are reported as unmanaged and left alone.
  *
- * Usage: node utils/skills-link.js [--check] [--target <dir>]... [--json]
+ * Usage: node utils/plugins/skills/link.js [--check] [--target <dir>]... [--json]
  */
 import fs from 'fs';
 import path from 'path';
-import { runIfMain } from './module-runner.js';
-import { toPosix } from './paths.js';
+import { runIfMain } from '../../module-runner.js';
+import { printLegacyNotice } from './legacy.js';
+import { toPosix } from '../../paths.js';
 import {
   DEFAULT_LINK_TARGETS,
   ROOT_DIR,
   SKILLS_DIR,
-} from './workspace-config.js';
+} from '../../workspace-config.js';
 
 /**
  * @typedef {'ok' | 'linked' | 'migrated' | 'pruned' | 'missing' | 'legacy-copy' | 'stale' | 'conflict' | 'unmanaged'} LinkStatus
@@ -340,6 +341,7 @@ export function main({
 
 /* c8 ignore next 8 - CLI entry point */
 runIfMain(import.meta.url, () => {
+  printLegacyNotice('link');
   try {
     process.exit(main());
   } catch (error) {
