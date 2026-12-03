@@ -57,7 +57,7 @@ function workspace() {
 describe('listSkillInfo', () => {
   test('should list built-in, added, missing, and local skills', async () => {
     workspace();
-    expect(await listSkillInfo(root)).toEqual([
+    expect(listSkillInfo(root)).toEqual([
       { name: 'tdd', status: 'built-in', source: 'mattpocock/skills' },
       { name: 'web-browsing', status: 'built-in', source: 'kyoten' },
       { name: 'gone', status: 'missing', source: 'someone/gone' },
@@ -67,7 +67,7 @@ describe('listSkillInfo', () => {
   });
 
   test('should list nothing in an empty workspace', async () => {
-    expect(await listSkillInfo(root)).toEqual([]);
+    expect(listSkillInfo(root)).toEqual([]);
   });
 });
 
@@ -164,7 +164,7 @@ describe('addDirSkill', () => {
   test('should copy the skill into .agents/skills and link it for Claude', async () => {
     write('src/skills/my-skill/SKILL.md', skillMd('my-skill'));
     write('src/skills/my-skill/ref.md', 'ref');
-    expect(await add({})).toBe('.agents/skills/my-skill');
+    expect(add({})).toBe('.agents/skills/my-skill');
     expect(
       fs.readFileSync(path.join(root, '.agents/skills/my-skill/ref.md'), 'utf8')
     ).toBe('ref');
@@ -176,14 +176,14 @@ describe('addDirSkill', () => {
 
   test('should list what the source has when the skill is not there', async () => {
     write('src/skills/other/SKILL.md', skillMd('other'));
-    await expect(add({})).rejects.toThrow(
+    expect(() => add({})).toThrow(
       '/src has no skill "my-skill". Skills in it: other.'
     );
   });
 
   test('should refuse a SKILL.md whose name is not the folder', async () => {
     write('src/my-skill/SKILL.md', skillMd('something-else'));
-    await expect(add({})).rejects.toThrow(/SKILL\.md: name must be "my-skill"/);
+    expect(() => add({})).toThrow(/SKILL\.md: name must be "my-skill"/);
     expect(exists('.agents/skills/my-skill')).toBe(false);
   });
 
@@ -195,7 +195,7 @@ describe('addDirSkill', () => {
       path.join(root, 'src/target.md'),
       path.join(root, 'src/my-skill/link.md')
     );
-    await expect(add({})).rejects.toThrow(
+    expect(() => add({})).toThrow(
       /link\.md: is a link.*\.env: looks like a secret/
     );
   });
@@ -203,7 +203,7 @@ describe('addDirSkill', () => {
   test('should refuse a skill that is already installed', async () => {
     workspace();
     write('src/pdf-tools/SKILL.md', skillMd('pdf-tools'));
-    await expect(add({ name: 'pdf-tools' })).rejects.toThrow(
+    expect(() => add({ name: 'pdf-tools' })).toThrow(
       /already installed[\s\S]*Fix: kyoten plugin remove --skill pdf-tools/
     );
   });
@@ -217,7 +217,7 @@ describe('addDirSkill', () => {
         status: /** @type {const} */ ('conflict'),
       },
     ]);
-    await expect(add({ link })).rejects.toThrow(
+    expect(() => add({ link })).toThrow(
       /could not link it \(\.claude\/skills\/my-skill conflict\); nothing was added/
     );
     expect(exists('.agents/skills/my-skill')).toBe(false);
@@ -233,7 +233,7 @@ describe('removeSkill', () => {
       path.join('..', '..', '.agents', 'skills', 'pdf-tools'),
       path.join(root, '.claude/skills/pdf-tools')
     );
-    const result = await removeSkill({
+    const result = removeSkill({
       rootDir: root,
       name: 'pdf-tools',
       now: NOW,
@@ -259,7 +259,7 @@ describe('removeSkill', () => {
 
   test('should trash a local skill', async () => {
     workspace();
-    const result = await removeSkill({
+    const result = removeSkill({
       rootDir: root,
       name: 'my-notes',
       now: NOW,
@@ -272,7 +272,7 @@ describe('removeSkill', () => {
 
   test('should drop the entry of a missing skill', async () => {
     workspace();
-    const result = await removeSkill({ rootDir: root, name: 'gone', now: NOW });
+    const result = removeSkill({ rootDir: root, name: 'gone', now: NOW });
     expect(result).toEqual({ trashed: null, lockEntry: true });
   });
 
@@ -280,41 +280,39 @@ describe('removeSkill', () => {
     'should refuse the built-in skill %s',
     async (name) => {
       workspace();
-      await expect(
-        removeSkill({ rootDir: root, name, now: NOW })
-      ).rejects.toThrow(/is built in and cannot be removed/);
+      expect(() => removeSkill({ rootDir: root, name, now: NOW })).toThrow(
+        /is built in and cannot be removed/
+      );
     }
   );
 
   test('should refuse a name with nothing installed', async () => {
-    await expect(
+    expect(() =>
       removeSkill({ rootDir: root, name: 'nope', now: NOW })
-    ).rejects.toThrow('no skill named nope.\nFix: kyoten plugin list --skill');
+    ).toThrow('no skill named nope.\nFix: kyoten plugin list --skill');
   });
 
   test('should refuse a bad name', async () => {
-    await expect(
+    expect(() =>
       removeSkill({ rootDir: root, name: '../x', now: NOW })
-    ).rejects.toThrow(/not a valid name/);
+    ).toThrow(/not a valid name/);
   });
 
   test('should refuse a folder holding an .envrc and change nothing', async () => {
     workspace();
     write('.agents/skills/my-notes/.envrc', 'export X=1');
-    await expect(
+    expect(() =>
       removeSkill({ rootDir: root, name: 'my-notes', now: NOW })
-    ).rejects.toThrow(
-      /holds \.envrc, which looks like a secret; nothing was removed/
-    );
+    ).toThrow(/holds \.envrc, which looks like a secret; nothing was removed/);
     expect(exists('.agents/skills/my-notes/SKILL.md')).toBe(true);
   });
 
   test('should refuse a folder the trash refuses (a .git)', async () => {
     workspace();
     write('.agents/skills/my-notes/.git/HEAD', 'ref');
-    await expect(
+    expect(() =>
       removeSkill({ rootDir: root, name: 'my-notes', now: NOW })
-    ).rejects.toThrow(/git repository/);
+    ).toThrow(/git repository/);
     expect(exists('.agents/skills/my-notes/SKILL.md')).toBe(true);
   });
 
@@ -328,9 +326,9 @@ describe('removeSkill', () => {
       // read-only workspace root fails the write after the folder has moved.
       fs.chmodSync(root, 0o555);
       try {
-        await expect(
+        expect(() =>
           removeSkill({ rootDir: root, name: 'pdf-tools', now: NOW })
-        ).rejects.toThrow(/EACCES/);
+        ).toThrow(/EACCES/);
       } finally {
         fs.chmodSync(root, 0o755);
       }

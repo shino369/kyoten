@@ -13,6 +13,7 @@
 import fs from 'fs';
 import path from 'path';
 import { toPosix } from '../../paths.js';
+import { readIfExists } from '../../task/store.js';
 import { planRemoval, trashPaths } from '../../task/trash.js';
 import { OWNED_SKILLS, SKILLS_DIR } from '../../workspace-config.js';
 import {
@@ -26,12 +27,7 @@ import {
 import { checkName, resolveUnder } from '../state.js';
 import { addSkills } from './add.js';
 import { PROBLEM_STATUSES, linkSkills } from './link.js';
-import {
-  DEFAULT_LOCK_FILE,
-  LOCAL_LOCK_FILE,
-  readOptionalSkillsLock,
-  writeSkillsLock,
-} from './lock.js';
+import { DEFAULT_LOCK_FILE, LOCAL_LOCK_FILE, writeSkillsLock } from './lock.js';
 
 const CLAUDE_SKILLS = path.join('.claude', 'skills');
 
@@ -40,14 +36,28 @@ const CLAUDE_SKILLS = path.join('.claude', 'skills');
  * @typedef {{ name: string, status: SkillStatus, source: string }} SkillInfo
  */
 
+/**
+ * A skills lock, or null when the file does not exist. Read synchronously so
+ * the work inside the plugin lock (withStateLock) stays synchronous.
+ *
+ * @param {string} file
+ * @returns {import('./lock.js').SkillsLock | null}
+ */
+function readLockSync(file) {
+  const raw = readIfExists(file);
+  if (raw === null) return null;
+  const lock = JSON.parse(raw);
+  const skills = lock?.skills;
+  if (!skills || typeof skills !== 'object' || Array.isArray(skills)) {
+    throw new Error(`Invalid skills lock: ${file}`);
+  }
+  return lock;
+}
+
 /** @param {string} rootDir */
-async function readLocks(rootDir) {
-  const tracked = await readOptionalSkillsLock(
-    path.join(rootDir, DEFAULT_LOCK_FILE)
-  );
-  const local = await readOptionalSkillsLock(
-    path.join(rootDir, LOCAL_LOCK_FILE)
-  );
+function readLocks(rootDir) {
+  const tracked = readLockSync(path.join(rootDir, DEFAULT_LOCK_FILE));
+  const local = readLockSync(path.join(rootDir, LOCAL_LOCK_FILE));
   return {
     tracked: tracked?.skills ?? {},
     local,
@@ -70,10 +80,10 @@ const skillDir = (rootDir, name) => path.join(rootDir, SKILLS_DIR, name);
  * local (each by name).
  *
  * @param {string} rootDir
- * @returns {Promise<SkillInfo[]>}
+ * @returns {SkillInfo[]}
  */
-export async function listSkillInfo(rootDir) {
-  const { tracked, localSkills } = await readLocks(rootDir);
+export function listSkillInfo(rootDir) {
+  const { tracked, localSkills } = readLocks(rootDir);
   const dir = path.join(rootDir, SKILLS_DIR);
   const folders = fs.existsSync(dir)
     ? fs
@@ -183,7 +193,7 @@ export async function addUrlSkills({
   add = addSkills,
   log = console.log,
 }) {
-  const locks = await readLocks(rootDir);
+  const locks = readLocks(rootDir);
   /** @type {Array<{ name: string, problem: string }>} */
   const failed = [];
   const ok = [];
@@ -210,9 +220,9 @@ export async function addUrlSkills({
  *   staging: string,
  *   link?: typeof linkSkills,
  * }} options
- * @returns {Promise<string>} the installed folder, as a `/` path
+ * @returns {string} the installed folder, as a `/` path
  */
-export async function addDirSkill({
+export function addDirSkill({
   rootDir,
   sourceRoot,
   label,
@@ -242,7 +252,7 @@ export async function addDirSkill({
       `skill ${name}: ${problems.join('; ')}.\nFix: fix the skill in ${label}, then add it again`
     );
   }
-  const taken = takenProblem(rootDir, name, await readLocks(rootDir));
+  const taken = takenProblem(rootDir, name, readLocks(rootDir));
   if (taken) throw new Error(taken);
   const dest = resolveUnder(rootDir, [...SKILLS_DIR.split(path.sep), name]);
   fs.mkdirSync(path.dirname(dest), { recursive: true });
@@ -273,9 +283,9 @@ export async function addDirSkill({
  * cannot be written, the folder is moved back.
  *
  * @param {{ rootDir: string, name: string, now?: Date, link?: typeof linkSkills }} options
- * @returns {Promise<{ trashed: string | null, lockEntry: boolean }>}
+ * @returns {{ trashed: string | null, lockEntry: boolean }}
  */
-export async function removeSkill({
+export function removeSkill({
   rootDir,
   name,
   now = new Date(),
@@ -284,7 +294,7 @@ export async function removeSkill({
   const nameProblem = checkName(name);
   if (nameProblem)
     throw new Error(`${nameProblem}.\nFix: kyoten plugin list --skill`);
-  const { tracked, local, localSkills } = await readLocks(rootDir);
+  const { tracked, local, localSkills } = readLocks(rootDir);
   if (OWNED_SKILLS.includes(name) || Object.hasOwn(tracked, name)) {
     throw new Error(
       `skill ${name} is built in and cannot be removed.\nFix: kyoten plugin list --skill`
