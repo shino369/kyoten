@@ -212,33 +212,36 @@ export function renderAgyRole(role, source) {
 export function roleFiles(rootDir, level = 'default') {
   const dir = path.join(rootDir, AGENTS_DIR);
   if (!fs.existsSync(dir)) return [];
-  return fs
-    .readdirSync(dir)
-    .filter((name) => name.endsWith('.md'))
-    .sort()
-    .flatMap((name) => {
-      const content = fs.readFileSync(path.join(dir, name), 'utf-8');
-      let role = parseRole(content, name);
-      if (!role) return [];
-      const source = `${AGENTS_DIR}/${name}`;
-      const files = [];
-      if (LEVEL_ROLES.has(role.name)) {
-        const model = level === 'high' ? 'inherit' : 'sonnet';
-        files.push(claudeRoleEdit(source, content, model));
-        role = { ...role, model };
-      }
-      return [
-        ...files,
-        {
-          file: `.codex/agents/${path.basename(name, '.md')}.toml`,
-          content: renderCodexRole(role, source),
-        },
-        {
-          file: `.agents/agents/${name}`,
-          content: renderAgyRole(role, source),
-        },
-      ];
-    });
+  return (
+    fs
+      .readdirSync(dir)
+      // plugin--* files belong to kyoten plugin (utils/plugins/agents.js).
+      .filter((name) => name.endsWith('.md') && !name.startsWith('plugin--'))
+      .sort()
+      .flatMap((name) => {
+        const content = fs.readFileSync(path.join(dir, name), 'utf-8');
+        let role = parseRole(content, name);
+        if (!role) return [];
+        const source = `${AGENTS_DIR}/${name}`;
+        const files = [];
+        if (LEVEL_ROLES.has(role.name)) {
+          const model = level === 'high' ? 'inherit' : 'sonnet';
+          files.push(claudeRoleEdit(source, content, model));
+          role = { ...role, model };
+        }
+        return [
+          ...files,
+          {
+            file: `.codex/agents/${path.basename(name, '.md')}.toml`,
+            content: renderCodexRole(role, source),
+          },
+          {
+            file: `.agents/agents/${name}`,
+            content: renderAgyRole(role, source),
+          },
+        ];
+      })
+  );
 }
 
 /**

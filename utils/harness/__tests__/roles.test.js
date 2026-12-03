@@ -207,6 +207,7 @@ describe('renderAgyRole and Antigravity role files', () => {
     const names = fs
       .readdirSync(path.join(ROOT_DIR, '.claude/agents'))
       .filter((f) => f.endsWith('.md'))
+      .filter((f) => !f.startsWith('plugin--'))
       .map((f) => `.agents/agents/${f}`);
     expect(files.map((f) => f.file).sort()).toEqual(names.sort());
     expect(
@@ -308,6 +309,18 @@ describe('Codex role files', () => {
     expect(codexRoleFiles(root).map((f) => f.file)).toEqual([
       '.codex/agents/a.toml',
     ]);
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  test('should skip plugin agent files, which kyoten plugin renders', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'roles-'));
+    const dir = path.join(root, '.claude/agents');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, 'plugin--x.md'),
+      '---\nname: x\ndescription: D\n---\nB'
+    );
+    expect(roleFiles(root)).toEqual([]);
     fs.rmSync(root, { recursive: true, force: true });
   });
 });
