@@ -284,7 +284,7 @@ export async function addSkills({
   }
   if (problems.length > 0) {
     log(
-      `${problems.length} link problem(s). Fix: resolve conflicts and run pnpm skills:link`
+      `${problems.length} link problem(s). Fix: resolve conflicts and run pnpm plugin sync`
     );
     return 1;
   }

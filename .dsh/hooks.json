@@ -51,6 +51,11 @@
             "type": "command",
             "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/guard.js\" --harness dsh",
             "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PROJECT_DIR}/utils/plugins/dispatch.js\" --event pre_tool --harness dsh",
+            "timeout": 10
           }
         ]
       }
@@ -85,6 +90,16 @@
             "timeout": 30
           }
         ]
+      },
+      {
+        "matcher": "bash|pwsh|read|edit|write|apply_patch|str_replace_editor",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PROJECT_DIR}/utils/plugins/dispatch.js\" --event post_tool --harness dsh",
+            "timeout": 10
+          }
+        ]
       }
     ],
     "Stop": [
@@ -94,6 +109,11 @@
             "type": "command",
             "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/task_loop.js\" --harness dsh",
             "timeout": 300
+          },
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PROJECT_DIR}/utils/plugins/dispatch.js\" --event stop --harness dsh",
+            "timeout": 10
           }
         ]
       }

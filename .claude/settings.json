@@ -159,6 +159,11 @@
             "type": "command",
             "command": "node \"$CLAUDE_PROJECT_DIR\"/utils/memory/language_guard.js --harness claude",
             "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "node \"$CLAUDE_PROJECT_DIR\"/utils/plugins/dispatch.js --event stop --harness claude",
+            "timeout": 10
           }
         ]
       }
@@ -204,6 +209,16 @@
             "timeout": 30
           }
         ]
+      },
+      {
+        "matcher": "Bash|Edit|Write|MultiEdit|NotebookEdit|Read",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$CLAUDE_PROJECT_DIR\"/utils/plugins/dispatch.js --event post_tool --harness claude",
+            "timeout": 10
+          }
+        ]
       }
     ],
     "PreToolUse": [
@@ -214,6 +229,16 @@
             "type": "command",
             "command": "node \"$CLAUDE_PROJECT_DIR\"/utils/memory/hook.js --harness claude",
             "timeout": 5
+          }
+        ]
+      },
+      {
+        "matcher": "Bash|Edit|Write|MultiEdit|NotebookEdit|Read",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$CLAUDE_PROJECT_DIR\"/utils/plugins/dispatch.js --event pre_tool --harness claude",
+            "timeout": 10
           }
         ]
       }

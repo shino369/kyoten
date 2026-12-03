@@ -151,7 +151,7 @@ export function reconcileTarget({ rootDir, target, check, fsApi, platform }) {
     }
 
     if (check) {
-      push(name, 'legacy-copy', 'run pnpm skills:link to migrate it');
+      push(name, 'legacy-copy', 'run pnpm plugin sync to migrate it');
       continue;
     }
     fsApi.mkdirSync(skillsAbs, { recursive: true });
@@ -197,7 +197,7 @@ export function reconcileTarget({ rootDir, target, check, fsApi, platform }) {
     }
 
     if (check) {
-      push(name, 'missing', 'run pnpm skills:link');
+      push(name, 'missing', 'run pnpm plugin sync');
       continue;
     }
     const kind = createLink(skillPath, linkPath, { fsApi, platform });
@@ -332,7 +332,7 @@ export function main({
     log(
       problems.length === 0
         ? `Skills linked: ${results.length - ok} changed, ${ok} already ok.`
-        : `${problems.length} problem(s). ${check ? 'Fix: pnpm skills:link' : 'Resolve the conflicts above, then re-run pnpm skills:link.'}`
+        : `${problems.length} problem(s). ${check ? 'Fix: pnpm plugin sync' : 'Resolve the conflicts above, then run pnpm plugin sync.'}`
     );
   }
 
