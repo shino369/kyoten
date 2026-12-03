@@ -197,7 +197,7 @@ function readText(file) {
  *
  * @param {string | null} text
  */
-function skillName(text) {
+export function skillName(text) {
   const frontmatter = text?.match(/^---\r?\n([\s\S]*?)\r?\n---/);
   const line = frontmatter?.[1].match(/^name:\s*(.+)$/m);
   return line ? line[1].trim().replace(/^['"]|['"]$/g, '') : null;
