@@ -17,6 +17,8 @@ export const STATE_SCHEMA = 1;
 export const HARNESSES = ['claude', 'codex', 'dsh', 'agy'];
 export const KINDS = ['skill', 'agent', 'hook'];
 export const MAX_NAME_LENGTH = 64;
+export const PLUGIN_AGENTS_DIR = 'plugins/agents';
+export const PLUGIN_HOOKS_DIR = 'plugins/hooks';
 const NAME_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 /** Agent files sync may write; nothing else is ever listed in the ledger. */
 export const GENERATED_RE =
@@ -65,8 +67,12 @@ export function checkName(name) {
 }
 
 /** @param {unknown} value */
-const isObject = (value) =>
+export const isObject = (value) =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
+
+/** @param {unknown} error */
+export const errorMessage = (error) =>
+  error instanceof Error ? error.message : String(error);
 
 /**
  * The first problem in a parsed state file, or null.
@@ -263,4 +269,22 @@ export function resolveUnder(rootDir, parts) {
     }
   }
   return path.join(rootDir, ...parts);
+}
+
+/**
+ * `plugins/agents/<name>.md`, or `plugins/hooks/<name>` (with `file`, a file
+ * in it), through `resolveUnder`.
+ *
+ * @param {string} rootDir
+ * @param {'agent' | 'hook'} kind
+ * @param {string} name
+ * @param {string} [file]
+ */
+export function itemPath(rootDir, kind, name, file) {
+  return resolveUnder(
+    rootDir,
+    kind === 'agent'
+      ? [...PLUGIN_AGENTS_DIR.split('/'), `${name}.md`]
+      : [...PLUGIN_HOOKS_DIR.split('/'), name, ...(file ? [file] : [])]
+  );
 }

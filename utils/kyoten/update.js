@@ -96,6 +96,12 @@ function advanceUpstream({ home, source, run, env }) {
   }
 }
 
+/** Present while a setup started by `kyoten update` has not finished. */
+const SETUP_PENDING = path.join('.kyoten', 'setup-pending');
+
+const LEVEL_FILE = path.join('.kyoten', 'harness', 'level');
+const SYNC_FIX = 'kyoten run harness sync';
+
 /** @param {string} home */
 function readLevelFile(home) {
   try {
@@ -104,12 +110,6 @@ function readLevelFile(home) {
     return '';
   }
 }
-
-/** Present while a setup started by `kyoten update` has not finished. */
-const SETUP_PENDING = path.join('.kyoten', 'setup-pending');
-
-const LEVEL_FILE = path.join('.kyoten', 'harness', 'level');
-const SYNC_FIX = 'kyoten run harness sync';
 
 /**
  * What `pnpm harness level high` produces from HEAD for the files it

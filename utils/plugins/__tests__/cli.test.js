@@ -161,7 +161,7 @@ describe('main', () => {
     const text = out.join('\n');
     expect(text).toContain('Skills\n  (none)');
     expect(text).toMatch(/\n {2}sql-reviewer {4}\S+\/kit +claude, codex, agy/);
-    expect(text).toContain('pre_tool (shell)  node guard.js');
+    expect(text).toContain('pre_tool (shell) node guard.js');
     expect(text).toContain('! DSH has no agent files');
     expect(text).toContain(
       'Harnesses in use: claude, codex, dsh, agy (kyoten plugin harness …)'

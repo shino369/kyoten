@@ -189,13 +189,6 @@ describe('fetchSource', () => {
       /is not a folder[\s\S]*Fix:/
     );
   });
-
-  test('should refuse neither or both of url and dir', () => {
-    expect(() => fetchSource({ ...opts() })).toThrow(/--url or --dir/);
-    expect(() => fetchSource({ ...opts(), url: 'a/b', dir: '.' })).toThrow(
-      /--url or --dir/
-    );
-  });
 });
 
 describe('findItem', () => {

@@ -9,7 +9,8 @@ import { spawnSync } from 'child_process';
 import fs from 'fs';
 import path from 'path';
 import { parseRole } from '../harness/roles.js';
-import { toPosix } from '../paths.js';
+import { relPosix, toPosix } from '../paths.js';
+import { planRemoval, trashPaths } from '../task/trash.js';
 import { STATE_DIR, checkName } from './state.js';
 
 const URL_FIX =
@@ -85,7 +86,8 @@ export function cleanGitEnv(env) {
 /**
  * Open the source of an `add`: clone a URL into a fresh staging folder, or
  * use a folder in place (with an empty staging folder for the item copies).
- * The caller removes `staging` with `removeStaging` in every case.
+ * The caller passes exactly one of `url` and `dir`, and removes `staging`
+ * with `removeStaging` in every case.
  *
  * @param {{
  *   rootDir: string,
@@ -109,11 +111,6 @@ export function fetchSource({
   now = new Date(),
   pid = process.pid,
 }) {
-  if ((url === undefined) === (dir === undefined)) {
-    throw new Error(
-      'Name one source: --url or --dir.\nFix: pass --url <repo> or --dir <folder>'
-    );
-  }
   const checked = url === undefined ? null : checkUrl(url);
   /** @type {string | null} */
   let folder = null;
@@ -388,6 +385,35 @@ export function copyItem(from, to) {
 }
 
 /**
+ * Files and folders under `target` (or `target` itself, when it is a file)
+ * whose names look like secrets, as `/` paths from `target`.
+ *
+ * @param {string} target
+ * @returns {string[]}
+ */
+export function secretFiles(target) {
+  /** @param {string} name */
+  const secret = (name) => name === 'secrets' || SECRET_NAME_RE.test(name);
+  const stat = lstat(target);
+  if (stat && !stat.isDirectory()) {
+    return secret(path.basename(target)) ? [path.basename(target)] : [];
+  }
+  /** @type {string[]} */
+  const found = [];
+  /** @param {string} dir @param {string} rel */
+  const visit = (dir, rel) => {
+    if (!lstat(dir)?.isDirectory()) return;
+    for (const entry of fs.readdirSync(dir).sort()) {
+      const child = rel ? `${rel}/${entry}` : entry;
+      if (secret(entry)) found.push(child);
+      else visit(path.join(dir, entry), child);
+    }
+  };
+  visit(target, '');
+  return found;
+}
+
+/**
  * Problems with a staged item's files: links (or other non-regular files)
  * left out by `copyItem`, and names that look like secrets. Each problem is
  * `<path>: <problem>`.
@@ -397,29 +423,66 @@ export function copyItem(from, to) {
  * @returns {string[]}
  */
 export function fileProblems(staged, links) {
-  const problems = links.map(
-    (rel) => `${rel}: is a link (only regular files are allowed)`
-  );
-  /** @param {string} file @param {string} rel */
-  const visit = (file, rel) => {
-    const name = path.basename(file);
-    if (name === 'secrets' || SECRET_NAME_RE.test(name)) {
-      problems.push(`${rel}: looks like a secret (move it out of the item)`);
-      return;
-    }
-    if (lstat(file)?.isDirectory()) {
-      for (const entry of fs.readdirSync(file).sort()) {
-        visit(path.join(file, entry), rel ? `${rel}/${entry}` : entry);
-      }
-    }
-  };
-  if (!lstat(staged)) return problems;
-  if (lstat(staged)?.isDirectory()) {
-    for (const entry of fs.readdirSync(staged).sort()) {
-      visit(path.join(staged, entry), entry);
-    }
-  } else {
-    visit(staged, path.basename(staged));
+  return [
+    ...links.map((rel) => `${rel}: is a link (only regular files are allowed)`),
+    ...secretFiles(staged).map(
+      (rel) => `${rel}: looks like a secret (move it out of the item)`
+    ),
+  ];
+}
+
+/**
+ * Find item `name` of `kind` in an opened source and copy it into `staging`
+ * (`skills/<name>`, `agents/<name>.md`, or `hooks/<name>`), so the files
+ * checked are the files installed. Throws with a Fix line when the source
+ * has no such item.
+ *
+ * @param {{ root: string, kind: Kind, name: string, staging: string, label: string }} options
+ * @returns {{ rel: string, staged: string, problems: string[] }}
+ */
+export function stageCopy({ root, kind, name, staging, label }) {
+  const rel = findItem(root, kind, name);
+  if (rel === null) {
+    throw new Error(
+      `${missingItemMessage(label, kind, name, listItems(root))}\nFix: check the ${kind} name`
+    );
   }
-  return problems;
+  const staged = path.join(
+    staging,
+    `${kind}s`,
+    kind === 'agent' ? `${name}.md` : name
+  );
+  const { links } = copyItem(path.join(root, rel), staged);
+  return { rel, staged, problems: fileProblems(staged, links) };
+}
+
+/**
+ * Check that `target` may go to the trash; throws (nothing moved) when it
+ * holds a secret-looking file (the trash deletes for good after 7 days) or
+ * the trash refuses it.
+ *
+ * @param {string} rootDir
+ * @param {string} target absolute
+ */
+export function planTrash(rootDir, target) {
+  const [secret] = secretFiles(target);
+  if (secret) {
+    throw new Error(
+      `${relPosix(rootDir, target)} holds ${secret}, which looks like a secret; nothing was removed (the trash deletes for good after 7 days).\nFix: move that file out, or delete ${relPosix(rootDir, target)} yourself`
+    );
+  }
+  planRemoval({ rootDir, scopes: [rootDir], target, cwd: rootDir });
+}
+
+/**
+ * Move paths (checked with `planTrash`) to `tasks/.trash/`.
+ *
+ * @param {string} rootDir
+ * @param {string[]} paths absolute
+ * @param {Date} now
+ * @returns {Array<{ from: string, to: string }>} in the order of `paths`
+ */
+export function moveToTrash(rootDir, paths, now) {
+  return trashPaths({ rootDir, scopes: [rootDir], paths, cwd: rootDir, now })
+    .moved;
 }

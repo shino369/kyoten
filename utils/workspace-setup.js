@@ -19,6 +19,7 @@ import {
 } from './harness/trust.js';
 import { main as harnessMain } from './harness/cli.js';
 import { syncAgentFiles } from './plugins/items.js';
+import { errorMessage } from './plugins/state.js';
 import {
   DSH_BRIDGE_INSTALL,
   DSH_PATCH,
@@ -787,9 +788,7 @@ export function stepPlugins(options, deps) {
     return {
       id: 'plugins',
       status: 'warn',
-      detail: (error instanceof Error ? error.message : String(error)).split(
-        '\n'
-      )[0],
+      detail: errorMessage(error).split('\n')[0],
       fix,
     };
   }

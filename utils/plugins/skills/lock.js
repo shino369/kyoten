@@ -21,11 +21,12 @@ export const LOCAL_LOCK_FILE = 'skills-lock.local.json';
  */
 
 /**
- * @param {string} lockPath
- * @returns {Promise<SkillsLock>}
+ * @param {string} raw the file's text
+ * @param {string} lockPath for the error
+ * @returns {SkillsLock}
  */
-export async function readSkillsLock(lockPath) {
-  const lock = JSON.parse(await readFile(lockPath, 'utf8'));
+export function parseSkillsLock(raw, lockPath) {
+  const lock = JSON.parse(raw);
   const skills = lock?.skills;
 
   if (!skills || typeof skills !== 'object' || Array.isArray(skills)) {
@@ -33,6 +34,14 @@ export async function readSkillsLock(lockPath) {
   }
 
   return lock;
+}
+
+/**
+ * @param {string} lockPath
+ * @returns {Promise<SkillsLock>}
+ */
+export async function readSkillsLock(lockPath) {
+  return parseSkillsLock(await readFile(lockPath, 'utf8'), lockPath);
 }
 
 /**

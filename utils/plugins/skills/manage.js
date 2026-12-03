@@ -14,20 +14,17 @@ import fs from 'fs';
 import path from 'path';
 import { toPosix } from '../../paths.js';
 import { readIfExists } from '../../task/store.js';
-import { planRemoval, trashPaths } from '../../task/trash.js';
 import { OWNED_SKILLS, SKILLS_DIR } from '../../workspace-config.js';
-import {
-  copyItem,
-  fileProblems,
-  findItem,
-  listItems,
-  missingItemMessage,
-  skillName,
-} from '../sources.js';
-import { checkName, resolveUnder } from '../state.js';
+import { moveToTrash, planTrash, skillName, stageCopy } from '../sources.js';
+import { checkName, errorMessage, resolveUnder } from '../state.js';
 import { addSkills } from './add.js';
 import { PROBLEM_STATUSES, linkSkills } from './link.js';
-import { DEFAULT_LOCK_FILE, LOCAL_LOCK_FILE, writeSkillsLock } from './lock.js';
+import {
+  DEFAULT_LOCK_FILE,
+  LOCAL_LOCK_FILE,
+  parseSkillsLock,
+  writeSkillsLock,
+} from './lock.js';
 
 const CLAUDE_SKILLS = path.join('.claude', 'skills');
 
@@ -41,17 +38,10 @@ const CLAUDE_SKILLS = path.join('.claude', 'skills');
  * the work inside the plugin lock (withStateLock) stays synchronous.
  *
  * @param {string} file
- * @returns {import('./lock.js').SkillsLock | null}
  */
 function readLockSync(file) {
   const raw = readIfExists(file);
-  if (raw === null) return null;
-  const lock = JSON.parse(raw);
-  const skills = lock?.skills;
-  if (!skills || typeof skills !== 'object' || Array.isArray(skills)) {
-    throw new Error(`Invalid skills lock: ${file}`);
-  }
-  return lock;
+  return raw === null ? null : parseSkillsLock(raw, file);
 }
 
 /** @param {string} rootDir */
@@ -230,15 +220,13 @@ export function addDirSkill({
   staging,
   link = linkSkills,
 }) {
-  const rel = findItem(sourceRoot, 'skill', name);
-  if (rel === null) {
-    throw new Error(
-      `${missingItemMessage(label, 'skill', name, listItems(sourceRoot))}\nFix: check the skill name`
-    );
-  }
-  const staged = path.join(staging, 'skills', name);
-  const { links } = copyItem(path.join(sourceRoot, rel), staged);
-  const problems = fileProblems(staged, links);
+  const { staged, problems } = stageCopy({
+    root: sourceRoot,
+    kind: 'skill',
+    name,
+    staging,
+    label,
+  });
   const declared = skillName(
     fs.existsSync(path.join(staged, 'SKILL.md'))
       ? fs.readFileSync(path.join(staged, 'SKILL.md'), 'utf8')
@@ -270,7 +258,7 @@ export function addDirSkill({
     fs.renameSync(dest, staged);
     link({ rootDir });
     throw new Error(
-      `skill ${name}: ${error instanceof Error ? error.message : error}; nothing was added.\nFix: resolve the conflict, then add it again`
+      `skill ${name}: ${errorMessage(error)}; nothing was added.\nFix: resolve the conflict, then add it again`
     );
   }
   return toPosix(path.join(SKILLS_DIR, name));
@@ -306,28 +294,11 @@ export function removeSkill({
   if (!exists && !lockEntry) {
     throw new Error(`no skill named ${name}.\nFix: kyoten plugin list --skill`);
   }
-  if (exists) {
-    const secrets = fileProblems(dir, []).filter((p) =>
-      p.includes('looks like a secret')
-    );
-    if (secrets.length > 0) {
-      throw new Error(
-        `skill ${name} holds ${secrets[0].split(':')[0]}, which looks like a secret; nothing was removed (the trash deletes for good after 7 days).\nFix: move that file out of ${toPosix(path.join(SKILLS_DIR, name))}, or delete the folder yourself`
-      );
-    }
-    planRemoval({ rootDir, scopes: [rootDir], target: dir, cwd: rootDir });
-  }
   /** @type {string | null} */
   let trashed = null;
   if (exists) {
-    const { moved } = trashPaths({
-      rootDir,
-      scopes: [rootDir],
-      paths: [dir],
-      cwd: rootDir,
-      now,
-    });
-    trashed = moved[0].to;
+    planTrash(rootDir, dir);
+    trashed = moveToTrash(rootDir, [dir], now)[0].to;
   }
   if (lockEntry && local) {
     const skills = { ...local.skills };

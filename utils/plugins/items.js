@@ -9,11 +9,10 @@ import path from 'path';
 import { HOOKS } from '../harness/hooks.js';
 import { relPosix, toPosix } from '../paths.js';
 import { readIfExists } from '../task/store.js';
-import { planRemoval, trashPaths } from '../task/trash.js';
 import {
   AGENT_DIRS,
-  PLUGIN_AGENTS_DIR,
   PLUGIN_PREFIX,
+  agentReach,
   builtinRoleNames,
   checkAgent,
   syncAgents,
@@ -21,6 +20,7 @@ import {
 import {
   HOOK_FILE,
   checkHook,
+  entryLabel,
   hookNotes,
   hookReach,
   onSystemPath,
@@ -35,25 +35,24 @@ import {
 } from './skills/manage.js';
 import {
   checkUrl,
-  copyItem,
   fetchSource,
-  fileProblems,
-  findItem,
-  listItems,
-  missingItemMessage,
+  moveToTrash,
+  planTrash,
   removeStaging,
+  stageCopy,
 } from './sources.js';
 import {
+  PLUGIN_AGENTS_DIR,
+  PLUGIN_HOOKS_DIR,
+  errorMessage as message,
   harnessesInUse,
+  itemPath,
   parseHarnessList,
   readState,
-  resolveUnder,
   withStateLock,
   writeState,
 } from './state.js';
 
-export const PLUGIN_HOOKS_DIR = 'plugins/hooks';
-const AGENT_HARNESSES = ['claude', 'codex', 'agy'];
 export const LOG_HINT = 'logs/<YYYYMMDD>/plugins.jsonl';
 
 /**
@@ -65,10 +64,6 @@ export const LOG_HINT = 'logs/<YYYYMMDD>/plugins.jsonl';
  * @typedef {AgentInfo & { entries: Array<{ event: string, tools?: string[], run: string[] }> }} HookInfo
  * @typedef {{ kind: 'skill' | 'agent' | 'hook', name: string, problem: string }} Failure
  */
-
-/** @param {unknown} error */
-const message = (error) =>
-  error instanceof Error ? error.message : String(error);
 
 /**
  * A source as shown in `list`: `owner/repo (abc1234)` for GitHub, the URL
@@ -111,9 +106,7 @@ function agentInfo(rootDir, state, builtins) {
       problems.push(`clashes with the built-in role ${name}; it does not run`);
     }
     try {
-      const text = readIfExists(
-        resolveUnder(rootDir, [...PLUGIN_AGENTS_DIR.split('/'), `${name}.md`])
-      );
+      const text = readIfExists(itemPath(rootDir, 'agent', name));
       if (text === null)
         problems.push(`${PLUGIN_AGENTS_DIR}/${name}.md is missing`);
       else problems.push(...checkAgent(text, `${name}.md`, new Set()).problems);
@@ -133,10 +126,7 @@ function agentInfo(rootDir, state, builtins) {
       name,
       status: added ? 'added' : 'not added',
       source: added ? sourceLabel(state.agents[name].source) : '',
-      reaches:
-        added && problems.length === 0
-          ? inUse.filter((h) => AGENT_HARNESSES.includes(h))
-          : [],
+      reaches: added && problems.length === 0 ? agentReach(inUse) : [],
       problems,
       notes,
     };
@@ -165,10 +155,8 @@ function hookInfo(rootDir, state, specs, onPath) {
     /** @type {HookFile | null} */
     let hook = null;
     try {
-      const dir = resolveUnder(rootDir, [...PLUGIN_HOOKS_DIR.split('/'), name]);
-      const text = readIfExists(
-        resolveUnder(rootDir, [...PLUGIN_HOOKS_DIR.split('/'), name, HOOK_FILE])
-      );
+      const dir = itemPath(rootDir, 'hook', name);
+      const text = readIfExists(itemPath(rootDir, 'hook', name, HOOK_FILE));
       if (text === null) {
         problems.push(`${PLUGIN_HOOKS_DIR}/${name}/${HOOK_FILE} is missing`);
       } else {
@@ -225,18 +213,13 @@ export function listPlugins({
  * @returns {{ staged: string, rel: string, hook?: HookFile }}
  */
 function stageItem({ kind, name, root, staging, label, builtins, onPath }) {
-  const rel = findItem(root, kind, name);
-  if (rel === null) {
-    throw new Error(
-      `${missingItemMessage(label, kind, name, listItems(root))}\nFix: check the ${kind} name`
-    );
-  }
-  const staged =
-    kind === 'agent'
-      ? path.join(staging, 'agents', `${name}.md`)
-      : path.join(staging, 'hooks', name);
-  const { links } = copyItem(path.join(root, rel), staged);
-  const problems = fileProblems(staged, links);
+  const { rel, staged, problems } = stageCopy({
+    root,
+    kind,
+    name,
+    staging,
+    label,
+  });
   /** @type {HookFile | undefined} */
   let hook;
   if (problems.length === 0 && kind === 'agent') {
@@ -264,12 +247,7 @@ function stageItem({ kind, name, root, staging, label, builtins, onPath }) {
 
 /** @param {HookFile} hook @param {string[]} reach */
 const hookSummary = (hook, reach) =>
-  `${reach.join(', ') || 'no harness'}: ${hook.hooks
-    .map(
-      (entry) =>
-        `${entry.event}${entry.tools ? ` (${entry.tools.join(', ')})` : ''} ${entry.run.join(' ')}`
-    )
-    .join('; ')}`;
+  `${reach.join(', ') || 'no harness'}: ${hook.hooks.map(entryLabel).join('; ')}`;
 
 /**
  * Add the named items from one source (`url` or `dir`).
@@ -413,16 +391,7 @@ export async function addPlugins({
       try {
         for (const item of ready) {
           const group = item.kind === 'agent' ? state.agents : state.hooks;
-          const dest =
-            item.kind === 'agent'
-              ? resolveUnder(rootDir, [
-                  ...PLUGIN_AGENTS_DIR.split('/'),
-                  `${item.name}.md`,
-                ])
-              : resolveUnder(rootDir, [
-                  ...PLUGIN_HOOKS_DIR.split('/'),
-                  item.name,
-                ]);
+          const dest = itemPath(rootDir, item.kind, item.name);
           if (Object.hasOwn(group, item.name)) {
             failed.push({
               kind: item.kind,
@@ -455,11 +424,10 @@ export async function addPlugins({
             },
           };
           if (item.kind === 'agent') {
-            const reach = inUse.filter((h) => AGENT_HARNESSES.includes(h));
             added.push({
               kind: 'agent',
               name: item.name,
-              line: `Added agent ${item.name} → ${reach.join(', ') || 'no harness'} (new sessions)`,
+              line: `Added agent ${item.name} → ${agentReach(inUse).join(', ') || 'no harness'} (new sessions)`,
             });
           } else {
             const hook = /** @type {HookFile} */ (item.hook);
@@ -473,7 +441,6 @@ export async function addPlugins({
           }
         }
         if (ready.some((item) => item.kind === 'agent')) {
-          writeState(rootDir, state);
           const synced = syncAgents({ rootDir, state, now });
           state.generated = synced.generated;
           for (const problem of synced.problems) log(`! ${problem}`);
@@ -518,26 +485,6 @@ export async function addPlugins({
 }
 
 /**
- * Plan a trash move for every path; throws (nothing moved) on a refusal.
- *
- * @param {string} rootDir
- * @param {string[]} paths absolute
- */
-function planAll(rootDir, paths) {
-  for (const target of paths) {
-    const secret = fs.lstatSync(target).isDirectory()
-      ? fileProblems(target, []).find((p) => p.includes('looks like a secret'))
-      : undefined;
-    if (secret) {
-      throw new Error(
-        `${relPosix(rootDir, target)} holds ${secret.split(':')[0]}, which looks like a secret; nothing was removed (the trash deletes for good after 7 days).\nFix: move that file out, or delete the folder yourself`
-      );
-    }
-    planRemoval({ rootDir, scopes: [rootDir], target, cwd: rootDir });
-  }
-}
-
-/**
  * Remove the named items. Each item is planned before anything of it moves;
  * a refused item changes nothing, and the others still go ahead.
  *
@@ -571,13 +518,7 @@ export function removePlugins({
         try {
           const state = readState(rootDir);
           const group = kind === 'agent' ? state.agents : state.hooks;
-          const source =
-            kind === 'agent'
-              ? resolveUnder(rootDir, [
-                  ...PLUGIN_AGENTS_DIR.split('/'),
-                  `${name}.md`,
-                ])
-              : resolveUnder(rootDir, [...PLUGIN_HOOKS_DIR.split('/'), name]);
+          const source = itemPath(rootDir, kind, name);
           const hasSource = Boolean(
             fs.lstatSync(source, { throwIfNoEntry: false })
           );
@@ -608,17 +549,9 @@ export function removePlugins({
             ...generated.map((file) => path.join(rootDir, file)),
             ...(hasSource ? [source] : []),
           ];
-          if (paths.length > 0) planAll(rootDir, paths);
+          for (const target of paths) planTrash(rootDir, target);
           const moved =
-            paths.length > 0
-              ? trashPaths({
-                  rootDir,
-                  scopes: [rootDir],
-                  paths,
-                  cwd: rootDir,
-                  now,
-                }).moved
-              : [];
+            paths.length > 0 ? moveToTrash(rootDir, paths, now) : [];
           delete group[name];
           if (kind === 'agent') {
             for (const file of Object.keys(state.generated)) {

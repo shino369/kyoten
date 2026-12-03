@@ -32,7 +32,12 @@ import { runIfMain } from '../module-runner.js';
 import { redactSecrets } from '../redact.js';
 import { readIfExists } from '../task/store.js';
 import { HOOK_FILE, checkHook, resolveCommand, wiredEvents } from './hooks.js';
-import { harnessesInUse, readState, resolveUnder } from './state.js';
+import {
+  errorMessage as message,
+  harnessesInUse,
+  itemPath,
+  readState,
+} from './state.js';
 
 export const ROOT_DIR = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -159,10 +164,6 @@ function writeLog(rootDir, now, entries) {
   }
 }
 
-/** @param {unknown} error */
-const message = (error) =>
-  error instanceof Error ? error.message : String(error);
-
 /**
  * Run the added hooks for one event and return what the dispatcher prints
  * (null for nothing).
@@ -229,10 +230,8 @@ export async function dispatch({
     /** @type {string} */
     let hookDir;
     try {
-      hookDir = resolveUnder(rootDir, ['plugins', 'hooks', name]);
-      const text = readIfExists(
-        resolveUnder(rootDir, ['plugins', 'hooks', name, HOOK_FILE])
-      );
+      hookDir = itemPath(rootDir, 'hook', name);
+      const text = readIfExists(itemPath(rootDir, 'hook', name, HOOK_FILE));
       if (text === null)
         throw new Error(`plugins/hooks/${name}/${HOOK_FILE} is missing`);
       const checked = checkHook(text, hookDir, { onPath: () => true });

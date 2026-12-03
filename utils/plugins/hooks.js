@@ -12,7 +12,7 @@
 import fs from 'fs';
 import path from 'path';
 import { HOOKS } from '../harness/hooks.js';
-import { HARNESSES, checkName } from './state.js';
+import { HARNESSES, checkName, isObject } from './state.js';
 
 export const HOOK_FILE = 'hook.json';
 export const HOOK_EVENTS = ['pre_tool', 'post_tool', 'stop'];
@@ -41,9 +41,13 @@ const SPEC_EVENTS = /** @type {Record<string, string>} */ ({
  * @typedef {{ schema: 1, name: string, description?: string, harnesses: Harness[], hooks: HookEntry[] }} HookFile
  */
 
-/** @param {unknown} value */
-const isObject = (value) =>
-  typeof value === 'object' && value !== null && !Array.isArray(value);
+/**
+ * One hook entry as shown: `pre_tool (shell) node guard.js`.
+ *
+ * @param {HookEntry} entry
+ */
+export const entryLabel = (entry) =>
+  `${entry.event}${entry.tools ? ` (${entry.tools.join(', ')})` : ''} ${entry.run.join(' ')}`;
 
 /**
  * Whether `name` is an executable file in a PATH folder.

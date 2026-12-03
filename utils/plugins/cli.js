@@ -8,6 +8,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { runIfMain } from '../module-runner.js';
 import { toPosix } from '../paths.js';
+import { entryLabel } from './hooks.js';
 import {
   addPlugins,
   listPlugins,
@@ -172,9 +173,7 @@ export function formatList(data, show) {
       );
       if ('entries' in item) {
         for (const entry of item.entries) {
-          lines.push(
-            `  ${pad('')}${entry.event}${entry.tools ? ` (${joined(entry.tools)})` : ''}  ${entry.run.join(' ')}`
-          );
+          lines.push(`  ${pad('')}${entryLabel(entry)}`);
         }
       }
       for (const problem of item.problems)
