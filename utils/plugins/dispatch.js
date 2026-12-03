@@ -1,0 +1,351 @@
+#!/usr/bin/env node
+/**
+ * The one hook entry for `kyoten plugin` hooks:
+ * `node utils/plugins/dispatch.js --event pre_tool|post_tool|stop --harness <h>`.
+ * The manifest's `plugins-*` entries (utils/harness/hooks.js) start it; it
+ * reads `.kyoten/plugins.json` and each added hook's hook.json at every event,
+ * so an edit applies at once, and runs the matching hooks in parallel, each
+ * stopped after 5 seconds and settled at that deadline.
+ *
+ * A hook gets one JSON object on stdin (`event`, `harness`, `session`, `cwd`,
+ * `root`, `tool` on tool events, `raw`). Only a `pre_tool` hook may answer,
+ * with `{ "decision": "deny", "reason": "…" }`; any deny wins and the reasons
+ * are joined. Nothing is ever added to the model's context.
+ *
+ * Fails open: an error prints nothing (agy: `{}`, as the audit hook does).
+ * Headless runs and the reviewer/verifier roles run no plugin hook. A hook
+ * that fails, times out, or prints something else is logged to
+ * `logs/<YYYYMMDD>/plugins.jsonl` (stderr redacted).
+ */
+import { spawn } from 'child_process';
+import fs from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
+import { HOOKS } from '../harness/hooks.js';
+import {
+  normalizeHookInput,
+  parseHarness,
+  toolEvent,
+} from '../harness/input.js';
+import { quietRun } from '../memory/extract-env.js';
+import { runIfMain } from '../module-runner.js';
+import { redactSecrets } from '../redact.js';
+import { readIfExists } from '../task/store.js';
+import { HOOK_FILE, checkHook, resolveCommand, wiredEvents } from './hooks.js';
+import { harnessesInUse, readState, resolveUnder } from './state.js';
+
+export const ROOT_DIR = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  '..',
+  '..'
+);
+export const LOG_FILE = 'plugins.jsonl';
+export const HOOK_TIMEOUT_MS = 5000;
+const MAX_STDOUT = 64 * 1024;
+const STDERR_TAIL = 2000;
+const TOOL_EVENTS = new Set(['pre_tool', 'post_tool']);
+
+/**
+ * @typedef {import('./state.js').Harness} Harness
+ * @typedef {import('../harness/hooks.js').HookSpec} HookSpec
+ * @typedef {{ stdout: string, stderr: string, status?: number | null, signal?: string | null, timedOut?: boolean, error?: string }} RunResult
+ */
+
+/**
+ * What the dispatcher prints when no hook denies: nothing, except `{}` for
+ * agy (the no-op the audit hook prints there).
+ *
+ * @param {Harness} harness
+ * @returns {string | null}
+ */
+export function noopOutput(harness) {
+  return harness === 'agy' ? '{}' : null;
+}
+
+/**
+ * Run one hook: write the payload to its stdin, collect its output, and
+ * settle at `timeoutMs` whether or not it has exited (it is killed).
+ *
+ * @param {{ command: string, args: string[], cwd: string, input: string, timeoutMs: number, env: NodeJS.ProcessEnv, spawnFn: typeof spawn }} options
+ * @returns {Promise<RunResult>}
+ */
+function runHook({ command, args, cwd, input, timeoutMs, env, spawnFn }) {
+  return new Promise((resolve) => {
+    let stdout = '';
+    let stderr = '';
+    let settled = false;
+    /** @param {Partial<RunResult>} result */
+    const settle = (result) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve({ stdout, stderr, ...result });
+    };
+    /** @type {import('child_process').ChildProcessWithoutNullStreams | undefined} */
+    let child;
+    const timer = setTimeout(() => {
+      child?.kill('SIGKILL');
+      settle({ timedOut: true });
+    }, timeoutMs);
+    try {
+      child = spawnFn(command, args, {
+        cwd,
+        env,
+        stdio: ['pipe', 'pipe', 'pipe'],
+        windowsHide: true,
+      });
+    } catch (error) {
+      // spawn throws at once for some inputs (EINVAL for a .cmd on Windows).
+      settle({ error: message(error) });
+      return;
+    }
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
+    child.stdout.on('data', (chunk) => {
+      if (stdout.length < MAX_STDOUT) stdout += chunk;
+    });
+    child.stderr.on('data', (chunk) => {
+      stderr = (stderr + chunk).slice(-STDERR_TAIL);
+    });
+    child.on('error', (error) => settle({ error: error.message }));
+    child.on('close', (status, signal) => settle({ status, signal }));
+    // A hook that exits without reading its input must not fail the write.
+    child.stdin.on('error', () => {});
+    child.stdin.end(input);
+  });
+}
+
+/**
+ * The reason in a `pre_tool` hook's answer, or null when it is not a deny.
+ *
+ * @param {string} stdout
+ * @returns {string | null}
+ */
+function denyReason(stdout) {
+  try {
+    const answer = JSON.parse(stdout);
+    return answer?.decision === 'deny' && typeof answer.reason === 'string'
+      ? answer.reason
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Append problems to `logs/<YYYYMMDD>/plugins.jsonl`; logging never fails
+ * the dispatcher.
+ *
+ * @param {string} rootDir
+ * @param {Date} now
+ * @param {Record<string, unknown>[]} entries
+ */
+function writeLog(rootDir, now, entries) {
+  if (entries.length === 0) return;
+  try {
+    const dir = path.join(
+      rootDir,
+      'logs',
+      now.toISOString().slice(0, 10).replace(/-/g, '')
+    );
+    fs.mkdirSync(dir, { recursive: true });
+    fs.appendFileSync(
+      path.join(dir, LOG_FILE),
+      entries.map((entry) => `${JSON.stringify(entry)}\n`).join(''),
+      'utf-8'
+    );
+  } catch {
+    // fail open
+  }
+}
+
+/** @param {unknown} error */
+const message = (error) =>
+  error instanceof Error ? error.message : String(error);
+
+/**
+ * Run the added hooks for one event and return what the dispatcher prints
+ * (null for nothing).
+ *
+ * @param {{
+ *   event: string,
+ *   harness: Harness,
+ *   input: unknown,
+ *   rootDir?: string,
+ *   env?: NodeJS.ProcessEnv,
+ *   now?: Date,
+ *   timeoutMs?: number,
+ *   specs?: HookSpec[],
+ *   spawnFn?: typeof spawn,
+ * }} options
+ * @returns {Promise<string | null>}
+ */
+export async function dispatch({
+  event,
+  harness,
+  input,
+  rootDir = ROOT_DIR,
+  env = process.env,
+  now = new Date(),
+  timeoutMs = HOOK_TIMEOUT_MS,
+  specs = HOOKS,
+  spawnFn = spawn,
+}) {
+  const noop = noopOutput(harness);
+  const normalized = normalizeHookInput(input, harness);
+  if (quietRun(env, normalized.agent_type)) return noop;
+  if (!wiredEvents(harness, specs).has(event)) return noop;
+  /** @type {Record<string, unknown>[]} */
+  const logs = [];
+  const base = { at: now.toISOString(), harness, event };
+  /** @type {import('./state.js').PluginState} */
+  let state;
+  try {
+    state = readState(rootDir);
+  } catch (error) {
+    writeLog(rootDir, now, [
+      { ...base, problem: 'state', detail: message(error).split('\n')[0] },
+    ]);
+    return noop;
+  }
+  if (!harnessesInUse(state).includes(harness)) return noop;
+
+  const tool = TOOL_EVENTS.has(event) ? toolEvent(normalized) : null;
+  const payload = JSON.stringify({
+    event,
+    harness,
+    session: normalized.session_id ?? null,
+    cwd: normalized.cwd ?? null,
+    root: rootDir,
+    ...(tool ? { tool } : {}),
+    raw: input,
+  });
+
+  /** @type {Array<Promise<{ hook: string, result: RunResult }>>} */
+  const runs = [];
+  for (const name of Object.keys(state.hooks)) {
+    /** @type {import('./hooks.js').HookFile | null} */
+    let hook = null;
+    /** @type {string} */
+    let hookDir;
+    try {
+      hookDir = resolveUnder(rootDir, ['plugins', 'hooks', name]);
+      const text = readIfExists(
+        resolveUnder(rootDir, ['plugins', 'hooks', name, HOOK_FILE])
+      );
+      if (text === null)
+        throw new Error(`plugins/hooks/${name}/${HOOK_FILE} is missing`);
+      const checked = checkHook(text, hookDir, { onPath: () => true });
+      if (!checked.hook) throw new Error(checked.problems.join('; '));
+      hook = checked.hook;
+    } catch (error) {
+      logs.push({
+        ...base,
+        hook: name,
+        problem: 'invalid',
+        detail: message(error).split('\n')[0],
+      });
+      continue;
+    }
+    if (!hook.harnesses.includes(harness)) continue;
+    for (const entry of hook.hooks) {
+      if (entry.event !== event) continue;
+      if (tool && !entry.tools?.includes(tool.kind)) continue;
+      const { command, args } = resolveCommand(entry.run, hookDir);
+      runs.push(
+        runHook({
+          command,
+          args,
+          cwd: hookDir,
+          input: payload,
+          timeoutMs,
+          env,
+          spawnFn,
+        }).then((result) => ({ hook: name, result }))
+      );
+    }
+  }
+
+  /** @type {string[]} */
+  const reasons = [];
+  for (const { hook, result } of await Promise.all(runs)) {
+    const stderr = redactSecrets(result.stderr.trim());
+    const problem = result.error
+      ? 'spawn'
+      : result.timedOut
+        ? 'timeout'
+        : result.status !== 0
+          ? 'exit'
+          : null;
+    if (problem) {
+      logs.push({
+        ...base,
+        hook,
+        problem,
+        ...(result.status !== undefined ? { status: result.status } : {}),
+        ...(result.signal ? { signal: result.signal } : {}),
+        ...(result.error ? { detail: redactSecrets(result.error) } : {}),
+        ...(stderr ? { stderr } : {}),
+      });
+      continue;
+    }
+    if (event !== 'pre_tool' || result.stdout.trim() === '') continue;
+    const reason = denyReason(result.stdout.trim());
+    if (reason === null) {
+      logs.push({
+        ...base,
+        hook,
+        problem: 'output',
+        ...(stderr ? { stderr } : {}),
+      });
+    } else {
+      reasons.push(`[Plugin ${hook}] ${reason}`);
+    }
+  }
+  writeLog(rootDir, now, logs);
+  if (reasons.length === 0) return noop;
+  const reason = reasons.join('\n');
+  if (harness === 'agy') return JSON.stringify({ decision: 'deny', reason });
+  return JSON.stringify({
+    hookSpecificOutput: {
+      hookEventName: 'PreToolUse',
+      permissionDecision: 'deny',
+      permissionDecisionReason: reason,
+    },
+  });
+}
+
+/* c8 ignore start - stdin/stdout wiring; tested through dispatch and a spawned run */
+function main() {
+  const argv = process.argv.slice(2);
+  const harness = parseHarness(argv);
+  const at = argv.indexOf('--event');
+  const event = at >= 0 ? (argv[at + 1] ?? '') : '';
+  /** @param {string | null} output */
+  const finish = (output) => {
+    if (output === null) process.exit(0);
+    process.stdout.write(output, () => process.exit(0));
+  };
+  let data = '';
+  process.stdin.setEncoding('utf-8');
+  process.stdin.on('data', (chunk) => {
+    data += chunk;
+  });
+  process.stdin.on('error', () => finish(noopOutput(harness)));
+  process.stdin.on('end', () => {
+    /** @type {unknown} */
+    let input;
+    try {
+      input = JSON.parse(data || '{}');
+    } catch {
+      finish(noopOutput(harness));
+      return;
+    }
+    dispatch({ event, harness, input }).then(finish, () =>
+      finish(noopOutput(harness))
+    );
+  });
+}
+/* c8 ignore stop */
+
+runIfMain(import.meta.url, main);
