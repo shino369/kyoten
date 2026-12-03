@@ -4,11 +4,14 @@
  */
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { runIfMain } from './module-runner.js';
-import { checkSkills } from './skills-lock.js';
+import { runIfMain } from '../../module-runner.js';
+import { printLegacyNotice } from './legacy.js';
+import { checkSkills } from './lock.js';
 
 export const ROOT_DIR = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
+  '..',
+  '..',
   '..'
 );
 
@@ -50,6 +53,7 @@ export async function main({
 
 /* c8 ignore next 8 - CLI entry point */
 runIfMain(import.meta.url, async () => {
+  printLegacyNotice('check');
   try {
     process.exit(await main());
   } catch (error) {

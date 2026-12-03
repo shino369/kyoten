@@ -15,7 +15,7 @@
 import { RTK_FLAGS, RTK_PASSTHROUGH, toolEvent } from './input.js';
 
 /**
- * @typedef {{ deny: { commands: string[][], read: string[], edit: string[] }, ask: { commands: string[][] } }} Permissions
+ * @typedef {{ deny: { commands: string[][], read: string[], edit: string[] }, ask: { commands: string[][], edit: string[] } }} Permissions
  * @typedef {{ decision: 'deny' | 'ask', reason: string }} GuardDecision
  */
 
@@ -79,7 +79,10 @@ export function readPermissions(settings) {
       read: bodies(deny, ['Read']),
       edit: bodies(deny, ['Edit', 'Write']),
     },
-    ask: { commands: bodies(ask, ['Bash']).map(commandWords) },
+    ask: {
+      commands: bodies(ask, ['Bash']).map(commandWords),
+      edit: bodies(ask, ['Edit', 'Write']),
+    },
   };
 }
 
@@ -520,8 +523,8 @@ export function guardDecision(
   ];
   const base = typeof input.cwd === 'string' ? input.cwd : projectDir;
   const cwd = event.dir ? absolute(base, event.dir, home, platform) : base;
-  /** @param {string[]} patterns @param {string} tool */
-  const protectedFile = (patterns, tool) => {
+  /** @param {string[]} patterns @param {string} tool @param {'deny' | 'ask'} [decision] */
+  const protectedFile = (patterns, tool, decision = 'deny') => {
     for (const file of event.files) {
       const full = absolute(cwd, file, home, platform);
       const targets = [full, realpath(full)];
@@ -532,15 +535,22 @@ export function guardDecision(
       );
       if (pattern) {
         return /** @type {GuardDecision} */ ({
-          decision: 'deny',
-          reason: `${file} is protected in this workspace (.claude/settings.json permissions.deny ${tool}(${pattern}); AGENTS.md §1).`,
+          decision,
+          reason:
+            decision === 'ask'
+              ? `Ask the user before editing ${file} (.claude/settings.json permissions.ask ${tool}(${pattern})).`
+              : `${file} is protected in this workspace (.claude/settings.json permissions.deny ${tool}(${pattern}); AGENTS.md §1).`,
         });
       }
     }
     return null;
   };
-  if (event.kind === 'edit')
-    return protectedFile(permissions.deny.edit, 'Edit');
+  if (event.kind === 'edit') {
+    return (
+      protectedFile(permissions.deny.edit, 'Edit') ??
+      protectedFile(permissions.ask.edit, 'Edit', 'ask')
+    );
+  }
   if (event.kind === 'read')
     return protectedFile(permissions.deny.read, 'Read');
   if (event.kind !== 'shell' || (harness !== 'dsh' && harness !== 'agy'))

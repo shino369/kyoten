@@ -9,7 +9,7 @@ import {
   readSkillsLock,
   restoreFileSnapshot,
   writeSkillsLock,
-} from '../skills-lock.js';
+} from '../lock.js';
 
 /** @type {string[]} */
 let tempDirs = [];

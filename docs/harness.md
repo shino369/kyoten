@@ -205,6 +205,12 @@ commands it loads.
 `.claude/settings.json` differ from the manifest. It never rewrites `.claude/settings.json`.
 `pnpm workspace:check` runs it, so drift is caught.
 
+Those steps change kyoten itself (tracked files, merged on update). For your own hooks and
+subagents use `pnpm plugin` instead ([plugins](plugins.md)): it keeps them in git-ignored
+`plugins/`, and the three `plugins-*` manifest entries, last in every event, run them through one
+dispatcher (`utils/plugins/dispatch.js`). `roleFiles` skips the `plugin--*` agent files it writes,
+so `pnpm harness sync` and `check` leave them alone.
+
 ### Native subagent level
 
 The level applies to `planner`, `reviewer`, `verifier`, `security-reviewer`, and
@@ -219,7 +225,8 @@ Use `pnpm harness level` to read the selected level, `pnpm harness level high` t
 inheritance, and `pnpm harness level default` to restore the shipped defaults. Start a new harness
 session after switching. The setting lives in the checkout's Git-ignored `.kyoten/harness/level`
 file. `high` modifies the tracked Claude and Codex role definitions locally. Switch back to
-`default` before a workspace update or a commit that stages role files. `pnpm harness sync`
+`default` before a commit that stages role files or a clone's `git pull`; `kyoten update` now handles
+`high` by itself (it sets the role files aside, updates, and applies the level again). `pnpm harness sync`
 reapplies the saved level after pulling changes or editing a role prompt. Use a single-line
 `model` field in the managed Claude roles.
 
@@ -280,6 +287,11 @@ these limits:
   as `pnpm --dir <repo> check`, outside the sandbox. For the same reason the `repo` in a task's
   `state.json` is trusted as `pnpm task` wrote it; an agent that edits `state.json` can change the
   verify commands as well.
+- **DSH on Windows: a hook cannot start a child process with pipes** under the default
+  `workspace-write` sandbox. Hooks follow the deployment policy (`DSH_PERMISSION_MODE`), not the
+  session preset, and the restricted token forbids creating named pipes, so the child fails with
+  `EPERM`. kyoten's plugin hooks and the memory auto-pull's git call fail open there; start DSH
+  with `DSH_PERMISSION_MODE=danger-full-access` to run them, at the cost of an unconfined agent.
 - **A file from a refused patch may still be formatted.** Codex runs its PreToolUse hooks
   together, so the formatter queues a patch's files while the guard refuses it. Formatting
   rewrites only whitespace and layout, never reads the file out, and a missing file is skipped.

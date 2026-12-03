@@ -72,6 +72,7 @@ export const COMMANDS = /** @type {const} */ ([
   'update',
   'doctor',
   'run',
+  'plugin',
   'where',
   'config',
   'reset',
@@ -197,6 +198,10 @@ Commands
   run <script> [args…]
             Run a workspace script in the home from any folder
             (pnpm <script> there): kyoten run task status
+  plugin <command> [options]
+            Your own skills, subagents, and hooks, kept across updates
+            (pnpm plugin in the home; --dir is read from where you are):
+            kyoten plugin list
   where     Print the home (the rule that chose it goes to stderr)
   config [path | get <key> | set <key> <value…> | unset <key>]
             Show or change the config file. Keys: home (a kyoten
@@ -626,6 +631,50 @@ async function commandRun(ctx, args) {
 }
 
 /**
+ * `--dir <folder>` and `--dir=<folder>` made absolute from `cwd`, so
+ * `kyoten plugin add --dir .` means the folder the user is in, not the home
+ * (where `kyoten run` would resolve it).
+ *
+ * @param {string[]} args
+ * @param {string} cwd
+ * @returns {string[]}
+ */
+export function absoluteDirArgs(args, cwd) {
+  return args.map((arg, index) => {
+    if (arg.startsWith('--dir=')) {
+      const value = arg.slice('--dir='.length);
+      return value ? `--dir=${path.resolve(cwd, value)}` : arg;
+    }
+    return index > 0 && args[index - 1] === '--dir' && arg
+      ? path.resolve(cwd, arg)
+      : arg;
+  });
+}
+
+/**
+ * `kyoten plugin <command> …`: `pnpm plugin …` in the home, with `--dir`
+ * made absolute from where it was typed. A home from before kyoten plugin
+ * gets a Fix line.
+ *
+ * @param {Context} ctx
+ * @param {string[]} args
+ * @returns {Promise<number>}
+ */
+async function commandPlugin(ctx, args) {
+  const { deps, home } = ctx;
+  requireWorkspace(ctx);
+  const pkg = JSON.parse(
+    fs.readFileSync(path.join(home.dir, 'package.json'), 'utf-8')
+  );
+  if (!pkg.scripts?.plugin) {
+    throw new Error(
+      `the home at ${home.dir} has no kyoten plugin yet.\nFix: kyoten update`
+    );
+  }
+  return commandRun(ctx, ['plugin', ...absoluteDirArgs(args, deps.cwd)]);
+}
+
+/**
  * Make sure the home exists before a launch: in a terminal, offer to create
  * it ([Y/n]); otherwise explain `kyoten init`.
  *
@@ -794,6 +843,8 @@ async function run(parsed, deps) {
       return commandDoctor(ctx, parsed.args);
     case 'run':
       return commandRun(ctx, parsed.args);
+    case 'plugin':
+      return commandPlugin(ctx, parsed.args);
     default:
       return launch(
         ctx,

@@ -18,7 +18,7 @@ import path from 'path';
 const AGENTS_DIR = '.claude/agents';
 const READ_ONLY_TOOLS = new Set(['Read', 'Grep', 'Glob']);
 const FRONTMATTER_RE = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?/;
-const LEVEL_ROLES = new Set([
+export const LEVEL_ROLES = new Set([
   'planner',
   'reviewer',
   'verifier',
@@ -212,9 +212,12 @@ export function renderAgyRole(role, source) {
 export function roleFiles(rootDir, level = 'default') {
   const dir = path.join(rootDir, AGENTS_DIR);
   if (!fs.existsSync(dir)) return [];
+  // plugin--* files belong to kyoten plugin (utils/plugins/agents.js).
+  const isRole = (/** @type {string} */ name) =>
+    name.endsWith('.md') && !name.startsWith('plugin--');
   return fs
     .readdirSync(dir)
-    .filter((name) => name.endsWith('.md'))
+    .filter(isRole)
     .sort()
     .flatMap((name) => {
       const content = fs.readFileSync(path.join(dir, name), 'utf-8');
@@ -274,7 +277,7 @@ function claudeModelField(content, file) {
 }
 
 /** @param {string} file @param {string} content @param {string} model */
-function claudeRoleEdit(file, content, model) {
+export function claudeRoleEdit(file, content, model) {
   const field = claudeModelField(content, file);
   if (!field) throw new Error(`Missing role frontmatter in ${file}`);
   const modelLine = `model: ${model}`;

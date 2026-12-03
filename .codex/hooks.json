@@ -78,6 +78,11 @@
             "type": "command",
             "command": "node \"$(git rev-parse --show-toplevel)/.claude/hooks/auto_format.js\" --harness codex",
             "timeout": 30
+          },
+          {
+            "type": "command",
+            "command": "node \"$(git rev-parse --show-toplevel)/utils/plugins/dispatch.js\" --event pre_tool --harness codex",
+            "timeout": 10
           }
         ]
       }
@@ -107,6 +112,16 @@
             "timeout": 30
           }
         ]
+      },
+      {
+        "matcher": "Bash|apply_patch",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$(git rev-parse --show-toplevel)/utils/plugins/dispatch.js\" --event post_tool --harness codex",
+            "timeout": 10
+          }
+        ]
       }
     ],
     "PreCompact": [
@@ -132,6 +147,11 @@
             "type": "command",
             "command": "node \"$(git rev-parse --show-toplevel)/utils/memory/language_guard.js\" --harness codex",
             "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "node \"$(git rev-parse --show-toplevel)/utils/plugins/dispatch.js\" --event stop --harness codex",
+            "timeout": 10
           }
         ]
       }

@@ -46,7 +46,7 @@ Everything above (AGENTS.md) applies. These notes cover only what is specific to
   `pnpm harness sync`; `pnpm harness check` catches drift. The git hooks from
   `pnpm workspace:setup` cover every harness.
 - **Skills:** Claude Code discovers skills through the `.claude/skills/<name>` links into
-  `.agents/skills/`. If a skill is missing, run `pnpm skills:link` and restart the session.
+  `.agents/skills/`. If a skill is missing, run `pnpm plugin sync` and restart the session.
 - **Workflows** (`.claude/workflows/`, run only when the user asks for a workflow):
   `review-changes` (per-dimension review + adversarial verify), `implement-plan` (the task's todo
   steps in parallel worktrees in dependency order, merged into `wf/<task>`, then the `verifier`

@@ -245,3 +245,10 @@ pip-log.txt
 
 # .claude/skills/ only holds links into .agents/skills/ (pnpm workspace:setup)
 /.claude/skills/
+
+# kyoten plugin (pnpm plugin): your own agents and hooks, and the agent files
+# it writes for each harness
+/plugins/
+/.claude/agents/plugin--*
+/.codex/agents/plugin--*
+/.agents/agents/plugin--*

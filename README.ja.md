@@ -21,7 +21,7 @@
 - **📝 タスクの継続性とクリーンコンテキスト・レビュー (`pnpm task`)** — セッションごとのアクティブタスク管理 (`plan.md`, `state.json`, `NOTES.md`)、ステップ間の依存関係、検証ゲート、独立した 2 ラウンドのレビュー＋トリアージループを備えています。
 - **🧠 個人メモリ・パーソナライゼーション・E2EE 同期 (`pnpm memory`, `pnpm sync`)** — git 管理外のローカルメモリ機能です。コアブロック注入、プロンプト／失敗時の想起、マルチエージェントによるバックグラウンド抽出・統合、エージェントの口調カスタマイズ (`pnpm memory personalize`)、およびオプトインのマシン間 E2EE Git Vault 同期 (`docs/sync.md`) に対応しています。
 - **🚀 マルチエージェント・オーケストレーション (`pnpm agent`, `pnpm loop`, `pnpm swarm`)** — 別のエージェントにヘッドレスでセカンドオピニオンを求めたり、git worktree 内で無人実行の修正・レビューループを回したり、実行可能なステップをクリーンなコンテキストで複数 worktree に並列展開したりできます。
-- **🧩 モジュラーなスキルエコシステム (`skills-lock.json`)** — リポジトリ管理下のワークスペーススキルに加え、ロックファイルで固定された外部スキル（[`shino369/kyoten-skills`](https://github.com/shino369/kyoten-skills) のポータブルスキルを含む）を `pnpm skills:install`、`pnpm skills:check`、`pnpm skills:link` でスマートに管理します。
+- **🧩 モジュラーなスキルエコシステム (`skills-lock.json`)** — リポジトリ管理下のワークスペーススキルに加え、ロックファイルで固定された外部スキル（[`shino369/kyoten-skills`](https://github.com/shino369/kyoten-skills) のポータブルスキルを含む）を `pnpm plugin` で管理します。自作のサブエージェントやフックもアップデート後まで保持されます。
 - **🛡️ 組み込みガードレールと品質ゲート (`pnpm check`)** — シークレット保護、取り消し可能な削除 (`pnpm task rm`)、サプライチェーン強化、全ハーネス共通の git フック、TypeScript の型チェック、ESLint、Prettier、カバレッジの下限を 95% に設定した Vitest を統合しています。
 
 > 📖 すべてのコマンドとフラグを確認したい場合は、自動生成された [CLI リファレンス](docs/cli.md) およびアーキテクチャ全体を解説した [docs/harness.md](docs/harness.md) をご覧ください。
@@ -124,7 +124,7 @@ pnpm check
 └── ...
 ```
 
-外部スキルは git にコミットされません。`pnpm skills:install` を実行すると、`skills-lock.json` の推奨セットが `.agents/skills/`（git 管理外）にインストールされるため、自分のマシンに何を導入するかを手元で管理できます。
+外部スキルは git にコミットされません。`pnpm plugin sync` を実行すると、`skills-lock.json` の推奨セットが `.agents/skills/`（git 管理外）にインストールされるため、自分のマシンに何を導入するかを手元で管理できます。
 
 ## 🤖 対応ハーネスとオーケストレーション
 
@@ -217,7 +217,7 @@ pnpm memory export                  # checksummed .tar.gz backup; restore via im
 
 ### 📦 外部スキル (`skills-lock.json`)
 
-外部スキルはコミットされません。`pnpm skills:install` で推奨セットをインストールすると、各スキルは git 管理外の `.agents/skills/` にローカル配置されます。取得元とハッシュは `skills-lock.json` に固定されており、各リポジトリ独自のライセンスが適用されます。
+外部スキルはコミットされません。`pnpm plugin sync` で推奨セットをインストールすると、各スキルは git 管理外の `.agents/skills/` にローカル配置されます。取得元とハッシュは `skills-lock.json` に固定されており、各リポジトリ独自のライセンスが適用されます。
 
 #### ✨ Kyoten Skills ([shino369/kyoten-skills](https://github.com/shino369/kyoten-skills), MIT)
 
@@ -229,7 +229,7 @@ pnpm memory export                  # checksummed .tar.gz backup; restore via im
 | `security-update`       | `dependencies` | リリース経過日数チェック付きの CVE・監査パッチ適用。                                 |
 | `translation-expertise` | `translation`  | EN ↔ JA ↔ zh-TW のハウススタイル、1:1 構造一致、台湾華語・日本語の用語トラップ対策。 |
 
-オプトイン (`creative/*`、`skills-lock.json` には含まれません — `skills-lock.json` を変更せずにローカル導入するには `pnpm skills:add shino369/kyoten-skills --skill <name>` を実行):
+オプトイン (`creative/*`、`skills-lock.json` には含まれません — `skills-lock.json` を変更せずにローカル導入するには `pnpm plugin add --url shino369/kyoten-skills --skill <name>` を実行):
 
 | スキル                   | カテゴリ   | 概要                                                                                                                                                                                                                           |
 | ------------------------ | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -273,20 +273,21 @@ pnpm memory export                  # checksummed .tar.gz backup; restore via im
 外部スキルは**コミットされません**。Vercel の [`skills` CLI](https://github.com/vercel-labs/skills)（[skills.sh](https://skills.sh) エコシステム）を使って、`skills-lock.json` から推奨セットをインストールします：
 
 ```bash
-pnpm skills:install                                     # install everything in skills-lock.json (+ skills-lock.local.json)
-pnpm skills:install --skip <name>                       # skip optional skills
+pnpm plugin sync                                        # install everything in both skills locks, link skills, re-write plugin agents
+pnpm plugin add --url <owner/repo> --skill <name>...    # install opt-in skills locally (skills-lock.local.json)
+pnpm plugin add --dir <folder> --agent <name> --hook <name>  # your own subagents and hooks (docs/plugins.md)
+pnpm plugin list                                        # skills, agents, and hooks, and where each reaches
+pnpm plugin remove --skill <name>                       # uninstall (moved to tasks/.trash/ for 7 days)
 pnpm skills:install --only <name>                       # install only the named skills (comma-separated)
-pnpm skills:add <owner/repo> --skill <name>...          # install opt-in skills locally (skills-lock.local.json)
 pnpm skills:update                                      # update installed skills
 pnpm skills:check                                       # verify lock entries are installed
-pnpm skills:link                                        # (re)link .agents/skills into .claude/skills
 ```
 
-インストールには skills.sh のデフォルトレイアウト (`--agent claude-code codex`) を使用します。実ファイルは `.agents/skills/<name>/`（Codex と Antigravity がネイティブに参照）に配置され、`.claude/skills/<name>` にはそこへの相対シンボリックリンクが作成されます。`skills:link` はプロジェクト固有スキルにも同様のリンクを作成し、旧来のコピー方式からの移行、不要リンクの削除を行い、Windows ではディレクトリジャンクションへフォールバックします。外部スキルは git の追跡対象外のままにし、デフォルトスキルを変更した場合のみ `skills-lock.json` をコミットしてください。`skills:check` は、`skills-lock.json`（および存在する場合は git 管理外の `skills-lock.local.json`）内のすべてのエントリがインストールされており、それぞれのフロントマター名と一致しているかを検証します。
+インストールには skills.sh のデフォルトレイアウト (`--agent claude-code codex`) を使用します。実ファイルは `.agents/skills/<name>/`（Codex と Antigravity がネイティブに参照）に配置され、`.claude/skills/<name>` にはそこへの相対シンボリックリンクが作成されます。`pnpm plugin sync`（旧 `skills:link`）はプロジェクト固有スキルにも同様のリンクを作成し、旧来のコピー方式からの移行、不要リンクの削除を行い、Windows ではディレクトリジャンクションへフォールバックします。外部スキルは git の追跡対象外のままにし、デフォルトスキルを変更した場合のみ `skills-lock.json` をコミットしてください。`skills:check` は、`skills-lock.json`（および存在する場合は git 管理外の `skills-lock.local.json`）内のすべてのエントリがインストールされており、それぞれのフロントマター名と一致しているかを検証します。
 
 ロックファイル内のハッシュは取得元スナップショットのハッシュであり、インストール済みコピーからは再現できないため、内容の変更は `git diff` で確認してください。Windows では、アップストリームのクラッシュにより `skills:update` が更新成功後に終了コード 127 で終了する場合があります。失敗と判断する前にファイルが更新されているか確認してください。
 
-追跡中の `skills-lock.json` を変更せずにオプトインスキルをローカル追加するには、`pnpm skills:add <owner/repo> --skill <name>` を実行します。追加エントリは git 管理外の `skills-lock.local.json` に記録され、`skills-lock.json` は元の状態に戻されたうえで `pnpm skills:link` まで自動実行されます（`skills-lock.json` に残したい場合は `--tracked` を付けてください）。
+追跡中の `skills-lock.json` を変更せずにオプトインスキルをローカル追加するには、`pnpm plugin add --url <owner/repo> --skill <name>` を実行します。追加エントリは git 管理外の `skills-lock.local.json` に記録され、`skills-lock.json` は元の状態に戻されたうえでスキルがリンクされます。自作のサブエージェントやフックも `pnpm plugin` で追加でき、`kyoten update` 後も保持されます（[docs/plugins.md](docs/plugins.md) を参照）。`pnpm skills:add`、`skills:install`、`skills:link` はこのリリースではまだ使え、代わりとなる `pnpm plugin` コマンドを表示します（`skills-lock.json` に残したい場合は `skills:add --tracked`）。
 
 ### 🔧 スキルのランタイム要件
 

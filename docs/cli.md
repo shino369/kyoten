@@ -11,6 +11,7 @@ Run `pnpm docs:cli` to refresh this reference from the workspace CLI help. Run `
 - [`pnpm kyoten`](#pnpm-kyoten)
 - [`pnpm loop`](#pnpm-loop)
 - [`pnpm memory`](#pnpm-memory)
+- [`pnpm plugin`](#pnpm-plugin)
 - [`pnpm skills:add`](#pnpm-skillsadd)
 - [`pnpm skills:install`](#pnpm-skillsinstall)
 - [`pnpm skills:link`](#pnpm-skillslink)
@@ -94,6 +95,10 @@ Commands
   run <script> [args…]
             Run a workspace script in the home from any folder
             (pnpm <script> there): kyoten run task status
+  plugin <command> [options]
+            Your own skills, subagents, and hooks, kept across updates
+            (pnpm plugin in the home; --dir is read from where you are):
+            kyoten plugin list
   where     Print the home (the rule that chose it goes to stderr)
   config [path | get <key> | set <key> <value…> | unset <key>]
             Show or change the config file. Keys: home (a kyoten
@@ -298,6 +303,29 @@ Options
   --message <text>, -m <text>   Reason for rm
   --json                       Machine-readable output
   --help, -h                   Show this help (also pnpm memory help)
+```
+
+## `pnpm plugin`
+
+```text
+Usage: kyoten plugin <command> [options]      (pnpm plugin … inside the workspace)
+
+Your own skills, subagents, and hooks for every harness, kept across kyoten updates.
+
+Commands
+  list [--skill|--agent|--hook]          What is installed, where it reaches, and problems
+  add (--url <repo> | --dir <folder>) [--skill <name>…] [--agent <name>…] [--hook <name>…]
+                                         Install items from a git URL (or owner/repo) or a folder
+  remove [--skill <name>…] [--agent <name>…] [--hook <name>…]
+                                         Uninstall items (folders go to tasks/.trash/ for 7 days)
+  harness <claude,codex,dsh,agy>|all     The harnesses you use; agent files follow
+  sync                                   Install missing skills, link them, re-write agent files
+
+Options
+  --json      Machine-readable output
+  --help, -h  Show this help
+
+Items run with your rights, like any hook. Formats and examples: docs/plugins.md.
 ```
 
 ## `pnpm skills:add`

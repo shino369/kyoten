@@ -20,6 +20,7 @@ import {
   stepSkills,
   stepTools,
   stepHarness,
+  stepPlugins,
   stepHarnessAgents,
 } from '../workspace-setup.js';
 
@@ -63,6 +64,12 @@ function makeDeps(overrides = {}) {
       ]),
     },
     harness: vi.fn(() => 0),
+    syncPluginAgents: vi.fn(() => ({
+      generated: {},
+      actions: [],
+      problems: [],
+      changed: false,
+    })),
     env: {},
     homedir: () => '/home/u',
     readFile: vi.fn(() => {
@@ -208,7 +215,7 @@ describe('stepLinks', () => {
     const deps = makeDeps({ linkSkills: vi.fn(() => problem) });
     expect(stepLinks(opts(['--check']), deps)).toMatchObject({
       status: 'fail',
-      fix: 'pnpm skills:link',
+      fix: 'pnpm plugin sync',
     });
   });
 
@@ -236,7 +243,7 @@ describe('stepSkills', () => {
     const deps = makeDeps({ installSkills: vi.fn(async () => 1) });
     expect(await stepSkills(opts(), deps)).toMatchObject({
       status: 'warn',
-      fix: expect.stringContaining('pnpm skills:install'),
+      fix: expect.stringContaining('pnpm plugin sync'),
     });
   });
 
@@ -265,7 +272,7 @@ describe('stepSkills', () => {
     });
     expect(await stepSkills(opts(['--check']), deps)).toMatchObject({
       status: 'warn',
-      fix: 'pnpm skills:install --only tdd,code-review',
+      fix: 'pnpm plugin sync (needs network access to GitHub)',
     });
   });
 });
@@ -881,6 +888,7 @@ describe('runSteps', () => {
       'tools',
       'harness',
       'harness-codex',
+      'plugins',
     ]);
     expect(deps.linkSkills).toHaveBeenCalledTimes(2);
   });
@@ -989,5 +997,87 @@ describe('main', () => {
     const log = vi.fn();
     expect(await main({ argv: ['--help'], deps: { log } })).toBe(0);
     expect(log).toHaveBeenCalledWith(HELP);
+  });
+});
+
+describe('stepPlugins', () => {
+  const result = (/** @type {object} */ extra = {}) => ({
+    generated: { '.claude/agents/plugin--a.md': { agent: 'a', sha256: 'x' } },
+    actions: [],
+    problems: [],
+    changed: false,
+    ...extra,
+  });
+
+  test('should report the plugin agent files', () => {
+    const deps = makeDeps({ syncPluginAgents: vi.fn(() => result()) });
+    expect(stepPlugins(parseArgs([]), deps)).toEqual({
+      id: 'plugins',
+      status: 'ok',
+      detail: '1 plugin agent file(s)',
+    });
+    expect(deps.syncPluginAgents).toHaveBeenCalledWith({
+      rootDir: '/repo',
+      dryRun: false,
+    });
+  });
+
+  test('should say what it changed', () => {
+    const deps = makeDeps({
+      syncPluginAgents: vi.fn(() =>
+        result({ changed: true, actions: [{ file: 'x', action: 'wrote' }] })
+      ),
+    });
+    expect(stepPlugins(parseArgs([]), deps)).toMatchObject({
+      status: 'done',
+      detail: '1 plugin agent file(s), 1 change(s)',
+    });
+  });
+
+  test('should warn in a check when files are out of date', () => {
+    const deps = makeDeps({
+      syncPluginAgents: vi.fn(() =>
+        result({ changed: true, actions: [{ file: 'x', action: 'wrote' }] })
+      ),
+    });
+    expect(stepPlugins(parseArgs(['--check']), deps)).toEqual({
+      id: 'plugins',
+      status: 'warn',
+      detail: '1 plugin agent file(s) out of date',
+      fix: 'pnpm plugin sync',
+    });
+    expect(deps.syncPluginAgents).toHaveBeenCalledWith({
+      rootDir: '/repo',
+      dryRun: true,
+    });
+  });
+
+  test('should warn about problems', () => {
+    const deps = makeDeps({
+      syncPluginAgents: vi.fn(() =>
+        result({ problems: ['agent x: bad.\nFix: edit it'] })
+      ),
+    });
+    expect(stepPlugins(parseArgs([]), deps)).toMatchObject({
+      status: 'warn',
+      detail: 'agent x: bad.',
+      fix: 'pnpm plugin sync',
+    });
+  });
+
+  test('should warn instead of failing when the sync throws', () => {
+    const deps = makeDeps({
+      syncPluginAgents: vi.fn(() => {
+        throw new Error(
+          '.kyoten/plugins.json is not valid (not JSON).\nFix: x'
+        );
+      }),
+    });
+    expect(stepPlugins(parseArgs([]), deps)).toEqual({
+      id: 'plugins',
+      status: 'warn',
+      detail: '.kyoten/plugins.json is not valid (not JSON).',
+      fix: 'pnpm plugin sync',
+    });
   });
 });

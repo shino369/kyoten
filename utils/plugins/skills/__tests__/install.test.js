@@ -8,8 +8,8 @@ import {
   installSkills,
   main,
   parseArgs,
-} from '../skills-install.js';
-import { LOCAL_LOCK_FILE } from '../skills-lock.js';
+} from '../install.js';
+import { LOCAL_LOCK_FILE } from '../lock.js';
 
 /** @type {string[]} */
 let tempDirs = [];

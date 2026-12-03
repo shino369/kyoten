@@ -9,8 +9,8 @@ import {
   listSkills,
   main,
   parseArgs,
-} from '../skills-link.js';
-import { LINK_KINDS, linkDir } from './support/links.js';
+} from '../link.js';
+import { LINK_KINDS, linkDir } from '../../../__tests__/support/links.js';
 
 /** @param {string} text */
 const escape = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -438,7 +438,7 @@ describe('main', () => {
     });
 
     expect(code).toBe(1);
-    expect(lines.at(-1)).toBe('1 problem(s). Fix: pnpm skills:link');
+    expect(lines.at(-1)).toBe('1 problem(s). Fix: pnpm plugin sync');
   });
 
   test('should fail on conflicts with a resolve hint', () => {
@@ -450,7 +450,7 @@ describe('main', () => {
 
     expect(code).toBe(1);
     expect(lines.at(-1)).toBe(
-      '1 problem(s). Resolve the conflicts above, then re-run pnpm skills:link.'
+      '1 problem(s). Resolve the conflicts above, then run pnpm plugin sync.'
     );
   });
 });

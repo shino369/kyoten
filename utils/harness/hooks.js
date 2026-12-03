@@ -37,6 +37,53 @@ const AGY_TOOL_EVENTS = new Set(['PreToolUse', 'PostToolUse']);
  * @typedef {Record<string, Record<string, CommandHook[] | HookGroup[]>>} AgyHooksConfig
  */
 
+/** Claude Code tools a plugin tool hook sees (shell, edit, read). */
+export const PLUGIN_CLAUDE_TOOL_MATCHER =
+  'Bash|Edit|Write|MultiEdit|NotebookEdit|Read';
+/** DSH tools a plugin tool hook sees: the guard's list. */
+export const PLUGIN_DSH_TOOL_MATCHER =
+  'bash|pwsh|read|edit|write|apply_patch|str_replace_editor';
+
+/**
+ * The fixed entries that run `kyoten plugin` hooks (utils/plugins/dispatch.js),
+ * one per plugin event. They go last in HOOKS, so every existing entry keeps
+ * its position (Codex keys hook trust by position). agy gets only
+ * PostToolUse: how it combines a second PreToolUse or Stop handler with the
+ * guard and the task loop is unverified.
+ *
+ * @type {HookSpec[]}
+ */
+export const PLUGIN_HOOKS = [
+  {
+    id: 'plugins-pre-tool',
+    script: 'utils/plugins/dispatch.js',
+    args: ['--event', 'pre_tool'],
+    timeout: 10,
+    claude: [{ event: 'PreToolUse', matcher: PLUGIN_CLAUDE_TOOL_MATCHER }],
+    codex: [{ event: 'PreToolUse', matcher: 'Bash|apply_patch' }],
+    dsh: [{ event: 'PreToolUse', matcher: PLUGIN_DSH_TOOL_MATCHER }],
+  },
+  {
+    id: 'plugins-post-tool',
+    script: 'utils/plugins/dispatch.js',
+    args: ['--event', 'post_tool'],
+    timeout: 10,
+    claude: [{ event: 'PostToolUse', matcher: PLUGIN_CLAUDE_TOOL_MATCHER }],
+    codex: [{ event: 'PostToolUse', matcher: 'Bash|apply_patch' }],
+    dsh: [{ event: 'PostToolUse', matcher: PLUGIN_DSH_TOOL_MATCHER }],
+    agy: [{ event: 'PostToolUse', matcher: AGY_GUARD_MATCHER }],
+  },
+  {
+    id: 'plugins-stop',
+    script: 'utils/plugins/dispatch.js',
+    args: ['--event', 'stop'],
+    timeout: 10,
+    claude: [{ event: 'Stop' }],
+    codex: [{ event: 'Stop' }],
+    dsh: [{ event: 'Stop' }],
+  },
+];
+
 /** @type {HookSpec[]} */
 export const HOOKS = [
   {
@@ -177,6 +224,8 @@ export const HOOKS = [
     ],
     agy: [{ event: 'PostToolUse', matcher: AGY_EDIT_MATCHER }],
   },
+  // Last, so every entry above keeps its position (Codex hook trust).
+  ...PLUGIN_HOOKS,
 ];
 
 /**

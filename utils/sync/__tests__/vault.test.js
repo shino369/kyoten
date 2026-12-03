@@ -68,6 +68,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   fs.rmSync(tmp, { recursive: true, force: true });
 });
 
@@ -3707,6 +3708,10 @@ describe('sync vault', { timeout: 30_000 }, () => {
   });
 
   test('should handle unpushed legacy notes, promoted machine notes, cross-vault migration, consecutive undo, and local artifact deletion across re-keying and sync', () => {
+    // The test passes fixed times to sync calls, but init and enrollment use the
+    // clock; pin it to the same morning so the run does not depend on today.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-01T08:00:00.000Z'));
     const vault1 = makeBareVault('r3-v1.git');
     const vault2 = makeBareVault('r3-v2.git');
     const owner = makeWorkspace('r3-owner');
