@@ -697,6 +697,8 @@ describe('the committed rules', () => {
       'pnpm plugin add --url a/b --hook x',
       'kyoten plugin add --dir . --agent y',
       'node utils/plugins/cli.js add --dir . --hook x',
+      'pnpm run plugin add --dir . --hook x',
+      'kyoten run plugin add --dir . --hook x',
     ]) {
       expect(
         guardDecision(

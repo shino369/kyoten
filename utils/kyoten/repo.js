@@ -159,11 +159,11 @@ export function updateBlocker({
     ],
     { env: clean }
   );
-  const paths = changed
-    .split('\0')
-    .filter(Boolean)
-    .map((entry) => entry.slice(3));
-  if (paths.length > 0 && !tolerate?.(paths)) {
+  const entries = changed.split('\0').filter(Boolean);
+  const paths = entries.map((entry) => entry.slice(3));
+  // Only unstaged changes may be set aside: the checkout would drop a staged one.
+  const staged = entries.some((entry) => entry[0] !== ' ');
+  if (paths.length > 0 && (staged || !tolerate?.(paths))) {
     return `${home} has uncommitted changes to tracked files.\nFix: commit or stash them, then run kyoten update again`;
   }
   return null;

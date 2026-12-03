@@ -297,6 +297,26 @@ describe('dispatch', () => {
     ]);
   });
 
+  test('should not wait for a process the hook leaves running', async () => {
+    addHook('daemon', {
+      hooks: [
+        {
+          event: 'pre_tool',
+          script: `require('child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 3000)'], { stdio: 'inherit' }).unref();\nprocess.stdout.write(JSON.stringify({ decision: 'deny', reason: 'kept' }));`,
+        },
+      ],
+    });
+    const started = Date.now();
+    const output = JSON.parse(
+      /** @type {string} */ (await run({ timeoutMs: 2000 }))
+    );
+    expect(output.hookSpecificOutput.permissionDecisionReason).toBe(
+      '[Plugin daemon] kept'
+    );
+    expect(Date.now() - started).toBeLessThan(1500);
+    expect(logLines()).toEqual([]);
+  });
+
   test('should run a .cmd hook through cmd.exe on Windows', async () => {
     addHook('win', { hooks: [{ event: 'pre_tool', script: '' }] });
     const dir = path.join(root, 'plugins', 'hooks', 'win');

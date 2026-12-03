@@ -118,6 +118,13 @@ describe('parseArgs', () => {
     }
   );
 
+  test('should want the command before its options', () => {
+    expect(() => parseArgs(['--json', 'add', '--dir', '.'])).toThrow(
+      /Put the command first[\s\S]*Fix: kyoten plugin help/
+    );
+    expect(parseArgs(['--help']).help).toBe(true);
+  });
+
   test('should refuse an unknown option', () => {
     expect(() => parseArgs(['list', '--nope'])).toThrow(
       /Unknown option --nope[\s\S]*Fix: kyoten plugin help/

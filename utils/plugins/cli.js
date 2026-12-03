@@ -86,6 +86,16 @@ export function parseArgs(argv) {
       arg.startsWith('--') && arg.includes('=')
         ? [arg.slice(0, arg.indexOf('=')), arg.slice(arg.indexOf('=') + 1)]
         : [arg, undefined];
+    // Command first, so the ask rules for `plugin add` see it.
+    if (
+      !parsed.command &&
+      arg.startsWith('-') &&
+      !/^(?:--help|-h)$/.test(arg)
+    ) {
+      throw new Error(
+        `Put the command first: kyoten plugin <command> [options].\n${FIX_HELP}`
+      );
+    }
     if (flag === '--json') {
       parsed.json = true;
     } else if (flag === '--help' || flag === '-h') {

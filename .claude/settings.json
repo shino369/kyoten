@@ -35,6 +35,8 @@
       "Bash(pnpm plugin add:*)",
       "Bash(kyoten plugin add:*)",
       "Bash(node utils/plugins/cli.js add:*)",
+      "Bash(pnpm run plugin add:*)",
+      "Bash(kyoten run plugin add:*)",
       "Edit(./plugins/**)",
       "Edit(./.kyoten/plugins.json)"
     ],

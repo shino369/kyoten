@@ -285,6 +285,7 @@ describe('Codex role files', () => {
     const names = fs
       .readdirSync(path.join(ROOT_DIR, '.claude/agents'))
       .filter((f) => f.endsWith('.md'))
+      .filter((f) => !f.startsWith('plugin--'))
       .map((f) => `.codex/agents/${f.replace(/\.md$/, '.toml')}`);
     expect(files.map((f) => f.file).sort()).toEqual(names.sort());
     expect(

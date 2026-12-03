@@ -49,6 +49,9 @@ export const LOG_FILE = 'plugins.jsonl';
 export const HOOK_TIMEOUT_MS = 5000;
 const MAX_STDOUT = 64 * 1024;
 const STDERR_TAIL = 2000;
+// After a hook exits, how long to wait for its pipes: a process it left
+// running can hold them open until the deadline.
+const EXIT_GRACE_MS = 250;
 const TOOL_EVENTS = new Set(['pre_tool', 'post_tool']);
 
 /**
@@ -92,11 +95,14 @@ function runHook({
     let stdout = '';
     let stderr = '';
     let settled = false;
+    /** @type {NodeJS.Timeout | undefined} */
+    let grace;
     /** @param {Partial<RunResult>} result */
     const settle = (result) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      clearTimeout(grace);
       resolve({ stdout, stderr, ...result });
     };
     /** @type {import('child_process').ChildProcessWithoutNullStreams | undefined} */
@@ -128,6 +134,9 @@ function runHook({
       stderr = (stderr + chunk).slice(-STDERR_TAIL);
     });
     child.on('error', (error) => settle({ error: error.message }));
+    child.on('exit', (status, signal) => {
+      grace = setTimeout(() => settle({ status, signal }), EXIT_GRACE_MS);
+    });
     child.on('close', (status, signal) => settle({ status, signal }));
     // A hook that exits without reading its input must not fail the write.
     child.stdin.on('error', () => {});

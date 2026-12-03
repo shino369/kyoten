@@ -514,6 +514,19 @@ describe('updateHome with harness level high', () => {
     expect(status(home)).toContain(planner);
   });
 
+  test('should refuse a staged change to a managed file', () => {
+    const { home, high } = highHome();
+    put(home, planner, `${high[planner]}staged\n`);
+    git(['add', planner], home);
+    put(home, planner, high[planner]);
+    const { run } = withSync();
+
+    expect(() =>
+      updateHome({ home, source: sourceAt(second), log: vi.fn(), run })
+    ).toThrow(refused);
+    expect(git(['diff', '--cached', '--name-only'], home)).toContain(planner);
+  });
+
   test('should refuse an edit in a role body', () => {
     const { home, high } = highHome();
     put(home, planner, `${high[planner]}more\n`);
