@@ -31,7 +31,26 @@
       "Bash(killall:*)",
       "Bash(git push:*)",
       "Bash(git rebase:*)",
-      "Bash(git merge:*)"
+      "Bash(git merge:*)",
+      "Bash(pnpm plugin add:*)",
+      "Bash(kyoten plugin add:*)",
+      "Bash(node utils/plugins/cli.js add:*)",
+      "Bash(pnpm run plugin add:*)",
+      "Bash(kyoten run plugin add:*)",
+      "Bash(pnpm plugin remove:*)",
+      "Bash(kyoten plugin remove:*)",
+      "Bash(node utils/plugins/cli.js remove:*)",
+      "Bash(pnpm run plugin remove:*)",
+      "Bash(kyoten run plugin remove:*)",
+      "Bash(pnpm plugin harness:*)",
+      "Bash(kyoten plugin harness:*)",
+      "Bash(node utils/plugins/cli.js harness:*)",
+      "Bash(pnpm run plugin harness:*)",
+      "Bash(kyoten run plugin harness:*)",
+      "Bash(pnpm skills:add:*)",
+      "Edit(./plugins/**)",
+      "Edit(./.kyoten/plugins.json)",
+      "Edit(./skills-lock.local.json)"
     ],
     "deny": [
       "Read(./.env)",
@@ -159,6 +178,11 @@
             "type": "command",
             "command": "node \"$CLAUDE_PROJECT_DIR\"/utils/memory/language_guard.js --harness claude",
             "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "node \"$CLAUDE_PROJECT_DIR\"/utils/plugins/dispatch.js --event stop --harness claude",
+            "timeout": 10
           }
         ]
       }
@@ -204,6 +228,16 @@
             "timeout": 30
           }
         ]
+      },
+      {
+        "matcher": "Bash|Edit|Write|MultiEdit|NotebookEdit|Read",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$CLAUDE_PROJECT_DIR\"/utils/plugins/dispatch.js --event post_tool --harness claude",
+            "timeout": 10
+          }
+        ]
       }
     ],
     "PreToolUse": [
@@ -214,6 +248,16 @@
             "type": "command",
             "command": "node \"$CLAUDE_PROJECT_DIR\"/utils/memory/hook.js --harness claude",
             "timeout": 5
+          }
+        ]
+      },
+      {
+        "matcher": "Bash|Edit|Write|MultiEdit|NotebookEdit|Read",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$CLAUDE_PROJECT_DIR\"/utils/plugins/dispatch.js --event pre_tool --harness claude",
+            "timeout": 10
           }
         ]
       }

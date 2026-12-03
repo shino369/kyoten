@@ -21,7 +21,7 @@
 - **📝 任務延續與乾淨脈絡審查（`pnpm task`）**——各工作階段獨立追蹤使用中任務（`plan.md`、`state.json`、`NOTES.md`），支援步驟相依性、驗證關卡，以及獨立的 2 輪審查與分流覆核循環。
 - **🧠 本機個人記憶、個人化設定與 E2EE 同步（`pnpm memory`、`pnpm sync`）**——由 Git 忽略的本機記憶系統，支援核心區塊注入、提示詞／失敗喚回、多代理背景擷取與彙整、可自訂的代理語氣（`pnpm memory personalize`），以及可選用的跨機器端對端加密 Git Vault 同步（`docs/sync.md`）。
 - **🚀 多代理協作（`pnpm agent`、`pnpm loop`、`pnpm swarm`）**——以非互動模式向其他代理徵詢第二意見、在 Git worktree 中執行全自動修正與審查循環，或在多個 worktree 中以乾淨脈絡平行處理已就緒的步驟。
-- **🧩 模組化技能生態系（`skills-lock.json`）**——整合受追蹤的工作區自建技能與鎖定版本的外部技能（包含來自 [`shino369/kyoten-skills`](https://github.com/shino369/kyoten-skills) 的可攜式技能），透過 `pnpm skills:install`、`pnpm skills:check` 與 `pnpm skills:link` 俐落管理。
+- **🧩 模組化技能生態系（`skills-lock.json`）**——整合受追蹤的工作區自建技能與鎖定版本的外部技能（包含來自 [`shino369/kyoten-skills`](https://github.com/shino369/kyoten-skills) 的可攜式技能），透過 `pnpm plugin` 管理；自訂的子代理與 Hook 也會在更新後保留。
 - **🛡️ 內建安全護欄與品質把關（`pnpm check`）**——涵蓋機密防護、可復原刪除（`pnpm task rm`）、供應鏈安全強化、跨代理環境 Git Hooks、TypeScript 型別檢查、ESLint、Prettier，以及採用 95% 涵蓋率門檻的 Vitest。
 
 > 📖 想查詢所有指令與參數旗標？請參閱自動產生的 [CLI 參考手冊](docs/cli.md)，以及 [docs/harness.md](docs/harness.md) 中的完整架構說明。
@@ -124,7 +124,7 @@ pnpm check
 └── ...
 ```
 
-外部技能不會提交至 Git。`pnpm skills:install` 會依據 `skills-lock.json` 將推薦組合安裝至 `.agents/skills/`（由 Git 忽略），讓你完全掌控本機所安裝的內容。
+外部技能不會提交至 Git。`pnpm plugin sync` 會依據 `skills-lock.json` 將推薦組合安裝至 `.agents/skills/`（由 Git 忽略），讓你完全掌控本機所安裝的內容。
 
 ## 🤖 支援的代理環境與多代理協作
 
@@ -217,7 +217,7 @@ pnpm memory export                  # checksummed .tar.gz backup; restore via im
 
 ### 📦 外部技能（`skills-lock.json`）
 
-外部技能不會提交至 Git。執行 `pnpm skills:install` 即可安裝推薦組合；每項技能皆會安裝至本機且由 Git 忽略的 `.agents/skills/` 目錄。來源與雜湊值皆鎖定於 `skills-lock.json`，各上游儲存庫均適用其各自的授權條款。
+外部技能不會提交至 Git。執行 `pnpm plugin sync` 即可安裝推薦組合；每項技能皆會安裝至本機且由 Git 忽略的 `.agents/skills/` 目錄。來源與雜湊值皆鎖定於 `skills-lock.json`，各上游儲存庫均適用其各自的授權條款。
 
 #### ✨ Kyoten Skills（[shino369/kyoten-skills](https://github.com/shino369/kyoten-skills)，MIT）
 
@@ -229,7 +229,7 @@ pnpm memory export                  # checksummed .tar.gz backup; restore via im
 | `security-update`       | `dependencies` | 結合發布天數檢查進行 CVE 與稽核漏洞修補。                                |
 | `translation-expertise` | `translation`  | EN ↔ JA ↔ zh-TW 譯文風格規範、1:1 結構對齊，以及台灣／日文術語陷阱防護。 |
 
-選用（`creative/*`，不包含在 `skills-lock.json` 中——有需要時執行 `pnpm skills:add shino369/kyoten-skills --skill <name>` 在本機安裝，不會更動 `skills-lock.json`）：
+選用（`creative/*`，不包含在 `skills-lock.json` 中——有需要時執行 `pnpm plugin add --url shino369/kyoten-skills --skill <name>` 在本機安裝，不會更動 `skills-lock.json`）：
 
 | 技能                     | 分類       | 功能說明                                                                                                                                                                                                     |
 | ------------------------ | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -273,20 +273,21 @@ pnpm memory export                  # checksummed .tar.gz backup; restore via im
 外部技能**不會提交至 Git**。請使用 Vercel 的 [`skills` CLI](https://github.com/vercel-labs/skills)（[skills.sh](https://skills.sh) 生態系）從 `skills-lock.json` 安裝推薦組合：
 
 ```bash
-pnpm skills:install                                     # install everything in skills-lock.json (+ skills-lock.local.json)
-pnpm skills:install --skip <name>                       # skip optional skills
+pnpm plugin sync                                        # install everything in both skills locks, link skills, re-write plugin agents
+pnpm plugin add --url <owner/repo> --skill <name>...    # install opt-in skills locally (skills-lock.local.json)
+pnpm plugin add --dir <folder> --agent <name> --hook <name>  # your own subagents and hooks (docs/plugins.md)
+pnpm plugin list                                        # skills, agents, and hooks, and where each reaches
+pnpm plugin remove --skill <name>                       # uninstall (moved to tasks/.trash/ for 7 days)
 pnpm skills:install --only <name>                       # install only the named skills (comma-separated)
-pnpm skills:add <owner/repo> --skill <name>...          # install opt-in skills locally (skills-lock.local.json)
 pnpm skills:update                                      # update installed skills
 pnpm skills:check                                       # verify lock entries are installed
-pnpm skills:link                                        # (re)link .agents/skills into .claude/skills
 ```
 
-安裝作業採用 skills.sh 搭配 `--agent claude-code codex` 的預設配置：實際檔案會安裝至 `.agents/skills/<name>/`（由 Codex 與 Antigravity 原生讀取），並在 `.claude/skills/<name>` 建立指向該處的相對符號連結。`skills:link` 會為專案自建技能建立相同的連結、遷移舊版複製安裝的檔案、清除過時連結，並在 Windows 上自動改用目錄連接點（Directory Junction）。外部安裝的技能會保持未追蹤狀態；僅在刻意變更預設技能組合時才提交 `skills-lock.json`。`skills:check` 會驗證 `skills-lock.json`（以及若存在，由 Git 忽略的 `skills-lock.local.json`）中的每個項目是否皆已安裝，且 frontmatter 名稱相符。
+安裝作業採用 skills.sh 搭配 `--agent claude-code codex` 的預設配置：實際檔案會安裝至 `.agents/skills/<name>/`（由 Codex 與 Antigravity 原生讀取），並在 `.claude/skills/<name>` 建立指向該處的相對符號連結。`pnpm plugin sync`（原 `skills:link`）會為專案自建技能建立相同的連結、遷移舊版複製安裝的檔案、清除過時連結，並在 Windows 上自動改用目錄連接點（Directory Junction）。外部安裝的技能會保持未追蹤狀態；僅在刻意變更預設技能組合時才提交 `skills-lock.json`。`skills:check` 會驗證 `skills-lock.json`（以及若存在，由 Git 忽略的 `skills-lock.local.json`）中的每個項目是否皆已安裝，且 frontmatter 名稱相符。
 
 鎖定檔中的雜湊值是來源快照雜湊值，無法從本機安裝的複本重現，因此請透過 `git diff` 檢視內容變更。在 Windows 上，`skills:update` 可能會在成功更新後因上游工具異常中斷而回傳結束碼 127——判定失敗前請先確認檔案是否已更新。
 
-若想在本機安裝選用技能而不更動受追蹤的 `skills-lock.json`，請執行 `pnpm skills:add <owner/repo> --skill <name>`。該指令會將項目記錄至由 Git 忽略的 `skills-lock.local.json`、還原 `skills-lock.json`，並自動執行 `pnpm skills:link`（若想改為保留在 `skills-lock.json` 中，請加上 `--tracked`）。
+若想在本機安裝選用技能而不更動受追蹤的 `skills-lock.json`，請執行 `pnpm plugin add --url <owner/repo> --skill <name>`。該指令會將項目記錄至由 Git 忽略的 `skills-lock.local.json`、還原 `skills-lock.json`，並為技能建立連結。自訂的子代理與 Hook 同樣透過 `pnpm plugin` 新增，`kyoten update` 後仍會保留（詳見 [docs/plugins.md](docs/plugins.md)）。`pnpm skills:add`、`skills:install` 與 `skills:link` 在此版本仍可使用，並會顯示取代它們的 `pnpm plugin` 指令（若想保留在 `skills-lock.json` 中，請使用 `skills:add --tracked`）。
 
 ### 🔧 技能執行環境需求
 

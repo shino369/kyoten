@@ -114,10 +114,18 @@ export function initRepo({
 /**
  * Why `home` cannot take an update now, or null.
  *
- * @param {{ run?: Spawn, home: string, env?: NodeJS.ProcessEnv }} input
+ * `tolerate` gets the tracked paths with changes and says whether they may
+ * stay (the caller then sets them aside).
+ *
+ * @param {{ run?: Spawn, home: string, env?: NodeJS.ProcessEnv, tolerate?: (paths: string[]) => boolean }} input
  * @returns {string | null}
  */
-export function updateBlocker({ run = crossSpawn(), home, env = process.env }) {
+export function updateBlocker({
+  run = crossSpawn(),
+  home,
+  env = process.env,
+  tolerate,
+}) {
   const clean = gitEnv(env);
   const gitDir = path.join(home, '.git');
   for (const [file, what] of [
@@ -140,10 +148,22 @@ export function updateBlocker({ run = crossSpawn(), home, env = process.env }) {
   const changed = capture(
     run,
     'git',
-    ['-C', home, 'status', '--porcelain', '--untracked-files=no'],
+    [
+      '-C',
+      home,
+      'status',
+      '--porcelain',
+      '-z',
+      '--no-renames',
+      '--untracked-files=no',
+    ],
     { env: clean }
   );
-  if (changed.trim()) {
+  const entries = changed.split('\0').filter(Boolean);
+  const paths = entries.map((entry) => entry.slice(3));
+  // Only unstaged changes may be set aside: the checkout would drop a staged one.
+  const staged = entries.some((entry) => entry[0] !== ' ');
+  if (paths.length > 0 && (staged || !tolerate?.(paths))) {
     return `${home} has uncommitted changes to tracked files.\nFix: commit or stash them, then run kyoten update again`;
   }
   return null;

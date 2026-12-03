@@ -18,6 +18,8 @@ import {
   codexTrustsProject,
 } from './harness/trust.js';
 import { main as harnessMain } from './harness/cli.js';
+import { syncAgentFiles } from './plugins/items.js';
+import { errorMessage } from './plugins/state.js';
 import {
   DSH_BRIDGE_INSTALL,
   DSH_PATCH,
@@ -26,9 +28,9 @@ import {
 import { hasLegacyCore, initLocal } from './memory/render.js';
 import { mainCheckout } from './memory/repo.js';
 import { runIfMain } from './module-runner.js';
-import { installSkills } from './skills-install.js';
-import { PROBLEM_STATUSES, linkSkills } from './skills-link.js';
-import { checkSkills } from './skills-lock.js';
+import { installSkills } from './plugins/skills/install.js';
+import { PROBLEM_STATUSES, linkSkills } from './plugins/skills/link.js';
+import { checkSkills } from './plugins/skills/lock.js';
 import { installHint } from './tools/catalog.js';
 import { setupTools } from './tools/cli.js';
 import {
@@ -77,6 +79,7 @@ export const MEMORY_PATHS = ['AGENTS.local.md', 'CLAUDE.local.md', 'memory/'];
  *   linkSkills: typeof linkSkills,
  *   tools: ToolsDeps,
  *   harness: typeof harnessMain,
+ *   syncPluginAgents: typeof syncAgentFiles,
  *   env: Record<string, string | undefined>,
  *   homedir: () => string,
  *   readFile: (p: string) => string,
@@ -222,8 +225,8 @@ export function stepLinks(options, deps) {
         .map((p) => `${path.join(p.target, p.name)}: ${p.status}`)
         .join('; '),
       fix: options.check
-        ? 'pnpm skills:link'
-        : 'pnpm skills:link (resolve conflicts it reports first)',
+        ? 'pnpm plugin sync'
+        : 'pnpm plugin sync (resolve conflicts it reports first)',
     };
   }
   return {
@@ -254,7 +257,7 @@ export async function stepSkills(options, deps) {
         id: 'skills',
         status: 'warn',
         detail: 'some third-party skills failed to install',
-        fix: 'pnpm skills:install (needs network access to GitHub)',
+        fix: 'pnpm plugin sync (needs network access to GitHub)',
       };
     }
   }
@@ -272,7 +275,7 @@ export async function stepSkills(options, deps) {
     id: 'skills',
     status: 'warn',
     detail: `not installed: ${missing.join(', ')}`,
-    fix: `pnpm skills:install --only ${missing.join(',')}`,
+    fix: 'pnpm plugin sync (needs network access to GitHub)',
   };
 }
 
@@ -740,7 +743,55 @@ export async function runSteps(options, deps) {
   results.push(stepBrowsers(options, deps));
   results.push(stepTools(options, deps));
   results.push(stepHarness(options, deps), ...stepHarnessAgents(deps));
+  results.push(stepPlugins(options, deps));
   return results;
+}
+
+/**
+ * Re-write the agent files of `kyoten plugin` agents (check: only report).
+ * Never fails the setup: a broken plugin or an unwritable file must not stop
+ * `kyoten update` after its merge, so every problem is a warning.
+ *
+ * @param {Options} options
+ * @param {Deps} deps
+ * @returns {StepResult}
+ */
+export function stepPlugins(options, deps) {
+  const fix = 'pnpm plugin sync';
+  try {
+    const result = deps.syncPluginAgents({
+      rootDir: deps.rootDir,
+      dryRun: options.check,
+    });
+    if (result.problems.length > 0) {
+      return {
+        id: 'plugins',
+        status: 'warn',
+        detail: result.problems.map((p) => p.split('\n')[0]).join('; '),
+        fix,
+      };
+    }
+    if (options.check && result.changed) {
+      return {
+        id: 'plugins',
+        status: 'warn',
+        detail: `${result.actions.length} plugin agent file(s) out of date`,
+        fix,
+      };
+    }
+    return {
+      id: 'plugins',
+      status: result.changed ? 'done' : 'ok',
+      detail: `${Object.keys(result.generated).length} plugin agent file(s)${result.changed ? `, ${result.actions.length} change(s)` : ''}`,
+    };
+  } catch (error) {
+    return {
+      id: 'plugins',
+      status: 'warn',
+      detail: errorMessage(error).split('\n')[0],
+      fix,
+    };
+  }
 }
 
 /** @type {Record<StepStatus, string>} */
@@ -777,6 +828,7 @@ export async function main({ argv = process.argv.slice(2), deps = {} } = {}) {
     linkSkills,
     tools: setupTools(ROOT_DIR),
     harness: harnessMain,
+    syncPluginAgents: syncAgentFiles,
     env: process.env,
     homedir: os.homedir,
     readFile: (p) => fs.readFileSync(p, 'utf-8'),

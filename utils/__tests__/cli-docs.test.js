@@ -65,8 +65,8 @@ test('should generate a reference from the CLI help sources and package scripts'
     'Usage: utils/memory/cli.js --help\n\n  --example <value>\n'
   );
   expect(document).toContain('Usage: utils/harness/cli.js help');
-  expect(document).toContain('Usage: utils/skills-install.js --help');
-  expect(document).toContain('Usage: utils/skills-link.js --help');
+  expect(document).toContain('Usage: utils/plugins/skills/install.js --help');
+  expect(document).toContain('Usage: utils/plugins/skills/link.js --help');
   expect(document).toContain(
     '## `pnpm workspace:setup` and `pnpm workspace:check`'
   );

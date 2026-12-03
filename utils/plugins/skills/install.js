@@ -6,20 +6,21 @@
  * skills.sh's default layout puts the canonical copy in .agents/skills/<name>
  * (read directly by Codex and other agents) and links it into each agent's
  * directory (.claude/skills/<name> for Claude Code). Installed third-party
- * skills are git-ignored. utils/skills-link.js repairs links afterwards,
+ * skills are git-ignored. utils/plugins/skills/link.js repairs links afterwards,
  * including a junction fallback on Windows.
  */
 import { spawnSync } from 'child_process';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { runIfMain } from './module-runner.js';
+import { runIfMain } from '../../module-runner.js';
+import { printLegacyNotice } from './legacy.js';
 import {
   DEFAULT_LOCK_FILE,
   LOCAL_LOCK_FILE,
   readMergedSkillsLock,
   restoreFileSnapshot,
-} from './skills-lock.js';
-import { readIfExists } from './task/store.js';
+} from './lock.js';
+import { readIfExists } from '../../task/store.js';
 
 const HELP = `Usage: pnpm skills:install [options]
 
@@ -39,6 +40,8 @@ export const SAFE_NAME = /^[a-z0-9][a-z0-9._-]*$/;
 
 export const ROOT_DIR = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
+  '..',
+  '..',
   '..'
 );
 
@@ -205,6 +208,7 @@ export async function main({
 
 /* c8 ignore next 8 - CLI entry point */
 runIfMain(import.meta.url, async () => {
+  printLegacyNotice('install');
   try {
     process.exit(await main());
   } catch (error) {
