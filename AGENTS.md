@@ -49,31 +49,31 @@ outputs. Layout, `utils/` modules, scripts, and doc scopes: `docs/repo-map.md`.
 
 ## 3. Commands
 
-| Goal                          | Command                                                                              |
-| ----------------------------- | ------------------------------------------------------------------------------------ |
-| Full quality gate (required)  | `pnpm check`                                                                         |
-| Tests / with coverage         | `pnpm test` / `pnpm test:coverage`                                                   |
-| Lint / auto-fix               | `pnpm lint` / `pnpm lint:fix`                                                        |
-| Format / check format         | `pnpm format` / `pnpm format:check`                                                  |
-| Typecheck                     | `pnpm typecheck`                                                                     |
-| Task brief / log / help       | `pnpm task status` · `pnpm task note …` · `pnpm task help`                           |
-| Delete stale files (undoable) | `pnpm task rm <path>…` (to `tasks/.trash/`, kept 7 days)                             |
-| Tools on this machine         | `pnpm tools list` · `pnpm tools show <name>` · `pnpm tools scan`                     |
-| Ask another agent (read-only) | `pnpm agent ask --agent claude\|codex\|dsh\|agy\|dscc "…"`                           |
-| Fix until verify passes       | `pnpm loop <task> --agent claude\|codex\|dsh\|agy` (`--help`)                        |
-| Review round (code task)      | `pnpm task review run` (§4.5)                                                        |
-| Run a plan with N workers     | `pnpm swarm <task> --agent claude\|codex\|dsh\|agy --workers 2`                      |
-| Set up / verify the workspace | `pnpm workspace:setup` / `pnpm workspace:check`                                      |
-| Sync / check harness configs  | `pnpm harness sync` / `pnpm harness check` (`docs/harness.md`)                       |
-| Third-party skills            | `pnpm skills:install` · `pnpm skills:add` · `pnpm skills:check` · `pnpm skills:link` |
-| Add a dev dependency          | `pnpm add -D <pkg> --save-catalog-name=dev`                                          |
-| E2E tests (Playwright)        | `pnpm test:e2e`                                                                      |
-| Start an agent (kyoten)       | `pnpm kyoten [<agent>]` or `npx kyoten`. See [the launcher guide](docs/kyoten.md).   |
-| Pack npm release tarball      | `pnpm kyoten:pack` (see [the launcher guide](docs/kyoten.md))                        |
-| CLI help reference            | `pnpm docs:cli` · `pnpm docs:cli --check` (`docs/cli.md`)                            |
-| Memory: status, save, search  | `pnpm memory` · `pnpm memory add "…" …` · `pnpm memory recall "…"` §13               |
-| Memory: move or back up       | `pnpm memory export` · `pnpm memory import <file> --dry-run`                         |
-| Memory: E2EE git vault sync   | `pnpm sync status` · `pnpm sync pull` · `pnpm sync push` (`docs/sync.md`)            |
+| Goal                          | Command                                                                                                |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------ |
+| Full quality gate (required)  | `pnpm check`                                                                                           |
+| Tests / with coverage         | `pnpm test` / `pnpm test:coverage`                                                                     |
+| Lint / auto-fix               | `pnpm lint` / `pnpm lint:fix`                                                                          |
+| Format / check format         | `pnpm format` / `pnpm format:check`                                                                    |
+| Typecheck                     | `pnpm typecheck`                                                                                       |
+| Task brief / log / help       | `pnpm task status` · `pnpm task note …` · `pnpm task help`                                             |
+| Delete stale files (undoable) | `pnpm task rm <path>…` (to `tasks/.trash/`, kept 7 days)                                               |
+| Tools on this machine         | `pnpm tools list` · `pnpm tools show <name>` · `pnpm tools scan`                                       |
+| Ask another agent (read-only) | `pnpm agent ask --agent claude\|codex\|dsh\|agy\|dscc "…"`                                             |
+| Fix until verify passes       | `pnpm loop <task> --agent claude\|codex\|dsh\|agy` (`--help`)                                          |
+| Review round (code task)      | `pnpm task review run` (§4.5)                                                                          |
+| Run a plan with N workers     | `pnpm swarm <task> --agent claude\|codex\|dsh\|agy --workers 2`                                        |
+| Set up / verify the workspace | `pnpm workspace:setup` / `pnpm workspace:check`                                                        |
+| Sync / check harness configs  | `pnpm harness sync` / `pnpm harness check` (`docs/harness.md`)                                         |
+| Your skills, agents, hooks    | `pnpm plugin list` · `pnpm plugin add` · `pnpm plugin remove` · `pnpm plugin sync` (`docs/plugins.md`) |
+| Add a dev dependency          | `pnpm add -D <pkg> --save-catalog-name=dev`                                                            |
+| E2E tests (Playwright)        | `pnpm test:e2e`                                                                                        |
+| Start an agent (kyoten)       | `pnpm kyoten [<agent>]` or `npx kyoten`. See [the launcher guide](docs/kyoten.md).                     |
+| Pack npm release tarball      | `pnpm kyoten:pack` (see [the launcher guide](docs/kyoten.md))                                          |
+| CLI help reference            | `pnpm docs:cli` · `pnpm docs:cli --check` (`docs/cli.md`)                                              |
+| Memory: status, save, search  | `pnpm memory` · `pnpm memory add "…" …` · `pnpm memory recall "…"` §13                                 |
+| Memory: move or back up       | `pnpm memory export` · `pnpm memory import <file> --dry-run`                                           |
+| Memory: E2EE git vault sync   | `pnpm sync status` · `pnpm sync pull` · `pnpm sync push` (`docs/sync.md`)                              |
 
 Every workspace script prints a `Fix:` line when it fails — run that command.
 
@@ -220,7 +220,7 @@ e2e only. Workflows: `.agents/skills/web-browsing/SKILL.md`.
 ## 9. Skills
 
 Skills live in `.agents/skills/<name>/SKILL.md` (third-party skills install via
-`pnpm skills:install`). Open the matching `SKILL.md` if your harness does not auto-load it.
+`pnpm plugin sync`). Open the matching `SKILL.md` if your harness does not auto-load it.
 
 | Skill                                            | Use when                                                   | Owner                  |
 | ------------------------------------------------ | ---------------------------------------------------------- | ---------------------- |
@@ -236,8 +236,9 @@ Skills live in `.agents/skills/<name>/SKILL.md` (third-party skills install via
 | `skill-creator`                                  | Creating or improving skills                               | third-party            |
 
 Opt-in `kyoten-skills` (`creative/*`) are not in `skills-lock.json`; install on demand with
-`pnpm skills:add shino369/kyoten-skills --skill <name>` (records in git-ignored
-`skills-lock.local.json` and runs `pnpm skills:link` without modifying `skills-lock.json`).
+`pnpm plugin add --url shino369/kyoten-skills --skill <name>` (records in git-ignored
+`skills-lock.local.json` and links it without modifying `skills-lock.json`). Your own skills,
+subagents, and hooks go through `pnpm plugin` too, so updates keep them (`docs/plugins.md`).
 
 Runtimes: `agent-browser` (`pnpm exec agent-browser …`; once: `install`), `browser-use`
 (`uv tool install --python 3.12 browser-use`), `playwright-cli` (`pnpm exec playwright cli …`),

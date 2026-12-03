@@ -69,18 +69,19 @@ permission flags.
 `--codex` is the same as `codex`. To give Claude a word that is also a kyoten command, name the
 agent: `kyoten claude update`.
 
-| Command                                        | Does                                                                                                                                              |
-| ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `init [<dir>] [--no-setup] [--memory on\|off]` | Create a home and install it. With `<dir>`, also make it the default home. An existing kyoten workspace is kept as it is and only installed again |
-| `update [--no-setup]`                          | Merge this kyoten's snapshot into a home kyoten created                                                                                           |
-| `doctor`                                       | Check prerequisites, agents, Codex and Antigravity trust, memory saving, the dsh path, the dscc key, then `pnpm workspace:check`                  |
-| `where`                                        | Print the home on stdout and the rule that chose it on stderr (`cd "$(kyoten where)"`)                                                            |
-| `run <script> [args…]`                         | Run a workspace script in the home from any folder (`pnpm <script>` there): `kyoten run task status`                                              |
-| `config [get\|set\|unset\|path]`               | Show or change the config file (below)                                                                                                            |
-| `reset [--yes] [--all]`                        | Move a home kyoten created aside (below)                                                                                                          |
-| `backup [<dir>] [--include-key]`               | Write a backup folder with your memory, config, and local commits (below)                                                                         |
-| `restore <dir> [--yes]`                        | Bring a backup folder back into the home (below)                                                                                                  |
-| `help`, `version`                              | Help and the version                                                                                                                              |
+| Command                                        | Does                                                                                                                                                                                                                          |
+| ---------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `init [<dir>] [--no-setup] [--memory on\|off]` | Create a home and install it. With `<dir>`, also make it the default home. An existing kyoten workspace is kept as it is and only installed again                                                                             |
+| `update [--no-setup]`                          | Merge this kyoten's snapshot into a home kyoten created                                                                                                                                                                       |
+| `doctor`                                       | Check prerequisites, agents, Codex and Antigravity trust, memory saving, the dsh path, the dscc key, then `pnpm workspace:check`                                                                                              |
+| `where`                                        | Print the home on stdout and the rule that chose it on stderr (`cd "$(kyoten where)"`)                                                                                                                                        |
+| `run <script> [args…]`                         | Run a workspace script in the home from any folder (`pnpm <script>` there): `kyoten run task status`                                                                                                                          |
+| `plugin <command> [options]`                   | Your own skills, subagents, and hooks, kept across updates (`pnpm plugin` in the home; `--dir` is read from where you are): `kyoten plugin list`. See [plugins](https://github.com/shino369/kyoten/blob/main/docs/plugins.md) |
+| `config [get\|set\|unset\|path]`               | Show or change the config file (below)                                                                                                                                                                                        |
+| `reset [--yes] [--all]`                        | Move a home kyoten created aside (below)                                                                                                                                                                                      |
+| `backup [<dir>] [--include-key]`               | Write a backup folder with your memory, config, and local commits (below)                                                                                                                                                     |
+| `restore <dir> [--yes]`                        | Bring a backup folder back into the home (below)                                                                                                                                                                              |
+| `help`, `version`                              | Help and the version                                                                                                                                                                                                          |
 
 ### Workspace commands from any folder
 
@@ -98,7 +99,7 @@ not `--repo .`, which resolves to the home and starts a task with no repository.
 ```bash
 kyoten run task status
 kyoten run memory recall "deploy"
-kyoten run skills:add shino369/kyoten-skills --skill transparent-background
+kyoten plugin add --url shino369/kyoten-skills --skill transparent-background
 kyoten run install          # pnpm install in the home
 ```
 
@@ -246,13 +247,29 @@ When the home was made by another kyoten version, each launch prints a one-line 
 harness folders (`.claude/`, `.codex/`, `.agents/`, `.dsh/`), `utils/`, `docs/` (excluding
 `docs/images/`), `templates/`, `tools/catalog.json`, the project's own skills, and `package.json`
 with its lockfile. Third-party skills are not in it: `pnpm workspace:setup` installs the defaults
-from `skills-lock.json` (plus any opt-in skills you added locally with `kyoten run skills:add`).
+from `skills-lock.json` (plus any skills you added with `kyoten plugin add`).
 Your personal state (`tasks/`, `memory/`, `logs/`, `tools/local.json`,
 `skills-lock.local.json`) is ignored by git, so neither the snapshot nor an
 update touches it.
 
-**Customizing.** Edit the home and commit on `main` (a rule in `AGENTS.md`, a skill, a hook
-setting). An update merges the new snapshot with your commits like any git merge.
+**Customizing.** Put each change where an update keeps it:
+
+| You want                  | Put it in                                           | Survives update      |
+| ------------------------- | --------------------------------------------------- | -------------------- |
+| Rules or instructions     | `memory/instructions.md`                            | yes                  |
+| A persona                 | `kyoten run memory personalize`                     | yes                  |
+| A published skill         | `kyoten plugin add --url owner/repo --skill <name>` | yes                  |
+| Your own skill            | `kyoten plugin add --dir <folder> --skill <name>`   | yes                  |
+| A subagent (any harness)  | `kyoten plugin add … --agent <name>`                | yes                  |
+| A hook (any harness)      | `kyoten plugin add … --hook <name>`                 | yes                  |
+| Claude-only settings, MCP | `.claude/settings.local.json`, `.mcp.json`          | yes                  |
+| Default agent arguments   | `kyoten config set args.<agent> …`                  | yes                  |
+| Anything else             | a commit on `main` in the home                      | merged; may conflict |
+
+Do not edit generated harness files (`.codex/hooks.json`, `.codex/agents/*.toml`,
+`.agents/hooks.json`, `.agents/agents/*.md`, `.dsh/`): `pnpm harness sync` rewrites them, so the
+edit is lost and the next update is blocked. A commit on `main` is merged with each new snapshot
+like any git merge. Formats and examples for plugins: [plugins](https://github.com/shino369/kyoten/blob/main/docs/plugins.md).
 
 **Lockfile conflicts.** If you added dependencies in the home and the new snapshot changed
 `pnpm-lock.yaml` too, the merge stops on it. Take kyoten's lockfile, let pnpm add yours back, and

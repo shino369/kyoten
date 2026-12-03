@@ -205,6 +205,12 @@ commands it loads.
 `.claude/settings.json` differ from the manifest. It never rewrites `.claude/settings.json`.
 `pnpm workspace:check` runs it, so drift is caught.
 
+Those steps change kyoten itself (tracked files, merged on update). For your own hooks and
+subagents use `pnpm plugin` instead ([plugins](plugins.md)): it keeps them in git-ignored
+`plugins/`, and the three `plugins-*` manifest entries, last in every event, run them through one
+dispatcher (`utils/plugins/dispatch.js`). `roleFiles` skips the `plugin--*` agent files it writes,
+so `pnpm harness sync` and `check` leave them alone.
+
 ### Native subagent level
 
 The level applies to `planner`, `reviewer`, `verifier`, `security-reviewer`, and

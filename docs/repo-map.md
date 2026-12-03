@@ -24,7 +24,6 @@ Quick index of kyoten's layout, `utils/` modules, `package.json` scripts, and do
 - `module-runner.js` — `runIfMain` guard so CLI modules stay importable in tests
 - `paths.js` — POSIX path display helpers (`toPosix`) for cross-OS messages and Markdown
 - `redact.js` — Shared secret-detection and redaction rules (audit log, memory, review diffs)
-- `plugins/skills/` (`add`, `check`, `install`, `link`, `lock`, `legacy`) — Third-party and opt-in skill installation, lock verification, and `.claude/skills/` linking
 - `spawn.js` — Cross-OS shell-free process spawner (Windows `.cmd` shim handling)
 - `workspace-config.js` — Shared constants (`ROOT_DIR`, `OWNED_SKILLS`, `MIN_NODE_MAJOR`) and ignore globs (`vendoredGlobs`, `localGlobs`)
 - `workspace-setup.js` — `pnpm workspace:setup` and `pnpm workspace:check` orchestrator
@@ -38,6 +37,7 @@ Quick index of kyoten's layout, `utils/` modules, `package.json` scripts, and do
 | `utils/kyoten/`  | `cli.js` (launcher), `home.js`, `init.js`, `update.js`, `doctor.js`, `launch.js`, `dscc.js` + `dscc.env.example`, `config-cmd.js`, `backup.js`, `reset.js`, `repo.js`, `memory.js`, `git-env.js`, `snapshot.js`, `pack.js` (`kyoten:pack`)                                                                                                                                                                                     |
 | `utils/loop/`    | `cli.js` (`pnpm loop`), `adapters.js` (headless agent adapters), `worktree.js`, `driver.js` (verify loop), `review-loop.js` (unattended review/triage rounds)                                                                                                                                                                                                                                                                  |
 | `utils/memory/`  | `cli.js` (`pnpm memory`), `store.js`, `config.js`, `tokenize.js`, `recall.js`, `render.js`, `hook.js`, `instructions.js`, `context.js`, `digest.js`, `transcript.js`, `extract.js`, `extract-env.js`, `worker.js`, `queue.js`, `consolidate.js`, `agent-call.js`, `personalize.js`, `compact.js`, `dsh-persona.js` + `dsh-persona.patch.yml`, `language_guard.js`, `archive.js`, `tar.js`, `snapshot.js`, `repo.js`, `undo.js` |
+| `utils/plugins/` | `cli.js` (`pnpm plugin`), `items.js` (list/add/remove/harness/sync), `state.js` (`.kyoten/plugins.json`, lock, names, paths), `sources.js` (URL/folder sources, item lookup, staging), `agents.js` (agent checks, per-harness render, `plugin--*` sync), `hooks.js` (`hook.json` checks, wired events), `dispatch.js` (the hook entry), `skills/` (`add`, `install`, `link`, `lock`, `check`, `manage`, `legacy`)              |
 | `utils/swarm/`   | `cli.js` (`pnpm swarm`), `dispatcher.js` (parallel step scheduling), `worker.js`, `git.js` (worktree & merge helpers)                                                                                                                                                                                                                                                                                                          |
 | `utils/sync/`    | `cli.js` (`pnpm sync`), `vault.js` (E2EE git vault, device registry, HLC merge), `crypto.js` (Ed25519/X25519/ChaCha20-Poly1305), `auto.js` (SessionStart/SessionEnd auto-sync)                                                                                                                                                                                                                                                 |
 | `utils/task/`    | `cli.js` (`pnpm task`), `state.js`, `store.js` (locks, atomic writes, sessions), `deps.js`, `markdown.js`, `brief.js`, `git.js`, `check.js`, `verify.js`, `loop.js`, `quality.js`, `review.js` (briefs & patches), `trash.js`                                                                                                                                                                                                  |
@@ -56,13 +56,13 @@ Tests sit beside each package in `__tests__/*.test.js` (shared fixtures in `util
 
 ## `package.json` scripts
 
-| Category        | Scripts                                                                                                                                      |
-| --------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| Quality & tests | `check` (full gate), `typecheck`, `lint`, `lint:fix`, `format`, `format:check`, `test`, `test:watch`, `test:coverage`, `test:ui`, `test:e2e` |
-| Setup & harness | `workspace:setup`, `workspace:check`, `harness` (`sync`/`check`)                                                                             |
-| Skills          | `skills:install`, `skills:add`, `skills:check`, `skills:link`, `skills:update`                                                               |
-| Workspace CLIs  | `task`, `memory`, `sync`, `loop`, `swarm`, `agent`, `tools`, `docs:cli`                                                                      |
-| Launcher & pack | `kyoten` (run launcher from clone), `kyoten:pack` (build & verify `dist/kyoten-<ver>.tgz` from `HEAD`)                                       |
+| Category         | Scripts                                                                                                                                                                              |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Quality & tests  | `check` (full gate), `typecheck`, `lint`, `lint:fix`, `format`, `format:check`, `test`, `test:watch`, `test:coverage`, `test:ui`, `test:e2e`                                         |
+| Setup & harness  | `workspace:setup`, `workspace:check`, `harness` (`sync`/`check`)                                                                                                                     |
+| Plugins & skills | `plugin` (`list`/`add`/`remove`/`harness`/`sync`); `skills:install`, `skills:add`, `skills:check`, `skills:link`, `skills:update` (for one release; they print the `plugin` command) |
+| Workspace CLIs   | `task`, `memory`, `sync`, `loop`, `swarm`, `agent`, `tools`, `docs:cli`                                                                                                              |
+| Launcher & pack  | `kyoten` (run launcher from clone), `kyoten:pack` (build & verify `dist/kyoten-<ver>.tgz` from `HEAD`)                                                                               |
 
 ## Documentation scope index
 

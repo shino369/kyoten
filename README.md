@@ -21,7 +21,7 @@ Everything runs on plain Node.js ESM with zero runtime dependencies and no build
 - **📝 Task Continuity & Clean-Context Reviews (`pnpm task`)** — Per-session active task tracking (`plan.md`, `state.json`, `NOTES.md`), step dependencies, verification gates, and an independent 2-round review + triage loop.
 - **🧠 Personal Memory, Personalization & E2EE Sync (`pnpm memory`, `pnpm sync`)** — Git-ignored local memory with core-block injection, prompt/failure recall, multi-agent background extraction and consolidation, customizable agent voice (`pnpm memory personalize`), and opt-in end-to-end encrypted git-vault sync across machines (`docs/sync.md`).
 - **🚀 Multi-Agent Orchestration (`pnpm agent`, `pnpm loop`, `pnpm swarm`)** — Ask another agent for a headless second opinion, run unattended fix-and-review loops in a git worktree, or parallelize ready steps across worktrees with a clean context.
-- **🧩 Modular Skills Ecosystem (`skills-lock.json`)** — Tracked workspace skills plus pinned external skills (including portable skills from [`shino369/kyoten-skills`](https://github.com/shino369/kyoten-skills)), managed cleanly with `pnpm skills:install`, `pnpm skills:check`, and `pnpm skills:link`.
+- **🧩 Modular Skills Ecosystem (`skills-lock.json`)** — Tracked workspace skills plus pinned external skills (including portable skills from [`shino369/kyoten-skills`](https://github.com/shino369/kyoten-skills)), managed with `pnpm plugin`, which also keeps your own subagents and hooks across updates.
 - **🛡️ Built-in Guardrails & Quality Gate (`pnpm check`)** — Secret protection, undoable deletion (`pnpm task rm`), supply-chain hardening, cross-harness git hooks, TypeScript typechecking, ESLint, Prettier, and Vitest with a 95% coverage floor.
 
 > 📖 Looking for every command and flag? Check the generated [CLI Reference](docs/cli.md) and the full architecture walkthrough in [docs/harness.md](docs/harness.md).
@@ -135,7 +135,7 @@ permission-bypass flag. Full guide: [docs/kyoten.md](docs/kyoten.md).
 └── ...
 ```
 
-External skills are not committed to git. `pnpm skills:install` installs the recommended set from `skills-lock.json` into `.agents/skills/` (git-ignored), so you stay in control of what lands on your machine.
+External skills are not committed to git. `pnpm plugin sync` installs the recommended set from `skills-lock.json` into `.agents/skills/` (git-ignored), so you stay in control of what lands on your machine.
 
 ## 🤖 Supported Harnesses & Orchestration
 
@@ -228,7 +228,7 @@ See `AGENTS.md` §13, [docs/harness.md](docs/harness.md), and [docs/sync.md](doc
 
 ### 📦 External skills (`skills-lock.json`)
 
-External skills are not committed. Install the recommended set with `pnpm skills:install`; each skill is installed locally into the git-ignored `.agents/skills/`. Sources and hashes are pinned in `skills-lock.json`; each upstream repository ships its own license.
+External skills are not committed. Install the recommended set with `pnpm plugin sync`; each skill is installed locally into the git-ignored `.agents/skills/`. Sources and hashes are pinned in `skills-lock.json`; each upstream repository ships its own license.
 
 #### ✨ Kyoten Skills ([shino369/kyoten-skills](https://github.com/shino369/kyoten-skills), MIT)
 
@@ -240,7 +240,7 @@ Included by default (`skills-lock.json`):
 | `security-update`       | `dependencies` | CVE and audit patching with release-age checks.                                             |
 | `translation-expertise` | `translation`  | EN ↔ JA ↔ zh-TW house styles, 1:1 structural parity, and Taiwan/JA terminology trap guards. |
 
-Opt-in (`creative/*`, not included in `skills-lock.json` — install locally without modifying `skills-lock.json` using `pnpm skills:add shino369/kyoten-skills --skill <name>`):
+Opt-in (`creative/*`, not included in `skills-lock.json` — install locally without modifying `skills-lock.json` using `pnpm plugin add --url shino369/kyoten-skills --skill <name>`):
 
 | Skill                    | Category   | What it does                                                                                                                                                                                                    |
 | ------------------------ | ---------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -284,20 +284,21 @@ Project-owned skills live in `.agents/skills/` and are committed to this reposit
 External skills are **not committed**. Install the recommended set from `skills-lock.json` with Vercel's [`skills` CLI](https://github.com/vercel-labs/skills) (the [skills.sh](https://skills.sh) ecosystem):
 
 ```bash
-pnpm skills:install                                     # install everything in skills-lock.json (+ skills-lock.local.json)
-pnpm skills:install --skip <name>                       # skip optional skills
+pnpm plugin sync                                        # install everything in both skills locks, link skills, re-write plugin agents
+pnpm plugin add --url <owner/repo> --skill <name>...    # install opt-in skills locally (skills-lock.local.json)
+pnpm plugin add --dir <folder> --agent <name> --hook <name>  # your own subagents and hooks (docs/plugins.md)
+pnpm plugin list                                        # skills, agents, and hooks, and where each reaches
+pnpm plugin remove --skill <name>                       # uninstall (moved to tasks/.trash/ for 7 days)
 pnpm skills:install --only <name>                       # install only the named skills (comma-separated)
-pnpm skills:add <owner/repo> --skill <name>...          # install opt-in skills locally (skills-lock.local.json)
 pnpm skills:update                                      # update installed skills
 pnpm skills:check                                       # verify lock entries are installed
-pnpm skills:link                                        # (re)link .agents/skills into .claude/skills
 ```
 
-Installation uses skills.sh's default layout with `--agent claude-code codex`: the real files land in `.agents/skills/<name>/` (read natively by Codex and Antigravity) and `.claude/skills/<name>` is a relative symlink to them. `skills:link` creates the same links for project-owned skills, migrates old copied installs, prunes stale links, and falls back to directory junctions on Windows. External installs remain untracked; commit `skills-lock.json` whenever you intentionally change default workspace skills. `skills:check` verifies every entry in `skills-lock.json` (and git-ignored `skills-lock.local.json` if present) is installed with a matching frontmatter name.
+Installation uses skills.sh's default layout with `--agent claude-code codex`: the real files land in `.agents/skills/<name>/` (read natively by Codex and Antigravity) and `.claude/skills/<name>` is a relative symlink to them. `pnpm plugin sync` (formerly `skills:link`) creates the same links for project-owned skills, migrates old copied installs, prunes stale links, and falls back to directory junctions on Windows. External installs remain untracked; commit `skills-lock.json` whenever you intentionally change default workspace skills. `skills:check` verifies every entry in `skills-lock.json` (and git-ignored `skills-lock.local.json` if present) is installed with a matching frontmatter name.
 
 The lock's hash is a source snapshot hash, not reproducible from the installed copy, so review content changes via `git diff`. On Windows, `skills:update` may exit 127 after a successful update due to an upstream crash — verify the files changed before treating it as a failure.
 
-To install an opt-in skill locally without dirtying tracked `skills-lock.json`, run `pnpm skills:add <owner/repo> --skill <name>`. It records the entry in git-ignored `skills-lock.local.json`, restores `skills-lock.json`, and runs `pnpm skills:link` automatically (pass `--tracked` to keep it in `skills-lock.json` instead).
+To install an opt-in skill locally without dirtying tracked `skills-lock.json`, run `pnpm plugin add --url <owner/repo> --skill <name>`. It records the entry in git-ignored `skills-lock.local.json`, restores `skills-lock.json`, and links the skill. Your own subagents and hooks go through `pnpm plugin` too, so `kyoten update` keeps them; see [docs/plugins.md](docs/plugins.md). `pnpm skills:add`, `skills:install`, and `skills:link` still work for this release and print the `pnpm plugin` command that replaces them (`skills:add --tracked` keeps an entry in `skills-lock.json`).
 
 ### 🔧 Skill runtime prerequisites
 
