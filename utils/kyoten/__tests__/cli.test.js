@@ -1210,6 +1210,29 @@ describe('main: plugin', () => {
     expect(options.cwd).toBe(home);
   });
 
+  test('should leave an empty --dir value untouched so plugin cli rejects it', async () => {
+    const home = makeHome();
+    withPluginScript(home);
+    const here = path.join(tmp, 'here');
+
+    const { code, spawn } = await run(
+      ['--home', home, 'plugin', 'add', '--dir=', '--dir', '', '--hook', 'x'],
+      { cwd: here }
+    );
+
+    expect(code).toBe(0);
+    const [, args] = spawn.mock.calls[0];
+    expect(args.slice(-7)).toEqual([
+      'plugin',
+      'add',
+      '--dir=',
+      '--dir',
+      '',
+      '--hook',
+      'x',
+    ]);
+  });
+
   test('should ask for an update in a home without the plugin script', async () => {
     const home = makeHome();
 

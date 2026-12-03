@@ -69,6 +69,8 @@ describe('checkUrl', () => {
     ['ext::sh -c touch% /tmp/x'],
     ['-uupload-pack=touch'],
     ['git@github.com:-x/y'],
+    ['git@-oProxyCommand=x:a/b'],
+    ['ssh://-host/a/b.git'],
     ['a/b/c'],
     ['https://'],
     ['someone/agent kit'],
@@ -286,6 +288,9 @@ describe('stageCopy', () => {
     writeTree(root, {
       'src/hooks/x/hook.json': hookJson('x'),
       'src/hooks/x/.env': '',
+      'src/hooks/x/.ENV.local': '',
+      'src/hooks/x/Cert.PEM': '',
+      'src/hooks/x/Secrets/token.txt': '',
     });
     const staging = path.join(root, 'staging');
     expect(
@@ -299,7 +304,12 @@ describe('stageCopy', () => {
     ).toEqual({
       rel: 'hooks/x',
       staged: path.join(staging, 'hooks', 'x'),
-      problems: ['.env: looks like a secret (move it out of the item)'],
+      problems: [
+        '.ENV.local: looks like a secret (move it out of the item)',
+        '.env: looks like a secret (move it out of the item)',
+        'Cert.PEM: looks like a secret (move it out of the item)',
+        'Secrets: looks like a secret (move it out of the item)',
+      ],
     });
   });
 

@@ -18,8 +18,8 @@ const URL_FIX =
   'Fix: use https://…, ssh://…, git@host:path, or owner/repo (a GitHub repository)';
 const OWNER_REPO_RE =
   /^([A-Za-z0-9][A-Za-z0-9-]*)\/([A-Za-z0-9_][A-Za-z0-9._-]*)$/;
-const SCP_RE = /^[A-Za-z0-9._-]+@[A-Za-z0-9.-]+:(?![-/])[^:]+$/;
-const SECRET_NAME_RE = /^(?:\.env.*|credentials\.json|.*\.(?:pem|key))$/;
+const SCP_RE = /^[A-Za-z0-9._-]+@[A-Za-z0-9][A-Za-z0-9.-]*:(?![-/])[^:]+$/;
+const SECRET_NAME_RE = /^(?:\.env.*|credentials\.json|.*\.(?:pem|key))$/i;
 const SKIPPED = new Set(['.git', 'node_modules']);
 /** @type {Record<string, string>} */
 const PLURAL = { skill: 'Skills', agent: 'Agents', hook: 'Hooks' };
@@ -64,6 +64,7 @@ export function checkUrl(input) {
   }
   const ok =
     parsed.hostname !== '' &&
+    !parsed.hostname.startsWith('-') &&
     !parsed.password &&
     ((parsed.protocol === 'https:' && !parsed.username) ||
       parsed.protocol === 'ssh:');
@@ -383,7 +384,8 @@ export function copyItem(from, to) {
  */
 export function secretFiles(target) {
   /** @param {string} name */
-  const secret = (name) => name === 'secrets' || SECRET_NAME_RE.test(name);
+  const secret = (name) =>
+    name.toLowerCase() === 'secrets' || SECRET_NAME_RE.test(name);
   const stat = lstat(target);
   if (stat && !stat.isDirectory()) {
     return secret(path.basename(target)) ? [path.basename(target)] : [];

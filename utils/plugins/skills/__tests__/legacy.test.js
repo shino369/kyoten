@@ -1,13 +1,13 @@
 import { spawnSync } from 'child_process';
 import path from 'path';
-import { describe, expect, test, vi } from 'vitest';
+import { vi } from 'vitest';
 
 import { REPLACEMENTS, printLegacyNotice } from '../legacy.js';
 import { ROOT_DIR } from '../install.js';
 
 describe('printLegacyNotice', () => {
   test.each(Object.entries(REPLACEMENTS))(
-    'names the kyoten plugin command for skills:%s',
+    'should name the kyoten plugin command for skills:%s',
     (script, replacement) => {
       const write = vi.fn();
       printLegacyNotice(script, write);
@@ -18,13 +18,13 @@ describe('printLegacyNotice', () => {
     }
   );
 
-  test('refuses an unknown script', () => {
+  test('should refuse an unknown script', () => {
     expect(() => printLegacyNotice('nope', vi.fn())).toThrow(
       'Unknown skills script: nope'
     );
   });
 
-  test('writes to stderr by default', () => {
+  test('should write to stderr by default', () => {
     const spy = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
     try {
       printLegacyNotice('link');
@@ -38,13 +38,13 @@ describe('printLegacyNotice', () => {
 });
 
 describe('moved skills scripts', () => {
-  test('resolve the workspace root from utils/plugins/skills', () => {
+  test('should resolve the workspace root from utils/plugins/skills', () => {
     expect(path.join(ROOT_DIR, 'utils', 'plugins', 'skills')).toBe(
       path.resolve(import.meta.dirname, '..')
     );
   });
 
-  test('print the notice on stderr and keep stdout for the output', () => {
+  test('should print the notice on stderr and keep stdout for the output', () => {
     const result = spawnSync(
       process.execPath,
       [path.join(ROOT_DIR, 'utils/plugins/skills/link.js'), '--help'],

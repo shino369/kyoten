@@ -23,7 +23,12 @@ const SETTINGS = {
       'WebFetch(domain:example.com)',
       'Bash(weird',
     ],
-    ask: ['Bash(git push:*)', 'Bash(kill -9:*)', 'Read(./notes.md)'],
+    ask: [
+      'Bash(git push:*)',
+      'Bash(kill -9:*)',
+      'Edit(./plugins/**)',
+      'Read(./notes.md)',
+    ],
   },
 };
 const PERMS = readPermissions(SETTINGS);
@@ -42,6 +47,7 @@ describe('readPermissions', () => {
           ['git', 'push'],
           ['kill', '-9'],
         ],
+        edit: ['./plugins/**'],
       },
     });
   });
@@ -49,7 +55,7 @@ describe('readPermissions', () => {
   test('should find no rules in settings without permissions', () => {
     const none = {
       deny: { commands: [], read: [], edit: [] },
-      ask: { commands: [] },
+      ask: { commands: [], edit: [] },
     };
     expect(readPermissions({})).toEqual(none);
     expect(readPermissions(null)).toEqual(none);
@@ -699,6 +705,17 @@ describe('the committed rules', () => {
       'node utils/plugins/cli.js add --dir . --hook x',
       'pnpm run plugin add --dir . --hook x',
       'kyoten run plugin add --dir . --hook x',
+      'pnpm plugin remove --hook x',
+      'kyoten plugin remove --agent y',
+      'node utils/plugins/cli.js remove --hook x',
+      'pnpm run plugin remove --hook x',
+      'kyoten run plugin remove --hook x',
+      'pnpm plugin harness dsh',
+      'kyoten plugin harness all',
+      'node utils/plugins/cli.js harness claude',
+      'pnpm run plugin harness dsh',
+      'kyoten run plugin harness dsh',
+      'pnpm skills:add shino369/kyoten-skills --skill x',
     ]) {
       expect(
         guardDecision(
@@ -715,10 +732,43 @@ describe('the committed rules', () => {
         { harness: 'dsh', ...where }
       )
     ).toBeNull();
+    for (const file of [
+      'plugins/hooks/x/guard.js',
+      '.kyoten/plugins.json',
+      'skills-lock.local.json',
+    ]) {
+      expect(
+        guardDecision(
+          { tool_name: 'edit', tool_input: { file_path: file } },
+          perms,
+          { harness: 'dsh', ...where }
+        )
+      ).toMatchObject({ decision: 'ask' });
+      expect(
+        guardDecision(
+          {
+            tool_name: 'apply_patch',
+            tool_input: {
+              input: `*** Begin Patch\n*** Update File: ${file}\n*** End Patch`,
+            },
+          },
+          perms,
+          { harness: 'codex', ...where }
+        )
+      ).toMatchObject({ decision: 'ask' });
+      expect(
+        guardDecision(
+          { tool_name: 'edit_file', tool_input: { Path: file } },
+          perms,
+          { harness: 'agy', ...where }
+        )
+      ).toMatchObject({ decision: 'ask' });
+    }
     expect(settings.permissions.ask).toEqual(
       expect.arrayContaining([
         'Edit(./plugins/**)',
         'Edit(./.kyoten/plugins.json)',
+        'Edit(./skills-lock.local.json)',
       ])
     );
   });

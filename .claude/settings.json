@@ -37,8 +37,20 @@
       "Bash(node utils/plugins/cli.js add:*)",
       "Bash(pnpm run plugin add:*)",
       "Bash(kyoten run plugin add:*)",
+      "Bash(pnpm plugin remove:*)",
+      "Bash(kyoten plugin remove:*)",
+      "Bash(node utils/plugins/cli.js remove:*)",
+      "Bash(pnpm run plugin remove:*)",
+      "Bash(kyoten run plugin remove:*)",
+      "Bash(pnpm plugin harness:*)",
+      "Bash(kyoten plugin harness:*)",
+      "Bash(node utils/plugins/cli.js harness:*)",
+      "Bash(pnpm run plugin harness:*)",
+      "Bash(kyoten run plugin harness:*)",
+      "Bash(pnpm skills:add:*)",
       "Edit(./plugins/**)",
-      "Edit(./.kyoten/plugins.json)"
+      "Edit(./.kyoten/plugins.json)",
+      "Edit(./skills-lock.local.json)"
     ],
     "deny": [
       "Read(./.env)",

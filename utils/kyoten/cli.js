@@ -642,9 +642,10 @@ async function commandRun(ctx, args) {
 export function absoluteDirArgs(args, cwd) {
   return args.map((arg, index) => {
     if (arg.startsWith('--dir=')) {
-      return `--dir=${path.resolve(cwd, arg.slice('--dir='.length))}`;
+      const value = arg.slice('--dir='.length);
+      return value ? `--dir=${path.resolve(cwd, value)}` : arg;
     }
-    return index > 0 && args[index - 1] === '--dir'
+    return index > 0 && args[index - 1] === '--dir' && arg
       ? path.resolve(cwd, arg)
       : arg;
   });

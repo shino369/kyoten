@@ -12,11 +12,13 @@ for every harness. They live in git-ignored places, so `kyoten update`, `git pul
 
 There is no bundle format: a repository or folder can hold any number of items, and `add` picks
 them by name. An item is on as soon as it is added and off when it is removed. kyoten's own skills,
-roles, and hooks are built in: `list` shows built-in skills, and their names are reserved.
+roles, and hooks are built in: `list` shows built-in skills, and built-in skill and role names are
+reserved.
 
 Items run with your rights, like any hook. Add only what you trust. Agents ask you before they run
-`kyoten plugin add` or edit `plugins/` or `.kyoten/plugins.json` (`.claude/settings.json`
-`permissions.ask`; Codex, DSH, and agy ask for the command).
+`kyoten plugin add`, `remove`, or `harness`, or edit `plugins/`, `.kyoten/plugins.json`, or
+`skills-lock.local.json` (`.claude/settings.json` `permissions.ask`, mirrored to Codex, DSH, and
+agy).
 
 ## Commands
 
@@ -146,8 +148,9 @@ prints nothing:
 
 Any deny wins, and the reasons reach the agent joined, each prefixed `[Plugin <name>]`. Nothing a
 hook prints is ever added to the model's context. The hooks of one event run in parallel, each
-stopped after 5 seconds. A hook that exits non-zero, times out, or prints something else counts as
-no answer and is logged to `logs/<YYYYMMDD>/plugins.jsonl` (stderr redacted).
+stopped after 5 seconds. A hook that exits non-zero or times out, or a `pre_tool` hook that prints
+something else, counts as no answer and is logged to `logs/<YYYYMMDD>/plugins.jsonl` (stderr
+redacted).
 
 Plugin hooks never run in kyoten's headless runs (`pnpm agent ask`, `pnpm loop`, `pnpm swarm`,
 review rounds, memory jobs) or, where the harness names them, for the `reviewer` and `verifier`
