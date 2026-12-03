@@ -18,7 +18,7 @@ import path from 'path';
 const AGENTS_DIR = '.claude/agents';
 const READ_ONLY_TOOLS = new Set(['Read', 'Grep', 'Glob']);
 const FRONTMATTER_RE = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?/;
-const LEVEL_ROLES = new Set([
+export const LEVEL_ROLES = new Set([
   'planner',
   'reviewer',
   'verifier',
@@ -277,7 +277,7 @@ function claudeModelField(content, file) {
 }
 
 /** @param {string} file @param {string} content @param {string} model */
-function claudeRoleEdit(file, content, model) {
+export function claudeRoleEdit(file, content, model) {
   const field = claudeModelField(content, file);
   if (!field) throw new Error(`Missing role frontmatter in ${file}`);
   const modelLine = `model: ${model}`;

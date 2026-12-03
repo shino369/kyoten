@@ -109,6 +109,11 @@ afterAll(() => {
 import { HOME_INFO, readHomeInfo } from '../home.js';
 import { initHome } from '../init.js';
 import { updateHome } from '../update.js';
+import {
+  claudeRoleEdit,
+  parseRole,
+  renderCodexRole,
+} from '../../harness/roles.js';
 
 const t1 = () => new Date('2026-01-02T00:00:00.000Z');
 const t2 = () => new Date('2026-02-03T00:00:00.000Z');
@@ -388,5 +393,248 @@ describe('updateHome', () => {
     expect(git(['rev-parse', 'kyoten/upstream'], home)).toBe(
       git(['rev-parse', 'HEAD'], home)
     );
+  });
+});
+
+describe('updateHome with harness level high', () => {
+  const ROLES = [
+    'planner',
+    'reviewer',
+    'verifier',
+    'security-reviewer',
+    'trilingual-translator',
+  ];
+  const LEVEL = '.kyoten/harness/level';
+  const planner = '.claude/agents/planner.md';
+  const md = (/** @type {string} */ name) =>
+    `---\nname: ${name}\ndescription: d ${name}\ntools: Read, Grep\nmodel: sonnet\n---\nbody of ${name}\n`;
+
+  /** @param {string} home @param {string} file @param {string} text */
+  const put = (home, file, text) => {
+    fs.mkdirSync(path.dirname(path.join(home, file)), { recursive: true });
+    fs.writeFileSync(path.join(home, file), text);
+  };
+
+  /** A home whose ten level files hold what high renders, level saved high. */
+  function highHome() {
+    const home = makeHome();
+    /** @type {Record<string, string>} */
+    const high = {};
+    for (const name of ROLES) {
+      const source = `.claude/agents/${name}.md`;
+      const text = md(name);
+      const role = /** @type {import('../../harness/roles.js').Role} */ (
+        parseRole(text, `${name}.md`)
+      );
+      put(home, source, text);
+      put(
+        home,
+        `.codex/agents/${name}.toml`,
+        renderCodexRole({ ...role, model: 'sonnet' }, source)
+      );
+      high[source] = claudeRoleEdit(source, text, 'inherit').content;
+      high[`.codex/agents/${name}.toml`] = renderCodexRole(
+        { ...role, model: 'inherit' },
+        source
+      );
+    }
+    git(['add', '-A'], home);
+    git(['commit', '-q', '-m', 'roles'], home);
+    for (const [file, text] of Object.entries(high)) put(home, file, text);
+    put(home, LEVEL, 'high\n');
+    return { home, high };
+  }
+
+  /** @param {number} [syncStatus] */
+  function withSync(syncStatus = 0) {
+    const base = fakeRun();
+    const syncs = /** @type {string[][]} */ ([]);
+    /** @type {import('../../spawn.js').Spawn} */
+    const run = (bin, args, options) => {
+      if (bin === process.execPath) {
+        syncs.push(args);
+        return { status: syncStatus };
+      }
+      return base.run(bin, args, options);
+    };
+    return { run, syncs };
+  }
+
+  const status = (/** @type {string} */ home) =>
+    git(['status', '--porcelain', '--untracked-files=no'], home);
+  const refused = /uncommitted changes to tracked files/;
+
+  test('should set the ten files aside, update, and sync afterwards', () => {
+    const { home, high } = highHome();
+    const { run, syncs } = withSync();
+    const during = /** @type {string[]} */ ([]);
+    /** @type {import('../../spawn.js').Spawn} */
+    const spy = (bin, args, options) => {
+      if (args.includes('merge')) during.push(status(home));
+      return run(bin, args, options);
+    };
+
+    const result = updateHome({
+      home,
+      source: sourceAt(second),
+      log: vi.fn(),
+      run: spy,
+      setup: false,
+      now: t2,
+    });
+
+    expect(result.changed).toBe(true);
+    expect(during).toEqual(['']);
+    expect(fs.readFileSync(path.join(home, LEVEL), 'utf-8')).toBe('high\n');
+    expect(syncs).toEqual([[path.join('utils', 'harness', 'cli.js'), 'sync']]);
+    expect(Object.keys(high)).toHaveLength(10);
+  });
+
+  test('should still refuse first while a merge is in progress', () => {
+    const { home } = highHome();
+    fs.writeFileSync(path.join(home, '.git', 'MERGE_HEAD'), 'x\n');
+    const { run, syncs } = withSync();
+
+    expect(() =>
+      updateHome({ home, source: sourceAt(second), log: vi.fn(), run })
+    ).toThrow(/a merge is in progress/);
+    expect(syncs).toEqual([]);
+    expect(status(home)).toContain(planner);
+  });
+
+  test('should refuse when another tracked file changed too', () => {
+    const { home } = highHome();
+    put(home, 'a.txt', 'edited\n');
+    const { run, syncs } = withSync();
+
+    expect(() =>
+      updateHome({ home, source: sourceAt(second), log: vi.fn(), run })
+    ).toThrow(refused);
+    expect(syncs).toEqual([]);
+    expect(status(home)).toContain(planner);
+  });
+
+  test('should refuse an edit in a role body', () => {
+    const { home, high } = highHome();
+    put(home, planner, `${high[planner]}more\n`);
+    const { run } = withSync();
+
+    expect(() =>
+      updateHome({ home, source: sourceAt(second), log: vi.fn(), run })
+    ).toThrow(refused);
+  });
+
+  test('should refuse a rendering that differs from what high makes', () => {
+    const { home } = highHome();
+    put(home, planner, md('planner').replace('sonnet', 'opus'));
+    const { run } = withSync();
+
+    expect(() =>
+      updateHome({ home, source: sourceAt(second), log: vi.fn(), run })
+    ).toThrow(refused);
+  });
+
+  test('should refuse when a managed file was deleted', () => {
+    const { home } = highHome();
+    fs.rmSync(path.join(home, '.codex/agents/planner.toml'));
+    const { run } = withSync();
+
+    expect(() =>
+      updateHome({ home, source: sourceAt(second), log: vi.fn(), run })
+    ).toThrow(refused);
+  });
+
+  test('should keep the level file when the update is interrupted', () => {
+    const { home } = highHome();
+    const { run, syncs } = withSync();
+    /** @type {import('../../spawn.js').Spawn} */
+    const failRun = (bin, args, options) =>
+      args.includes('merge') ? { status: 1 } : run(bin, args, options);
+
+    expect(() =>
+      updateHome({ home, source: sourceAt(second), log: vi.fn(), run: failRun })
+    ).toThrow(/did not finish/);
+    expect(fs.readFileSync(path.join(home, LEVEL), 'utf-8')).toBe('high\n');
+    expect(syncs).toHaveLength(1);
+  });
+
+  test('should not sync after a conflicted merge and say how high returns', () => {
+    const { home } = highHome();
+    git(['checkout', '-q', '--', '.'], home);
+    put(home, 'a.txt', 'mine\n');
+    git(['commit', '-q', '-am', 'mine'], home);
+    put(home, planner, md('planner').replace('sonnet', 'inherit'));
+    const { run, syncs } = withSync();
+
+    expect(() =>
+      updateHome({
+        home,
+        source: sourceAt(second),
+        log: vi.fn(),
+        run,
+        setup: false,
+      })
+    ).toThrow(/harness level high comes back when kyoten update finishes/);
+    expect(syncs).toEqual([]);
+  });
+
+  test('should sync with no setup when nothing needed updating', () => {
+    const { home } = highHome();
+    const { run, syncs } = withSync();
+    const input = { home, source: sourceAt(second), log: vi.fn(), run };
+    updateHome({ ...input, setup: false });
+    syncs.length = 0;
+    put(home, planner, md('planner').replace('sonnet', 'inherit'));
+
+    updateHome({ ...input, setup: false });
+
+    expect(syncs).toHaveLength(1);
+  });
+
+  test('should keep the result and print the recovery when sync fails', () => {
+    const { home } = highHome();
+    const { run } = withSync(1);
+    const log = vi.fn();
+
+    const result = updateHome({
+      home,
+      source: sourceAt(second),
+      log,
+      run,
+      setup: false,
+    });
+
+    expect(result.changed).toBe(true);
+    expect(log).toHaveBeenCalledWith(
+      expect.stringContaining('Fix: kyoten run harness sync')
+    );
+  });
+
+  test('should refuse when the files cannot be put back to HEAD', () => {
+    const { home } = highHome();
+    const { run } = withSync();
+    /** @type {import('../../spawn.js').Spawn} */
+    const noCheckout = (bin, args, options) =>
+      args.includes('checkout') ? { status: 1 } : run(bin, args, options);
+
+    expect(() =>
+      updateHome({
+        home,
+        source: sourceAt(second),
+        log: vi.fn(),
+        run: noCheckout,
+      })
+    ).toThrow(/could not put the harness level files back/);
+  });
+
+  test('should change nothing for a home without a level file', () => {
+    const { home } = highHome();
+    fs.rmSync(path.join(home, LEVEL));
+    const { run, syncs } = withSync();
+
+    expect(() =>
+      updateHome({ home, source: sourceAt(second), log: vi.fn(), run })
+    ).toThrow(refused);
+    expect(syncs).toEqual([]);
   });
 });

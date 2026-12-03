@@ -235,7 +235,9 @@ npx kyoten@latest update
 commits the new snapshot to `kyoten/upstream` and merges it into your branch: a fast-forward when
 you changed nothing, a merge commit when you did, and ordinary git conflicts when both sides changed
 the same lines (resolve them, `git commit`, then run `update` again). Nothing is overwritten.
-`update` refuses to start with uncommitted changes to tracked files. A clone is updated with
+`update` refuses to start with uncommitted changes to tracked files, except the role files that
+`pnpm harness level high` rewrites: `update` handles those by itself and applies the level again
+afterwards. A clone is updated with
 `git pull`, not `kyoten update`.
 
 When the home was made by another kyoten version, each launch prints a one-line hint.

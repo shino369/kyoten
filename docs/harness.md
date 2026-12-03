@@ -219,7 +219,8 @@ Use `pnpm harness level` to read the selected level, `pnpm harness level high` t
 inheritance, and `pnpm harness level default` to restore the shipped defaults. Start a new harness
 session after switching. The setting lives in the checkout's Git-ignored `.kyoten/harness/level`
 file. `high` modifies the tracked Claude and Codex role definitions locally. Switch back to
-`default` before a workspace update or a commit that stages role files. `pnpm harness sync`
+`default` before a commit that stages role files or a clone's `git pull`; `kyoten update` now handles
+`high` by itself (it sets the role files aside, updates, and applies the level again). `pnpm harness sync`
 reapplies the saved level after pulling changes or editing a role prompt. Use a single-line
 `model` field in the managed Claude roles.
 
