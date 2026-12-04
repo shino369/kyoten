@@ -4,10 +4,12 @@
  * Every write happens inside `withStateLock`; network and copy work for
  * `add` happens before it.
  */
+import { spawnSync } from 'child_process';
 import fs from 'fs';
 import path from 'path';
 import { HOOKS } from '../harness/hooks.js';
 import { relPosix, toPosix } from '../paths.js';
+import { resolveCommand as platformCommand } from '../spawn.js';
 import { readIfExists } from '../task/store.js';
 import {
   AGENT_DIRS,
@@ -24,6 +26,7 @@ import {
   hookNotes,
   hookReach,
   onSystemPath,
+  resolveCliCommand,
 } from './hooks.js';
 import { installSkills } from './skills/install.js';
 import { PROBLEM_STATUSES, linkSkills } from './skills/link.js';
@@ -44,6 +47,7 @@ import {
 import {
   PLUGIN_AGENTS_DIR,
   PLUGIN_HOOKS_DIR,
+  checkName,
   errorMessage as message,
   harnessesInUse,
   itemPath,
@@ -61,7 +65,7 @@ export const LOG_HINT = 'logs/<YYYYMMDD>/plugins.jsonl';
  * @typedef {import('./state.js').Harness} Harness
  * @typedef {import('./hooks.js').HookFile} HookFile
  * @typedef {{ name: string, status: 'added' | 'not added', source: string, reaches: string[], problems: string[], notes: string[] }} AgentInfo
- * @typedef {AgentInfo & { entries: Array<{ event: string, tools?: string[], run: string[] }> }} HookInfo
+ * @typedef {AgentInfo & { entries: Array<{ event: string, tools?: string[], run: string[] }>, cli?: string[] }} HookInfo
  * @typedef {{ kind: 'skill' | 'agent' | 'hook', name: string, problem: string }} Failure
  */
 
@@ -180,6 +184,7 @@ function hookInfo(rootDir, state, specs, onPath) {
       source: added ? sourceLabel(state.hooks[name].source) : '',
       reaches: hook && added ? hookReach(hook, inUse, specs) : [],
       entries: hook?.hooks ?? [],
+      ...(hook?.cli ? { cli: hook.cli } : {}),
       problems,
       notes,
     };
@@ -662,4 +667,78 @@ export async function syncPlugins({
   );
   const agents = syncAgentFiles({ rootDir, now });
   return { installStatus, linkProblems, agents };
+}
+
+/**
+ * `kyoten plugin run <hook> [args…]`: run an added hook plugin's declared
+ * `cli` command from the caller's working directory with inherited stdio.
+ *
+ * @param {{
+ *   rootDir: string,
+ *   name: string,
+ *   args?: string[],
+ *   cwd?: string,
+ *   env?: NodeJS.ProcessEnv,
+ *   platform?: NodeJS.Platform,
+ *   spawnSyncFn?: typeof spawnSync,
+ * }} options
+ * @returns {number}
+ */
+export function runHookCli({
+  rootDir,
+  name,
+  args = [],
+  cwd = rootDir,
+  env = process.env,
+  platform = process.platform,
+  spawnSyncFn = spawnSync,
+}) {
+  const nameProblem = checkName(name);
+  if (nameProblem) {
+    throw new Error(`${nameProblem}.\nFix: kyoten plugin list --hook`);
+  }
+  const state = readState(rootDir);
+  if (!Object.hasOwn(state.hooks, name)) {
+    throw new Error(
+      `hook ${name} is not added.\nFix: kyoten plugin list --hook`
+    );
+  }
+  const hookDir = itemPath(rootDir, 'hook', name);
+  const text = readIfExists(itemPath(rootDir, 'hook', name, HOOK_FILE));
+  if (text === null) {
+    throw new Error(
+      `${PLUGIN_HOOKS_DIR}/${name}/${HOOK_FILE} is missing.\nFix: kyoten plugin remove --hook ${name}, then add it again`
+    );
+  }
+  const checked = checkHook(text, hookDir, { onPath: () => true });
+  if (!checked.hook) {
+    throw new Error(
+      `hook ${name}: ${checked.problems.join('; ')}.\nFix: edit ${PLUGIN_HOOKS_DIR}/${name}/${HOOK_FILE}`
+    );
+  }
+  if (!checked.hook.cli) {
+    throw new Error(
+      `hook ${name} has no cli command in ${HOOK_FILE}.\nFix: add a "cli" array to ${PLUGIN_HOOKS_DIR}/${name}/${HOOK_FILE}`
+    );
+  }
+  const { command, args: baseArgs } = resolveCliCommand(
+    checked.hook.cli,
+    hookDir
+  );
+  const resolved = platformCommand(command, [...baseArgs, ...args], {
+    env,
+    platform,
+  });
+  const result = spawnSyncFn(resolved.bin, resolved.args, {
+    cwd,
+    env: { ...env, KYOTEN_PLUGIN_DIR: hookDir, KYOTEN_ROOT: rootDir },
+    stdio: 'inherit',
+    ...resolved.options,
+  });
+  if (result.error) {
+    throw new Error(
+      `failed to run hook ${name}: ${message(result.error)}.\nFix: check "cli" in ${PLUGIN_HOOKS_DIR}/${name}/${HOOK_FILE}`
+    );
+  }
+  return result.status ?? (result.signal ? 1 : 0);
 }

@@ -8,6 +8,7 @@ import {
   addPlugins,
   listPlugins,
   removePlugins,
+  runHookCli,
   setHarnesses,
   sourceLabel,
   syncAgentFiles,
@@ -526,5 +527,101 @@ describe('setHarnesses and sync', () => {
     });
     expect(result.installStatus).toBe(1);
     expect(result.linkProblems).toHaveLength(1);
+  });
+});
+
+describe('runHookCli', () => {
+  test('should run the declared cli command and return its exit status or signal code', async () => {
+    write(
+      'kit/hooks/voice-demo/hook.json',
+      JSON.stringify({
+        schema: 1,
+        name: 'voice-demo',
+        harnesses: ['claude'],
+        hooks: [{ event: 'stop', run: ['node', 'hook.js'] }],
+        cli: ['node', 'manage.js'],
+      })
+    );
+    write('kit/hooks/voice-demo/hook.js', '');
+    write('kit/hooks/voice-demo/manage.js', '');
+    await add({ dir: 'kit', hooks: ['voice-demo'] });
+
+    const spawnOk = vi.fn(() => ({ status: 0, signal: null }));
+    expect(
+      runHookCli({
+        rootDir: root,
+        name: 'voice-demo',
+        args: ['status'],
+        cwd: root,
+        env: { FOO: '1' },
+        platform: 'linux',
+        spawnSyncFn: /** @type {any} */ (spawnOk),
+      })
+    ).toBe(0);
+    expect(spawnOk).toHaveBeenCalledWith(
+      process.execPath,
+      [path.join(root, 'plugins/hooks/voice-demo/manage.js'), 'status'],
+      expect.objectContaining({
+        cwd: root,
+        stdio: 'inherit',
+        env: expect.objectContaining({
+          FOO: '1',
+          KYOTEN_PLUGIN_DIR: path.join(root, 'plugins/hooks/voice-demo'),
+          KYOTEN_ROOT: root,
+        }),
+      })
+    );
+
+    const spawnSig = vi.fn(() => ({ status: null, signal: 'SIGTERM' }));
+    expect(
+      runHookCli({
+        rootDir: root,
+        name: 'voice-demo',
+        spawnSyncFn: /** @type {any} */ (spawnSig),
+      })
+    ).toBe(1);
+
+    const spawnNull = vi.fn(() => ({ status: null, signal: null }));
+    expect(
+      runHookCli({
+        rootDir: root,
+        name: 'voice-demo',
+        spawnSyncFn: /** @type {any} */ (spawnNull),
+      })
+    ).toBe(0);
+
+    const spawnErr = vi.fn(() => ({ error: new Error('ENOENT') }));
+    expect(() =>
+      runHookCli({
+        rootDir: root,
+        name: 'voice-demo',
+        spawnSyncFn: /** @type {any} */ (spawnErr),
+      })
+    ).toThrow(/failed to run hook voice-demo: ENOENT/);
+  });
+
+  test('should refuse invalid names, unadded hooks, missing/invalid hook.json, and hooks without cli', async () => {
+    expect(() => runHookCli({ rootDir: root, name: '../bad' })).toThrow(
+      /Fix: kyoten plugin list --hook/
+    );
+    expect(() => runHookCli({ rootDir: root, name: 'missing' })).toThrow(
+      /hook missing is not added/
+    );
+
+    kit();
+    await add({ dir: 'kit', hooks: ['no-prod-db'] });
+    expect(() => runHookCli({ rootDir: root, name: 'no-prod-db' })).toThrow(
+      /has no cli command in hook\.json/
+    );
+
+    write('plugins/hooks/no-prod-db/hook.json', '{');
+    expect(() => runHookCli({ rootDir: root, name: 'no-prod-db' })).toThrow(
+      /hook no-prod-db: hook\.json: not valid JSON/
+    );
+
+    fs.rmSync(path.join(root, 'plugins/hooks/no-prod-db/hook.json'));
+    expect(() => runHookCli({ rootDir: root, name: 'no-prod-db' })).toThrow(
+      /plugins\/hooks\/no-prod-db\/hook\.json is missing/
+    );
   });
 });

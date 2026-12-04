@@ -1233,6 +1233,30 @@ describe('main: plugin', () => {
     ]);
   });
 
+  test('should forward plugin run args untouched and pass caller cwd', async () => {
+    const home = makeHome();
+    withPluginScript(home);
+    const here = path.join(tmp, 'here');
+
+    const { code, spawn } = await run(
+      ['--home', home, 'plugin', 'run', 'kyoten-voice', 'import', '--dir', '.'],
+      { cwd: here }
+    );
+
+    expect(code).toBe(0);
+    const [, args, options] = spawn.mock.calls[0];
+    expect(args.slice(-6)).toEqual([
+      'plugin',
+      'run',
+      'kyoten-voice',
+      'import',
+      '--dir',
+      '.',
+    ]);
+    expect(options.cwd).toBe(home);
+    expect(options.env.KYOTEN_CALLER_CWD).toBe(here);
+  });
+
   test('should ask for an update in a home without the plugin script', async () => {
     const home = makeHome();
 

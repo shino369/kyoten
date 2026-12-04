@@ -485,6 +485,8 @@ describe('the Antigravity wiring', () => {
     expect(events('audit')).toEqual(['PostToolUse [*]']);
     expect(events('guard')).toHaveLength(1);
     expect(events('format')).toHaveLength(1);
+    expect(events('plugins-post-tool')).toHaveLength(1);
+    expect(events('plugins-stop')).toEqual(['Stop']);
     expect(events('compact-note')).toEqual([]);
   });
 

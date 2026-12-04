@@ -47,9 +47,9 @@ export const PLUGIN_DSH_TOOL_MATCHER =
 /**
  * The fixed entries that run `kyoten plugin` hooks (utils/plugins/dispatch.js),
  * one per plugin event. They go last in HOOKS, so every existing entry keeps
- * its position (Codex keys hook trust by position). agy gets only
- * PostToolUse: how it combines a second PreToolUse or Stop handler with the
- * guard and the task loop is unverified.
+ * its position (Codex keys hook trust by position). agy gets PostToolUse and
+ * Stop: how it combines a second PreToolUse handler with the guard is
+ * unverified.
  *
  * @type {HookSpec[]}
  */
@@ -81,6 +81,7 @@ export const PLUGIN_HOOKS = [
     claude: [{ event: 'Stop' }],
     codex: [{ event: 'Stop' }],
     dsh: [{ event: 'Stop' }],
+    agy: [{ event: 'Stop' }],
   },
 ];
 
