@@ -248,6 +248,13 @@ Opt-in (`creative/*`, not included in `skills-lock.json` — install locally wit
 | `game-image-extraction`  | `creative` | Extract, convert, and verify Unity (`*_Data`/Addressables) and KiriKiri2/Z (`.xp3`) art.                                                                                                                        |
 | `psd-flats-cleanup`      | `creative` | Clean up rough flats in a layered 8-bit RGB PSD to follow lineart (editable PSD copy + review PNG). By [staryume](https://github.com/staryume) ([Coloring Helper](https://github.com/staryume/ColoringHelper)). |
 | `live2d-from-image`      | `creative` | Turn character illustrations or sprite parts into Live2D Cubism v5 models (`.moc3`, VTube Studio, WebGL, GIF) via See-through + PSD2Live.                                                                       |
+| `japanese-tts`           | `creative` | Local Japanese TTS on `speech.cpp` with Drama-3-Japanese (expressive anime voices, whispered ASMR) or Irodori-TTS (fast, small, MIT).                                                                           |
+
+Opt-in hook plugins (`hooks/*`, install with `pnpm plugin add --url shino369/kyoten-skills --hook <name>` and manage with `pnpm plugin run <name> …`):
+
+| Hook           | Category | What it does                                                                                                                                                                                        |
+| -------------- | -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `kyoten-voice` | `hooks`  | Speaks the agent's Japanese replies (and optional mid-task progress notes) aloud via local Drama-3-Japanese, with emotion tagging (Jev / Haiku / Luna / Hydrogen), ASR QA, and custom voice import. |
 
 #### 🌐 Browser & Web
 
