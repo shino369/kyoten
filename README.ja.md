@@ -237,6 +237,13 @@ pnpm memory export                  # checksummed .tar.gz backup; restore via im
 | `game-image-extraction`  | `creative` | Unity (`*_Data`/Addressables) および吉里吉里 2/Z (`.xp3`) ゲーム画像の抽出・変換・メタデータ検証。                                                                                                                             |
 | `psd-flats-cleanup`      | `creative` | レイヤー付き 8-bit RGB PSD の下塗り（ベタ塗り）を線画に沿って整形し、編集可能な PSD コピーとレビュー PNG を出力。作：[staryume](https://github.com/staryume) ([Coloring Helper](https://github.com/staryume/ColoringHelper))。 |
 | `live2d-from-image`      | `creative` | 1 枚のキャラクターイラストやパーツ分割スプライトから、See-through + PSD2Live で Live2D Cubism v5 モデル (`.moc3`、VTube Studio、WebGL、GIF) を生成。                                                                           |
+| `japanese-tts`           | `creative` | `speech.cpp` 上でのローカル日本語 TTS（表現力重視の Drama-3-Japanese / 高速・軽量・MIT の Irodori-TTS に対応、ささやき ASMR や音声クローンも網羅）。                                                                           |
+
+オプトインのフックプラグイン (`hooks/*` — `pnpm plugin add --url shino369/kyoten-skills --hook <name>` で導入し、`pnpm plugin run <name> …` で操作):
+
+| フック         | カテゴリ | 概要                                                                                                                                                                                      |
+| -------------- | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `kyoten-voice` | `hooks`  | ローカルの Drama-3-Japanese でエージェントの日本語返答（および任意の作業中進捗メモ）を読み上げ。感情タグ付け（Jev / Haiku / Luna / Hydrogen）、ASR 品質検証、サンプル音声取り込みに対応。 |
 
 #### 🌐 ブラウザ・Web
 

@@ -237,6 +237,13 @@ pnpm memory export                  # checksummed .tar.gz backup; restore via im
 | `game-image-extraction`  | `creative` | 擷取、轉換並驗證 Unity（`*_Data`／Addressables）與吉里吉里 2/Z（`.xp3`）遊戲圖片素材（支援純中繼資料檢查）。                                                                                                 |
 | `psd-flats-cleanup`      | `creative` | 整理分層 8-bit RGB PSD 中的草稿平塗（底色），使其貼合線稿並輸出可編輯 PSD 複本與檢視用 PNG。作者：[staryume](https://github.com/staryume)（[Coloring Helper](https://github.com/staryume/ColoringHelper)）。 |
 | `live2d-from-image`      | `creative` | 透過 See-through 與 PSD2Live，將單張角色插畫或分件立繪轉換為 Live2D Cubism v5 模型（`.moc3`、VTube Studio、WebGL、GIF）。                                                                                    |
+| `japanese-tts`           | `creative` | 於 `speech.cpp` 上執行的本機日語 TTS，支援 Drama-3-Japanese（富表現力動漫語音與耳語 ASMR）及 Irodori-TTS（輕量快速、MIT 授權）。                                                                             |
+
+選用 Hook 外掛（`hooks/*`——以 `pnpm plugin add --url shino369/kyoten-skills --hook <name>` 安裝，並以 `pnpm plugin run <name> …` 操作）：
+
+| Hook           | 分類    | 功能說明                                                                                                                                           |
+| -------------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `kyoten-voice` | `hooks` | 透過本機 Drama-3-Japanese 朗讀代理的日語回覆（及選用的任務進度提示），支援情緒標籤（Jev／Haiku／Luna／Hydrogen）、ASR 品質驗證與自訂語音樣本匯入。 |
 
 #### 🌐 瀏覽器與網頁
 
