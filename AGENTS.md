@@ -66,6 +66,7 @@ outputs. Layout, `utils/` modules, scripts, and doc scopes: `docs/repo-map.md`.
 | Set up / verify the workspace | `pnpm workspace:setup` / `pnpm workspace:check`                                                        |
 | Sync / check harness configs  | `pnpm harness sync` / `pnpm harness check` (`docs/harness.md`)                                         |
 | Your skills, agents, hooks    | `pnpm plugin list` · `pnpm plugin add` · `pnpm plugin remove` · `pnpm plugin sync` (`docs/plugins.md`) |
+| Run a hook plugin's CLI       | `pnpm plugin run <hook> [args…]` (e.g. `pnpm plugin run kyoten-voice on`)                              |
 | Add a dev dependency          | `pnpm add -D <pkg> --save-catalog-name=dev`                                                            |
 | E2E tests (Playwright)        | `pnpm test:e2e`                                                                                        |
 | Start an agent (kyoten)       | `pnpm kyoten [<agent>]` or `npx kyoten`. See [the launcher guide](docs/kyoten.md).                     |

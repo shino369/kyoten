@@ -289,6 +289,7 @@ pnpm plugin add --url <owner/repo> --skill <name>...    # install opt-in skills 
 pnpm plugin add --dir <folder> --agent <name> --hook <name>  # your own subagents and hooks (docs/plugins.md)
 pnpm plugin list                                        # skills, agents, and hooks, and where each reaches
 pnpm plugin remove --skill <name>                       # uninstall (moved to tasks/.trash/ for 7 days)
+pnpm plugin run <hook> [args…]                          # run a hook plugin's own CLI (its "cli" in hook.json)
 pnpm skills:install --only <name>                       # install only the named skills (comma-separated)
 pnpm skills:update                                      # update installed skills
 pnpm skills:check                                       # verify lock entries are installed
