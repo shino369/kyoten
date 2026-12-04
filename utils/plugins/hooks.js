@@ -145,6 +145,42 @@ export function resolveCliCommand(cli, hookDir) {
 }
 
 /**
+ * Check that `target` names a real file inside `hookDir` (no absolute path,
+ * no `..`, no symlink along any segment).
+ *
+ * @param {string} target
+ * @param {string} hookDir
+ * @param {string} [outsideMessage]
+ * @returns {string | null}
+ */
+function checkFolderFile(
+  target,
+  hookDir,
+  outsideMessage = `${target} is not a file in the hook folder`
+) {
+  if (path.isAbsolute(target) || /^[A-Za-z]:/.test(target)) {
+    return outsideMessage;
+  }
+  const file = path.resolve(hookDir, target);
+  const rel = path.relative(hookDir, file);
+  if (rel === '' || rel.startsWith('..') || path.isAbsolute(rel)) {
+    return outsideMessage;
+  }
+  // Every part of the path must be a real folder or file, never a link.
+  let current = hookDir;
+  for (const part of rel.split(path.sep)) {
+    current = path.join(current, part);
+    const stat = fs.lstatSync(current, { throwIfNoEntry: false });
+    if (!stat || stat.isSymbolicLink()) {
+      return `${target} is not a file in the hook folder`;
+    }
+  }
+  return fs.lstatSync(file).isFile()
+    ? null
+    : `${target} is not a file in the hook folder`;
+}
+
+/**
  * Check `run[0]`: problems and warnings for one hook entry.
  *
  * @param {string} command
@@ -161,23 +197,8 @@ function checkCommand(command, hookDir, onPath) {
   if (!isFolderFile(command, hookDir)) {
     return onPath(command) ? {} : { warning: `${command} is not on PATH` };
   }
-  const file = path.resolve(hookDir, command);
-  const rel = path.relative(hookDir, file);
-  if (rel === '' || rel.startsWith('..') || path.isAbsolute(rel)) {
-    return { problem: outside };
-  }
-  // Every part of the path must be a real folder or file, never a link.
-  let current = hookDir;
-  for (const part of rel.split(path.sep)) {
-    current = path.join(current, part);
-    const stat = fs.lstatSync(current, { throwIfNoEntry: false });
-    if (!stat || stat.isSymbolicLink()) {
-      return { problem: `${command} is not a file in the hook folder` };
-    }
-  }
-  return fs.lstatSync(file).isFile()
-    ? {}
-    : { problem: `${command} is not a file in the hook folder` };
+  const problem = checkFolderFile(command, hookDir, outside);
+  return problem ? { problem } : {};
 }
 
 /**
@@ -306,6 +327,14 @@ export function checkHook(
   }
   if (data.cli !== undefined) {
     checkArgv(data.cli, 'cli', hookDir, onPath, problems, warnings);
+    const script =
+      Array.isArray(data.cli) && data.cli[0] === 'node'
+        ? data.cli[1]
+        : undefined;
+    if (typeof script === 'string' && !script.startsWith('-')) {
+      const problem = checkFolderFile(script, hookDir);
+      if (problem) problems.push(`cli: ${problem}`);
+    }
   }
   if (problems.length > 0) return { hook: null, problems, warnings };
   return {

@@ -121,7 +121,7 @@ Unknown keys are errors, so a typo is reported instead of silently doing nothing
 | ----------- | --------------------------------------------------------------- | --------------------------------- | ----------------------------------------------------------------------------- | --------------------------------------- |
 | `pre_tool`  | `PreToolUse` `Bash\|Edit\|Write\|MultiEdit\|NotebookEdit\|Read` | `PreToolUse` `Bash\|apply_patch`  | `PreToolUse` `bash\|pwsh\|read\|edit\|write\|apply_patch\|str_replace_editor` | not yet                                 |
 | `post_tool` | `PostToolUse`, same tools                                       | `PostToolUse` `Bash\|apply_patch` | `PostToolUse`, same tools                                                     | `PostToolUse` (shell, read, edit tools) |
-| `stop`      | `Stop`                                                          | `Stop`                            | `Stop`                                                                        | not yet                                 |
+| `stop`      | `Stop`                                                          | `Stop`                            | `Stop`                                                                        | `Stop`                                  |
 
 Codex reads files through the shell, so a `read` subscription never runs there. `list` shows every
 place a hook can never run.
@@ -217,7 +217,7 @@ echo '{"event":"pre_tool","tool":{"kind":"shell","command":"psql prod"}}' \
   every plugin hook fails with `spawn EPERM` (logged to `plugins.jsonl`, nothing runs). Start DSH
   with `DSH_PERMISSION_MODE=danger-full-access` for plugin hooks to run, which leaves the agent
   unconfined too. macOS and Linux are not affected.
-- **agy** runs plugin hooks only on `PostToolUse` for now.
+- **agy** runs plugin hooks on `PostToolUse` and `Stop` (`PreToolUse` is not wired yet).
 
 ## Files and backup
 

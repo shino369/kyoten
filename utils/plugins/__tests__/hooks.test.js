@@ -294,6 +294,21 @@ describe('checkHook cli and resolveCliCommand', () => {
       'cli: /usr/bin/env must be node, a command on PATH, or a file in the hook folder',
     ]);
 
+    value.cli = ['node', 'missing.js'];
+    expect(checkHook(JSON.stringify(value), dir, { onPath }).problems).toEqual([
+      'cli: missing.js is not a file in the hook folder',
+    ]);
+
+    value.cli = ['node', '../outside.js'];
+    expect(checkHook(JSON.stringify(value), dir, { onPath }).problems).toEqual([
+      'cli: ../outside.js is not a file in the hook folder',
+    ]);
+
+    value.cli = ['node', '/abs/script.js'];
+    expect(checkHook(JSON.stringify(value), dir, { onPath }).problems).toEqual([
+      'cli: /abs/script.js is not a file in the hook folder',
+    ]);
+
     value.cli = ['missing-cli'];
     expect(checkHook(JSON.stringify(value), dir, { onPath })).toMatchObject({
       problems: [],
@@ -328,7 +343,10 @@ describe('wiredEvents', () => {
       'post_tool',
       'stop',
     ]);
-    expect([...wiredEvents('agy', PLUGIN_HOOKS)]).toEqual(['post_tool']);
+    expect([...wiredEvents('agy', PLUGIN_HOOKS)]).toEqual([
+      'post_tool',
+      'stop',
+    ]);
   });
 
   test('should wire nothing when the manifest has no plugin entries', () => {
@@ -354,7 +372,7 @@ describe('hookReach and hookNotes', () => {
   test('should reach the listed harnesses in use that wire one of its events', () => {
     expect(
       hookReach(hook(), ['claude', 'codex', 'dsh', 'agy'], PLUGIN_HOOKS)
-    ).toEqual(['claude', 'codex']);
+    ).toEqual(['claude', 'codex', 'agy']);
     expect(hookReach(hook(), ['codex'], PLUGIN_HOOKS)).toEqual(['codex']);
   });
 
@@ -363,7 +381,6 @@ describe('hookReach and hookNotes', () => {
       hookNotes(hook(), ['claude', 'codex', 'dsh', 'agy'], PLUGIN_HOOKS)
     ).toEqual([
       'pre_tool is not wired on agy yet',
-      'stop is not wired on agy yet',
       'pre_tool read never runs on codex (Codex reads files through the shell)',
     ]);
   });

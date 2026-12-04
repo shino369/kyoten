@@ -106,5 +106,14 @@
         ]
       }
     ]
+  },
+  "plugins-stop": {
+    "Stop": [
+      {
+        "type": "command",
+        "command": "node ../utils/plugins/dispatch.js --event stop --harness agy",
+        "timeout": 10
+      }
+    ]
   }
 }
