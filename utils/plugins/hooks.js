@@ -24,6 +24,7 @@ const TOP_KEYS = new Set([
   'description',
   'harnesses',
   'hooks',
+  'cli',
 ]);
 const HOOK_KEYS = new Set(['event', 'tools', 'run']);
 /** The manifest spec that wires each plugin event. */
@@ -38,7 +39,7 @@ const SPEC_EVENTS = /** @type {Record<string, string>} */ ({
  * @typedef {import('../harness/hooks.js').HookSpec} HookSpec
  * @typedef {{ event: string, tools?: string[], run: string[] }} HookEntry
  *   `tools` is filled in (all kinds) for tool events
- * @typedef {{ schema: 1, name: string, description?: string, harnesses: Harness[], hooks: HookEntry[] }} HookFile
+ * @typedef {{ schema: 1, name: string, description?: string, harnesses: Harness[], hooks: HookEntry[], cli?: string[] }} HookFile
  */
 
 /**
@@ -107,6 +108,43 @@ export function resolveCommand(run, hookDir) {
 }
 
 /**
+ * Resolve a hook's `cli` argv so it can run from the caller's working
+ * directory: when `cli[0]` is `node` and `cli[1]` names a real file inside the
+ * hook folder, resolve `cli[1]` against `hookDir`.
+ *
+ * @param {string[]} cli
+ * @param {string} hookDir
+ * @returns {{ command: string, args: string[] }}
+ */
+export function resolveCliCommand(cli, hookDir) {
+  const resolved = resolveCommand(cli, hookDir);
+  if (cli[0] === 'node' && resolved.args.length > 0) {
+    const script = resolved.args[0];
+    if (
+      script &&
+      !script.startsWith('-') &&
+      !path.isAbsolute(script) &&
+      !/^[A-Za-z]:/.test(script)
+    ) {
+      const full = path.resolve(hookDir, script);
+      const rel = path.relative(hookDir, full);
+      if (
+        rel !== '' &&
+        !rel.startsWith('..') &&
+        !path.isAbsolute(rel) &&
+        fs.lstatSync(full, { throwIfNoEntry: false })?.isFile()
+      ) {
+        return {
+          command: resolved.command,
+          args: [full, ...resolved.args.slice(1)],
+        };
+      }
+    }
+  }
+  return resolved;
+}
+
+/**
  * Check `run[0]`: problems and warnings for one hook entry.
  *
  * @param {string} command
@@ -142,6 +180,30 @@ function checkCommand(command, hookDir, onPath) {
     : { problem: `${command} is not a file in the hook folder` };
 }
 
+/**
+ * Validate a command argv list (`hooks[i].run` or top-level `cli`).
+ *
+ * @param {unknown} value
+ * @param {string} at
+ * @param {string} hookDir
+ * @param {(name: string) => boolean} onPath
+ * @param {string[]} problems
+ * @param {string[]} warnings
+ */
+function checkArgv(value, at, hookDir, onPath, problems, warnings) {
+  if (
+    !Array.isArray(value) ||
+    value.length === 0 ||
+    value.some((arg) => typeof arg !== 'string' || arg.includes('\u0000')) ||
+    value[0] === ''
+  ) {
+    problems.push(`${at}: must be a list of strings, the first one not empty`);
+    return;
+  }
+  const checked = checkCommand(value[0], hookDir, onPath);
+  if (checked.problem) problems.push(`${at}: ${checked.problem}`);
+  if (checked.warning) warnings.push(`${at}: ${checked.warning}`);
+}
 /**
  * Check a hook.json. `hookDir` is the hook's folder (its name must equal
  * `name`). Returns the hook with defaults filled in, or null with problems.
@@ -232,20 +294,7 @@ export function checkHook(
         );
       }
       const run = entry.run;
-      if (
-        !Array.isArray(run) ||
-        run.length === 0 ||
-        run.some((arg) => typeof arg !== 'string' || arg.includes('\u0000')) ||
-        run[0] === ''
-      ) {
-        problems.push(
-          `${at}.run: must be a list of strings, the first one not empty`
-        );
-      } else {
-        const checked = checkCommand(run[0], hookDir, onPath);
-        if (checked.problem) problems.push(`${at}.run: ${checked.problem}`);
-        if (checked.warning) warnings.push(`${at}.run: ${checked.warning}`);
-      }
+      checkArgv(run, `${at}.run`, hookDir, onPath, problems, warnings);
       entries.push({
         event,
         ...(isToolEvent
@@ -254,6 +303,9 @@ export function checkHook(
         run: /** @type {string[]} */ (run),
       });
     }
+  }
+  if (data.cli !== undefined) {
+    checkArgv(data.cli, 'cli', hookDir, onPath, problems, warnings);
   }
   if (problems.length > 0) return { hook: null, problems, warnings };
   return {

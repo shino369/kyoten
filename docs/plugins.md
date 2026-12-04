@@ -28,6 +28,7 @@ kyoten plugin add (--url <repo> | --dir <folder>) [--skill <name>…] [--agent <
 kyoten plugin remove [--skill <name>…] [--agent <name>…] [--hook <name>…]
 kyoten plugin harness <claude,codex,dsh,agy>|all
 kyoten plugin sync
+kyoten plugin run <hook> [args…]
 ```
 
 - `--url` takes `https://…` (no user or token in it), `ssh://…`, `git@<host>:<path>`, or
@@ -44,6 +45,9 @@ kyoten plugin sync
   follow at their next event; skills are in every harness.
 - `sync` installs missing skills from both locks, links them for Claude Code, and re-writes agent
   files. `pnpm workspace:setup` runs the agent part and only warns on a problem.
+- `run <hook> [args…]` runs the optional `"cli"` command declared in an added hook's `hook.json`
+  from your current working directory, forwarding every argument after `<hook>` untouched and
+  setting `KYOTEN_PLUGIN_DIR` and `KYOTEN_ROOT`.
 - `--json` gives machine-readable output; `list` exits 1 only when `.kyoten/plugins.json` cannot be
   read, the other commands exit 1 when anything was refused.
 
@@ -106,6 +110,7 @@ and `list` reports the clash.
 | `hooks[].event` | `pre_tool`, `post_tool`, or `stop`                                                                                                                                                                                     |
 | `hooks[].tools` | tool events only: any of `shell`, `edit`, `read` (default: all three)                                                                                                                                                  |
 | `hooks[].run`   | argv, no shell, run with the hook folder as the working directory. `run[0]` is `node` (the Node running kyoten), a file in the hook folder, or a command on `PATH` (on Windows a `.cmd`/`.bat` runs through `cmd.exe`) |
+| `cli`           | optional argv for `kyoten plugin run <hook> [args…]` (same rules as `hooks[].run`, run from the caller's working directory; a `node <file>` script inside the hook folder is resolved automatically)                   |
 
 Unknown keys are errors, so a typo is reported instead of silently doing nothing. Edits to
 `hook.json` or the scripts apply at the next event.

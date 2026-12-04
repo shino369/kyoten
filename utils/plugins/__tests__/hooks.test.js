@@ -7,6 +7,7 @@ import {
   checkHook,
   hookNotes,
   hookReach,
+  resolveCliCommand,
   resolveCommand,
   onSystemPath,
   wiredEvents,
@@ -269,6 +270,51 @@ describe('resolveCommand', () => {
 
   test('should leave a PATH command to the system', () => {
     expect(resolveCommand(['notify-send', 'hi'], dir)).toEqual({
+      command: 'notify-send',
+      args: ['hi'],
+    });
+  });
+});
+
+describe('checkHook cli and resolveCliCommand', () => {
+  test('should accept an optional valid cli argv and reject invalid cli values', () => {
+    const value = valid();
+    value.cli = ['node', 'guard.js'];
+    const ok = checkHook(JSON.stringify(value), dir, { onPath });
+    expect(ok.problems).toEqual([]);
+    expect(ok.hook?.cli).toEqual(['node', 'guard.js']);
+
+    value.cli = [];
+    expect(checkHook(JSON.stringify(value), dir, { onPath }).problems).toEqual([
+      'cli: must be a list of strings, the first one not empty',
+    ]);
+
+    value.cli = ['/usr/bin/env', 'node'];
+    expect(checkHook(JSON.stringify(value), dir, { onPath }).problems).toEqual([
+      'cli: /usr/bin/env must be node, a command on PATH, or a file in the hook folder',
+    ]);
+
+    value.cli = ['missing-cli'];
+    expect(checkHook(JSON.stringify(value), dir, { onPath })).toMatchObject({
+      problems: [],
+      warnings: ['cli: missing-cli is not on PATH'],
+    });
+  });
+
+  test('should resolve a folder script for node cli commands and leave flags or outside paths alone', () => {
+    expect(resolveCliCommand(['node', 'guard.js', 'on'], dir)).toEqual({
+      command: process.execPath,
+      args: [path.join(dir, 'guard.js'), 'on'],
+    });
+    expect(resolveCliCommand(['node', '-e', '1'], dir)).toEqual({
+      command: process.execPath,
+      args: ['-e', '1'],
+    });
+    expect(resolveCliCommand(['node', '../outside.js'], dir)).toEqual({
+      command: process.execPath,
+      args: ['../outside.js'],
+    });
+    expect(resolveCliCommand(['notify-send', 'hi'], dir)).toEqual({
       command: 'notify-send',
       args: ['hi'],
     });
