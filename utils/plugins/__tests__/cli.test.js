@@ -1,6 +1,7 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import { vi } from 'vitest';
 
 import { PLUGIN_HOOKS } from '../../harness/hooks.js';
 import { HELP, main, parseArgs } from '../cli.js';
@@ -129,6 +130,32 @@ describe('parseArgs', () => {
     expect(() => parseArgs(['list', '--nope'])).toThrow(
       /Unknown option --nope[\s\S]*Fix: kyoten plugin help/
     );
+  });
+
+  test('should forward every flag and argument after run <hook> untouched', () => {
+    expect(
+      parseArgs([
+        'run',
+        'kyoten-voice',
+        'test',
+        '--harness',
+        'agy',
+        '--help',
+        '--dir=.',
+      ])
+    ).toMatchObject({
+      command: 'run',
+      positional: [
+        'kyoten-voice',
+        'test',
+        '--harness',
+        'agy',
+        '--help',
+        '--dir=.',
+      ],
+      help: false,
+    });
+    expect(parseArgs(['run', '--help']).help).toBe(true);
   });
 });
 
@@ -323,5 +350,54 @@ describe('main', () => {
     expect(
       fs.existsSync(path.join(root, 'plugins/agents/sql-reviewer.md'))
     ).toBe(true);
+  });
+
+  test('should run an added hook cli, pass caller cwd, and show cli in list', async () => {
+    write(
+      'kit/hooks/voice-demo/hook.json',
+      JSON.stringify({
+        schema: 1,
+        name: 'voice-demo',
+        harnesses: ['claude'],
+        hooks: [{ event: 'stop', run: ['node', 'hook.js'] }],
+        cli: ['node', 'manage.js'],
+      })
+    );
+    write('kit/hooks/voice-demo/hook.js', '');
+    write('kit/hooks/voice-demo/manage.js', '');
+    await cli(['add', '--dir', '.', '--hook', 'voice-demo']);
+    out = [];
+    await cli(['list', '--hook']);
+    expect(out.join('\n')).toContain('cli: node manage.js');
+
+    const spawnSyncFn = vi.fn(() => ({ status: 0 }));
+    const caller = path.join(root, 'caller');
+    expect(
+      await main({
+        argv: ['run', 'voice-demo', 'on', '--flag'],
+        deps: {
+          rootDir: root,
+          env: { KYOTEN_CALLER_CWD: caller },
+          out: (line) => out.push(line),
+          err: (line) => err.push(line),
+          run: { spawnSyncFn: /** @type {any} */ (spawnSyncFn) },
+        },
+      })
+    ).toBe(0);
+    expect(spawnSyncFn).toHaveBeenCalledWith(
+      process.execPath,
+      [path.join(root, 'plugins/hooks/voice-demo/manage.js'), 'on', '--flag'],
+      expect.objectContaining({
+        cwd: caller,
+        stdio: 'inherit',
+        env: expect.objectContaining({
+          KYOTEN_PLUGIN_DIR: path.join(root, 'plugins/hooks/voice-demo'),
+          KYOTEN_ROOT: root,
+        }),
+      })
+    );
+    await expect(cli(['run'])).rejects.toThrow(
+      /Name a hook plugin to run[\s\S]*Fix: kyoten plugin list --hook/
+    );
   });
 });

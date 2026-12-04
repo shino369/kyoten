@@ -671,7 +671,14 @@ async function commandPlugin(ctx, args) {
       `the home at ${home.dir} has no kyoten plugin yet.\nFix: kyoten update`
     );
   }
-  return commandRun(ctx, ['plugin', ...absoluteDirArgs(args, deps.cwd)]);
+  const forwarded = args[0] === 'run' ? args : absoluteDirArgs(args, deps.cwd);
+  return commandRun(
+    {
+      ...ctx,
+      deps: { ...deps, env: { ...deps.env, KYOTEN_CALLER_CWD: deps.cwd } },
+    },
+    ['plugin', ...forwarded]
+  );
 }
 
 /**

@@ -13,6 +13,7 @@ import {
   addPlugins,
   listPlugins,
   removePlugins,
+  runHookCli,
   setHarnesses,
   syncPlugins,
 } from './items.js';
@@ -35,6 +36,7 @@ Commands
                                          Uninstall items (folders go to tasks/.trash/ for 7 days)
   harness <claude,codex,dsh,agy>|all     The harnesses you use; agent files follow
   sync                                   Install missing skills, link them, re-write agent files
+  run <hook> [args…]                     Run an added hook plugin's cli command
 
 Options
   --json      Machine-readable output
@@ -47,7 +49,7 @@ const KIND_FLAGS = /** @type {const} */ ({
   '--agent': 'agents',
   '--hook': 'hooks',
 });
-const COMMANDS = ['list', 'add', 'remove', 'harness', 'sync', 'help'];
+const COMMANDS = ['list', 'add', 'remove', 'harness', 'sync', 'run', 'help'];
 const FIX_HELP = 'Fix: kyoten plugin help';
 
 /**
@@ -82,6 +84,11 @@ export function parseArgs(argv) {
   };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
+    // Everything after `run <hook>` belongs to the plugin's own CLI.
+    if (parsed.command === 'run' && parsed.positional.length > 0) {
+      parsed.positional.push(arg);
+      continue;
+    }
     const [flag, inline] =
       arg.startsWith('--') && arg.includes('=')
         ? [arg.slice(0, arg.indexOf('=')), arg.slice(arg.indexOf('=') + 1)]
@@ -185,6 +192,7 @@ export function formatList(data, show) {
         for (const entry of item.entries) {
           lines.push(`  ${pad('')}${entryLabel(entry)}`);
         }
+        if (item.cli) lines.push(`  ${pad('')}cli: ${item.cli.join(' ')}`);
       }
       for (const problem of item.problems)
         lines.push(`  ${pad('')}✗ ${problem}`);
@@ -221,6 +229,7 @@ function printFailures(failed, err) {
  *   add?: Partial<Parameters<typeof addPlugins>[0]>,
  *   sync?: Partial<Parameters<typeof syncPlugins>[0]>,
  *   list?: Partial<Parameters<typeof listPlugins>[0]>,
+ *   run?: Partial<Parameters<typeof runHookCli>[0]>,
  * }} CliDeps
  */
 
@@ -233,8 +242,8 @@ export async function main({ argv = process.argv.slice(2), deps = {} } = {}) {
   /** @type {CliDeps} */
   const d = {
     rootDir: ROOT_DIR,
-    // pnpm runs scripts from the workspace root; INIT_CWD is where the user was.
-    cwd: env.INIT_CWD ?? process.cwd(),
+    // pnpm runs scripts from the workspace root; KYOTEN_CALLER_CWD / INIT_CWD is where the user was.
+    cwd: env.KYOTEN_CALLER_CWD ?? env.INIT_CWD ?? process.cwd(),
     env,
     now: () => new Date(),
     out: (line) => console.log(line),
@@ -346,6 +355,23 @@ export async function main({ argv = process.argv.slice(2), deps = {} } = {}) {
       d.out('Hooks follow at their next event. Skills are in every harness.');
     }
     return 0;
+  }
+
+  if (args.command === 'run') {
+    if (args.positional.length === 0) {
+      throw new Error(
+        'Name a hook plugin to run: kyoten plugin run <hook> [args…].\nFix: kyoten plugin list --hook'
+      );
+    }
+    const [name, ...runArgs] = args.positional;
+    return runHookCli({
+      rootDir: d.rootDir,
+      name,
+      args: runArgs,
+      cwd: d.cwd,
+      env: d.env,
+      ...d.run,
+    });
   }
 
   // sync

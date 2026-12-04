@@ -100,6 +100,7 @@ not `--repo .`, which resolves to the home and starts a task with no repository.
 kyoten run task status
 kyoten run memory recall "deploy"
 kyoten plugin add --url shino369/kyoten-skills --skill transparent-background
+kyoten plugin run kyoten-voice on   # a hook plugin's own CLI, run from where you are
 kyoten run install          # pnpm install in the home
 ```
 
@@ -262,6 +263,7 @@ update touches it.
 | Your own skill            | `kyoten plugin add --dir <folder> --skill <name>`   | yes                  |
 | A subagent (any harness)  | `kyoten plugin add … --agent <name>`                | yes                  |
 | A hook (any harness)      | `kyoten plugin add … --hook <name>`                 | yes                  |
+| A hook plugin's CLI       | `kyoten plugin run <hook> [args…]`                  | -                    |
 | Claude-only settings, MCP | `.claude/settings.local.json`, `.mcp.json`          | yes                  |
 | Default agent arguments   | `kyoten config set args.<agent> …`                  | yes                  |
 | Anything else             | a commit on `main` in the home                      | merged; may conflict |

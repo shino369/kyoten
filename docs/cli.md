@@ -320,6 +320,7 @@ Commands
                                          Uninstall items (folders go to tasks/.trash/ for 7 days)
   harness <claude,codex,dsh,agy>|all     The harnesses you use; agent files follow
   sync                                   Install missing skills, link them, re-write agent files
+  run <hook> [args…]                     Run an added hook plugin's cli command
 
 Options
   --json      Machine-readable output
