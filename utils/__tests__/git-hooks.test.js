@@ -1,17 +1,22 @@
-import { mkdtemp, rm, writeFile } from 'fs/promises';
+import { spawnSync } from 'child_process';
+import { mkdir, mkdtemp, rm, writeFile } from 'fs/promises';
 import os from 'os';
 import path from 'path';
 import { vi } from 'vitest';
+import { HOME_INFO } from '../kyoten/home.js';
 import {
+  HOME_MARKER,
   COMMIT_TYPES,
   filterByExtension,
   getCurrentBranch,
   getIgnoredFiles,
   getStagedFiles,
+  isKyotenHome,
   main,
   resolveBin,
   runCommitMsg,
   runPreCommit,
+  shellQuote,
   validateBranchCommit,
   validateCommitMessage,
 } from '../git-hooks.js';
@@ -43,10 +48,13 @@ async function writeMessage(content) {
  * `git check-ignore` reports; `statuses` maps the resolved bin basename
  * (prettier/eslint, see `fakeResolve`) to an exit status.
  *
- * @param {{ staged?: string[], ignored?: string[], gitStatus?: number | null, stdout?: string | null, statuses?: Record<string, number | null> }} [options]
+ * `added` is what `git diff --diff-filter=ACR` lists (defaults to `staged`).
+ *
+ * @param {{ staged?: string[], added?: string[], ignored?: string[], gitStatus?: number | null, stdout?: string | null, statuses?: Record<string, number | null> }} [options]
  */
 function makeSpawn({
   staged = [],
+  added = staged,
   ignored = [],
   gitStatus = 0,
   stdout,
@@ -67,9 +75,10 @@ function makeSpawn({
       };
     }
     if (command === 'git') {
+      const files = args.includes('--diff-filter=ACR') ? added : staged;
       return {
         status: gitStatus,
-        stdout: stdout === undefined ? staged.join('\0') + '\0' : stdout,
+        stdout: stdout === undefined ? files.join('\0') + '\0' : stdout,
       };
     }
     return { status: statuses[path.basename(args[0])] ?? 0 };
@@ -284,6 +293,14 @@ describe('getStagedFiles', () => {
   });
 });
 
+describe('getStagedFiles filter', () => {
+  test('should pass the requested diff filter to git', () => {
+    const { calls, spawn } = makeSpawn({ staged: ['a.md'] });
+    getStagedFiles(spawn, 'ACR');
+    expect(calls[0].args).toContain('--diff-filter=ACR');
+  });
+});
+
 describe('filterByExtension', () => {
   test('matches extensions case-insensitively', () => {
     expect(
@@ -299,7 +316,7 @@ describe('runPreCommit', () => {
     const { calls, spawn } = makeSpawn({ staged: ['image.png'] });
     const { lines, log } = makeLog();
     expect(runPreCommit({ spawn, log, ...deps })).toBe(0);
-    expect(calls).toHaveLength(2);
+    expect(calls).toHaveLength(3);
     expect(lines).toEqual([]);
   });
 
@@ -309,7 +326,7 @@ describe('runPreCommit', () => {
     });
     const { lines, log } = makeLog();
     expect(runPreCommit({ spawn, log, ...deps })).toBe(0);
-    expect(calls[2]).toEqual({
+    expect(calls[3]).toEqual({
       command: fakeNode,
       args: [
         fakeResolve('prettier'),
@@ -320,7 +337,7 @@ describe('runPreCommit', () => {
       ],
       options: { stdio: 'inherit', shell: false },
     });
-    expect(calls[3]).toEqual({
+    expect(calls[4]).toEqual({
       command: fakeNode,
       args: [fakeResolve('eslint'), '--no-warn-ignored', 'a.js'],
       options: { stdio: 'inherit', shell: false },
@@ -339,7 +356,7 @@ describe('runPreCommit', () => {
     expect(
       runPreCommit({ spawn, log: () => {}, execPath: fakeNode, resolveBinPath })
     ).toBe(0);
-    expect(calls).toHaveLength(3);
+    expect(calls).toHaveLength(4);
     expect(resolved).toEqual(['prettier']);
   });
 
@@ -354,7 +371,7 @@ describe('runPreCommit', () => {
       runPreCommit({ spawn, log, execPath: fakeNode, resolveBinPath })
     ).toBe(1);
     expect(lines).toEqual(['✗ Could not find eslint. Fix: pnpm install']);
-    expect(calls).toHaveLength(2);
+    expect(calls).toHaveLength(3);
   });
 
   test('reports the prettier fix command', () => {
@@ -365,7 +382,7 @@ describe('runPreCommit', () => {
     const { lines, log } = makeLog();
     expect(runPreCommit({ spawn, log, ...deps })).toBe(1);
     expect(lines).toContain(
-      'Fix: pnpm exec prettier --write "a b.md" && git add "a b.md"'
+      "Fix: pnpm exec prettier --write 'a b.md' && git add -- 'a b.md'"
     );
     expect(lines.at(-1)).toContain('git commit --no-verify');
   });
@@ -379,16 +396,16 @@ describe('runPreCommit', () => {
     expect(runPreCommit({ spawn, log, ...deps })).toBe(1);
     expect(lines).toContain('✗ ESLint: staged files have lint errors.');
     expect(lines).toContain(
-      'Fix: pnpm exec eslint --fix "a.ts", fix the rest by hand, then git add "a.ts"'
+      "Fix: pnpm exec eslint --fix 'a.ts', fix the rest by hand, then git add -- 'a.ts'"
     );
   });
 
   test('defaults to process.execPath and the real bin resolver', () => {
     const { calls, spawn } = makeSpawn({ staged: ['a.js'] });
     expect(runPreCommit({ spawn, log: () => {} })).toBe(0);
-    expect(calls[2].command).toBe(process.execPath);
-    expect(calls[2].args[0]).toBe(resolveBin('prettier'));
-    expect(calls[3].args[0]).toBe(resolveBin('eslint'));
+    expect(calls[3].command).toBe(process.execPath);
+    expect(calls[3].args[0]).toBe(resolveBin('prettier'));
+    expect(calls[4].args[0]).toBe(resolveBin('eslint'));
   });
 
   test('uses the default logger', () => {
@@ -403,10 +420,10 @@ describe('runPreCommit', () => {
     });
     const { lines, log } = makeLog();
     expect(runPreCommit({ spawn, log, ...deps })).toBe(1);
-    expect(calls).toHaveLength(2);
+    expect(calls).toHaveLength(3);
     expect(lines).toEqual([
       '✗ Staged files are git-ignored machine-local state and must not be committed: "tasks/x-261205/plan.md" "memory/notes.json"',
-      'Fix: git restore --staged "tasks/x-261205/plan.md" "memory/notes.json"',
+      "Fix: git restore --staged -- 'tasks/x-261205/plan.md' 'memory/notes.json'",
       'Humans only, in an emergency: git commit --no-verify skips these checks.',
     ]);
   });
@@ -417,6 +434,35 @@ describe('runPreCommit', () => {
       ignored: ['logs/20261205/logging.jsonl.png'],
     });
     expect(runPreCommit({ spawn, log: () => {}, ...deps })).toBe(1);
+  });
+
+  test('should not refuse an edited tracked file that a global exclude ignores', () => {
+    const { spawn } = makeSpawn({
+      staged: ['CLAUDE.md'],
+      added: [],
+      ignored: ['CLAUDE.md'],
+    });
+    expect(runPreCommit({ spawn, log: () => {}, ...deps })).toBe(0);
+  });
+
+  test('should keep command substitution in a file name out of the Fix line', () => {
+    const name = 'tasks/x/$(touch pwned).md';
+    const { spawn } = makeSpawn({ staged: [name], ignored: [name] });
+    const { lines, log } = makeLog();
+    runPreCommit({ spawn, log, ...deps });
+    expect(lines[1]).toBe(
+      "Fix: git restore --staged -- 'tasks/x/$(touch pwned).md'"
+    );
+  });
+});
+
+describe('shellQuote', () => {
+  test('should single-quote a name so the shell expands nothing', () => {
+    expect(shellQuote('a $(b) `c` d.md')).toBe("'a $(b) `c` d.md'");
+  });
+
+  test('should escape a single quote inside the name', () => {
+    expect(shellQuote("it's.md")).toBe("'it'\\''s.md'");
   });
 });
 
@@ -570,6 +616,95 @@ describe('runCommitMsg', () => {
       'Humans only, in an emergency: git commit --no-verify skips these checks.',
     ]);
   });
+
+  test('should allow any commit on main in a kyoten home', () => {
+    const readFile = () => 'feat: add my helper';
+    const options = {
+      readFile,
+      log: () => {},
+      branch: () => 'main',
+      home: () => true,
+    };
+    expect(runCommitMsg('msg', options)).toBe(0);
+  });
+});
+
+describe('isKyotenHome', () => {
+  test('should use the same marker file that kyoten writes into a home', () => {
+    expect(HOME_MARKER).toBe(HOME_INFO);
+  });
+
+  test('should look for the marker under the given root', () => {
+    /** @type {string[]} */
+    const seen = [];
+    const exists = (/** @type {string} */ file) => (seen.push(file), true);
+    expect(isKyotenHome('/repo', exists)).toBe(true);
+    expect(seen).toEqual([path.join('/repo', HOME_INFO)]);
+  });
+
+  test('should be false for this repository, which is not a home', () => {
+    expect(isKyotenHome()).toBe(false);
+  });
+});
+
+describe('commit-msg hook in a real repository', () => {
+  const hooksScript = path.resolve(import.meta.dirname, '..', 'git-hooks.js');
+
+  /** @param {boolean} home */
+  async function makeRepo(home) {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'git-hooks-repo-'));
+    tempDirs.push(dir);
+    const git = (/** @type {string[]} */ args) =>
+      spawnSync(
+        'git',
+        ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args],
+        {
+          cwd: dir,
+          encoding: 'utf8',
+        }
+      );
+    git(['init', '-q', '-b', 'main']);
+    await mkdir(path.join(dir, '.hooks'));
+    const posix = (/** @type {string} */ p) => p.replace(/\\/g, '/');
+    await writeFile(
+      path.join(dir, '.hooks', 'commit-msg'),
+      `#!/bin/sh\nexec "${posix(process.execPath)}" "${posix(hooksScript)}" commit-msg "$1"\n`,
+      { mode: 0o755 }
+    );
+    git(['config', 'core.hooksPath', '.hooks']);
+    if (home) {
+      await mkdir(path.join(dir, '.kyoten'));
+      await writeFile(path.join(dir, HOME_INFO), '{}');
+    }
+    return git;
+  }
+
+  test('should refuse a feat commit on main outside a kyoten home', async () => {
+    const git = await makeRepo(false);
+    const result = git([
+      'commit',
+      '--allow-empty',
+      '-q',
+      '-m',
+      'feat: add my helper',
+    ]);
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain(
+      'Only docs commits may go straight to main'
+    );
+  });
+
+  test('should accept a feat commit on main in a kyoten home', async () => {
+    const git = await makeRepo(true);
+    const result = git([
+      'commit',
+      '--allow-empty',
+      '-q',
+      '-m',
+      'feat: add my helper',
+    ]);
+    expect(result.status).toBe(0);
+  });
 });
 
 describe('main', () => {
@@ -584,8 +719,8 @@ describe('main', () => {
         resolveBinPath: fakeResolve,
       })
     ).toBe(0);
-    expect(calls[2].command).toBe(fakeNode);
-    expect(calls[2].args[0]).toBe(fakeResolve('prettier'));
+    expect(calls[3].command).toBe(fakeNode);
+    expect(calls[3].args[0]).toBe(fakeResolve('prettier'));
   });
 
   test('dispatches commit-msg', () => {

@@ -14,7 +14,7 @@
  * Every failure ends with the exact command that fixes it.
  */
 import { spawnSync } from 'child_process';
-import { readFileSync } from 'fs';
+import { existsSync, readFileSync } from 'fs';
 import { createRequire } from 'module';
 import path from 'path';
 import { runIfMain } from './module-runner.js';
@@ -64,6 +64,13 @@ const HEADER_PATTERN = /^([a-z]+)(\(([^)]*)\))?(!)?: (.*)$/;
 
 /** The branch where only `docs` commits may land directly (AGENTS.md §5). */
 export const PROTECTED_BRANCH = 'main';
+
+/**
+ * kyoten's record of a home it created (`HOME_INFO` in utils/kyoten/home.js;
+ * a test keeps them equal). A home keeps the user's own commits on `main` by
+ * design (docs/kyoten.md), so the main-branch rule is off there.
+ */
+export const HOME_MARKER = path.join('.kyoten', 'home.json');
 
 /** Attribution lines agents tend to add; this workspace never commits them. */
 export const ATTRIBUTION_PATTERNS = [
@@ -195,6 +202,18 @@ export function validateCommitMessage(message) {
 }
 
 /**
+ * Whether `root` is a kyoten home. Git runs hooks from the top of the work
+ * tree, so the default root is the repository being committed to.
+ *
+ * @param {string} [root]
+ * @param {(file: string) => boolean} [exists]
+ * @returns {boolean}
+ */
+export function isKyotenHome(root = process.cwd(), exists = existsSync) {
+  return exists(path.join(root, HOME_MARKER));
+}
+
+/**
  * Allow only `docs` commits directly on the protected branch. Git-generated
  * messages (merges, reverts, fixups) pass, as does any other branch or a
  * detached HEAD (`branch` null). Call after validateCommitMessage.
@@ -267,15 +286,17 @@ export function resolveBin(
 }
 
 /**
- * List staged (added, copied, modified, renamed) files.
+ * List staged files: added, copied, modified, renamed by default; `filter` is
+ * a git `--diff-filter` value (`ACR` = new paths only).
  *
  * @param {SpawnFn} spawn
+ * @param {string} [filter]
  * @returns {string[]}
  */
-export function getStagedFiles(spawn) {
+export function getStagedFiles(spawn, filter = 'ACMR') {
   const result = spawn(
     'git',
-    ['diff', '--cached', '--name-only', '--diff-filter=ACMR', '-z'],
+    ['diff', '--cached', '--name-only', `--diff-filter=${filter}`, '-z'],
     { encoding: 'utf8', shell: false }
   );
 
@@ -323,8 +344,27 @@ export function filterByExtension(files, extensions) {
   );
 }
 
+/**
+ * Quote one argument for a POSIX shell (and PowerShell): inside single quotes
+ * nothing expands, so a file name such as `$(cmd).md` stays literal in a
+ * `Fix:` line an agent may run.
+ *
+ * @param {string} value
+ * @returns {string}
+ */
+export function shellQuote(value) {
+  return `'${value.replace(/'/g, `'\\''`)}'`;
+}
+
 /** @param {string[]} files */
-const quoteFiles = (files) =>
+const quoteFiles = (files) => files.map(shellQuote).join(' ');
+
+/**
+ * Display form for `✗` lines (escapes control characters).
+ *
+ * @param {string[]} files
+ */
+const showFiles = (files) =>
   files.map((file) => JSON.stringify(file)).join(' ');
 
 /**
@@ -341,12 +381,14 @@ export function runPreCommit({
   resolveBinPath = (pkgName) => resolveBin(pkgName),
 } = {}) {
   const staged = getStagedFiles(spawn);
-  const ignored = getIgnoredFiles(staged, spawn);
+  // New paths only: an edit to a tracked file that a personal global exclude
+  // happens to match is not a force-add.
+  const ignored = getIgnoredFiles(getStagedFiles(spawn, 'ACR'), spawn);
   if (ignored.length > 0) {
     log(
-      `✗ Staged files are git-ignored machine-local state and must not be committed: ${quoteFiles(ignored)}`
+      `✗ Staged files are git-ignored machine-local state and must not be committed: ${showFiles(ignored)}`
     );
-    log(`Fix: git restore --staged ${quoteFiles(ignored)}`);
+    log(`Fix: git restore --staged -- ${quoteFiles(ignored)}`);
     log(NO_VERIFY_NOTE);
     return 1;
   }
@@ -380,7 +422,7 @@ export function runPreCommit({
     failed = true;
     log('✗ Prettier: staged files are not formatted.');
     log(
-      `Fix: pnpm exec prettier --write ${quote(formatFiles)} && git add ${quote(formatFiles)}`
+      `Fix: pnpm exec prettier --write ${quote(formatFiles)} && git add -- ${quote(formatFiles)}`
     );
   }
 
@@ -394,7 +436,7 @@ export function runPreCommit({
       failed = true;
       log('✗ ESLint: staged files have lint errors.');
       log(
-        `Fix: pnpm exec eslint --fix ${quote(lintFiles)}, fix the rest by hand, then git add ${quote(lintFiles)}`
+        `Fix: pnpm exec eslint --fix ${quote(lintFiles)}, fix the rest by hand, then git add -- ${quote(lintFiles)}`
       );
     }
   }
@@ -411,7 +453,7 @@ export function runPreCommit({
  * Validate the commit message file passed by git.
  *
  * @param {string | undefined} messagePath
- * @param {{ readFile?: (file: string) => string, log?: (message: string) => void, branch?: () => string | null }} [options]
+ * @param {{ readFile?: (file: string) => string, log?: (message: string) => void, branch?: () => string | null, home?: () => boolean }} [options]
  * @returns {number}
  */
 export function runCommitMsg(
@@ -423,6 +465,7 @@ export function runCommitMsg(
       getCurrentBranch(
         /** @type {SpawnFn} */ (/** @type {unknown} */ (spawnSync))
       ),
+    home = () => isKyotenHome(),
   } = {}
 ) {
   if (!messagePath) {
@@ -432,7 +475,8 @@ export function runCommitMsg(
 
   const message = readFile(messagePath);
   const format = validateCommitMessage(message);
-  const result = format.ok ? validateBranchCommit(message, branch()) : format;
+  const skipBranch = !format.ok || home();
+  const result = skipBranch ? format : validateBranchCommit(message, branch());
   if (result.ok) return 0;
 
   log(`✗ ${result.error}`);
