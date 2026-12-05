@@ -247,11 +247,11 @@ pnpm memory export                  # checksummed .tar.gz backup; restore via im
 
 #### 🌐 ブラウザ・Web
 
-| スキル           | 概要                                                                                             | 取得元                                                                    | クレジット  |
-| ---------------- | ------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------- | ----------- |
-| `agent-browser`  | ブラウザ自動化 CLI（ページ遷移、フォーム入力、スクリーンショット、スクレイピング、アプリ検証）。 | [vercel-labs/agent-browser](https://github.com/vercel-labs/agent-browser) | Vercel Labs |
-| `browser-use`    | CDP 経由の直接ブラウザ制御（自動化、スクレイピング、スクリーンショット）。                       | [browser-use/browser-use](https://github.com/browser-use/browser-use)     | Browser Use |
-| `playwright-cli` | Playwright によるブラウザ自動化と E2E テストワークフロー。                                       | [microsoft/playwright-cli](https://github.com/microsoft/playwright-cli)   | Microsoft   |
+| スキル           | 概要                                                                                             | 取得元                                                                                                                  | クレジット  |
+| ---------------- | ------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------- | ----------- |
+| `agent-browser`  | ブラウザ自動化 CLI（ページ遷移、フォーム入力、スクリーンショット、スクレイピング、アプリ検証）。 | [vercel-labs/agent-browser](https://github.com/vercel-labs/agent-browser)（`pnpm install` が npm パッケージからリンク） | Vercel Labs |
+| `browser-use`    | CDP 経由の直接ブラウザ制御（自動化、スクレイピング、スクリーンショット）。                       | [browser-use/browser-use](https://github.com/browser-use/browser-use)                                                   | Browser Use |
+| `playwright-cli` | Playwright によるブラウザ自動化と E2E テストワークフロー。                                       | [microsoft/playwright-cli](https://github.com/microsoft/playwright-cli)                                                 | Microsoft   |
 
 > ブラウザツールの使い分けは `AGENTS.md` §8 で定義しています。アドホックな操作は `agent-browser` を標準とし、自律操作・Python・実 Chrome・クラウド実行は `browser-use`、Playwright は E2E テスト専用としています。
 
