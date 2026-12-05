@@ -109,7 +109,8 @@ The Stop hook reminds you of each step; `pnpm task done` refuses until the loop 
   attribution lines. An optional body wrapped at 72 says **why**. The commit-msg hook enforces
   these and prints the fix.
 - Branches: `<type>/<brief-description>`. Only `docs` commits may go on `main` (the hook refuses
-  others); branch first for everything else.
+  others); branch first for everything else. In a kyoten home, your own changes are commits on
+  `main` (`docs/kyoten.md`).
 - PRs: Conventional Commit title; body covers **what/why**, **how to verify**, breaking changes;
   no attribution lines.
 - Commit locally without asking once verify is green on a feature branch (one logical change per
@@ -157,6 +158,7 @@ Use `trilingual-translator` with `translation-expertise`; write drafts to the ta
   `tmp/`. `--write` allows edits (only in a worktree).
 - **Record installs:** `pnpm tools add <name> --kind agent|cli|runtime|source …`. Never record
   secret values.
+- **Source checkouts** (`pnpm tools sources`) are read-only: never install, build, or run them.
 
 ## 13. Memory
 
