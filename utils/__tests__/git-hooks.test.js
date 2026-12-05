@@ -332,6 +332,7 @@ describe('runPreCommit', () => {
         fakeResolve('prettier'),
         '--check',
         '--ignore-unknown',
+        '--',
         'a.js',
         'README.md',
       ],
@@ -339,7 +340,7 @@ describe('runPreCommit', () => {
     });
     expect(calls[4]).toEqual({
       command: fakeNode,
-      args: [fakeResolve('eslint'), '--no-warn-ignored', 'a.js'],
+      args: [fakeResolve('eslint'), '--no-warn-ignored', '--', 'a.js'],
       options: { stdio: 'inherit', shell: false },
     });
     expect(lines).toEqual([]);
@@ -382,7 +383,7 @@ describe('runPreCommit', () => {
     const { lines, log } = makeLog();
     expect(runPreCommit({ spawn, log, ...deps })).toBe(1);
     expect(lines).toContain(
-      "Fix: pnpm exec prettier --write 'a b.md' && git add -- 'a b.md'"
+      "Fix: pnpm exec prettier --write -- 'a b.md' && git add -- 'a b.md'"
     );
     expect(lines.at(-1)).toContain('git commit --no-verify');
   });
@@ -396,7 +397,7 @@ describe('runPreCommit', () => {
     expect(runPreCommit({ spawn, log, ...deps })).toBe(1);
     expect(lines).toContain('✗ ESLint: staged files have lint errors.');
     expect(lines).toContain(
-      "Fix: pnpm exec eslint --fix 'a.ts', fix the rest by hand, then git add -- 'a.ts'"
+      "Fix: pnpm exec eslint --fix -- 'a.ts', fix the rest by hand, then git add -- 'a.ts'"
     );
   });
 
@@ -563,6 +564,12 @@ describe('validateBranchCommit', () => {
       expect(validateBranchCommit(message, 'main')).toEqual({ ok: true });
     }
   );
+
+  test('should not emit an undefined type when called directly with a non-conventional header', () => {
+    expect(validateBranchCommit('not conventional', 'main')).toEqual({
+      ok: true,
+    });
+  });
 });
 
 describe('runCommitMsg', () => {
