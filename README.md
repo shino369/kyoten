@@ -234,11 +234,16 @@ External skills are not committed. Install the recommended set with `pnpm plugin
 
 Included by default (`skills-lock.json`):
 
-| Skill                   | Category       | What it does                                                                                |
-| ----------------------- | -------------- | ------------------------------------------------------------------------------------------- |
-| `dependency-update`     | `dependencies` | Dependabot-style pnpm updates with `analyze_deps.mjs`.                                      |
-| `security-update`       | `dependencies` | CVE and audit patching with release-age checks.                                             |
-| `translation-expertise` | `translation`  | EN ↔ JA ↔ zh-TW house styles, 1:1 structural parity, and Taiwan/JA terminology trap guards. |
+| Skill                   | Category       | What it does                                                                                                            |
+| ----------------------- | -------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `dependency-update`     | `dependencies` | Dependabot-style pnpm updates with `analyze_deps.mjs`.                                                                  |
+| `security-update`       | `dependencies` | CVE and audit patching with release-age checks.                                                                         |
+| `translation-expertise` | `translation`  | EN ↔ JA ↔ zh-TW house styles, 1:1 structural parity, and Taiwan/JA terminology trap guards.                             |
+| `design-principles`     | `engineering`  | Design and test-first coding: data and boundaries first, one owner per piece of state, tests that check behavior.       |
+| `code-review`           | `engineering`  | Two-axis review (spec and standards) with a failure scenario and a fix per finding, plus reproduce-first bug diagnosis. |
+| `grounded-research`     | `engineering`  | Primary-source research, from one lookup to parallel subagents, with a cited answer and an Unresolved list.             |
+
+The `engineering` skills are written for kyoten from ideas in [pstack](https://github.com/cursor/plugins/tree/main/pstack) (MIT, Lauren Tan), [mattpocock/skills](https://github.com/mattpocock/skills) (MIT, Matt Pocock), and [google-gemini/demolab](https://github.com/google-gemini/demolab) `deep-research` (Apache-2.0).
 
 Opt-in (`creative/*`, not included in `skills-lock.json` — install locally without modifying `skills-lock.json` using `pnpm plugin add --url shino369/kyoten-skills --skill <name>`):
 
@@ -265,14 +270,6 @@ Opt-in hook plugins (`hooks/*`, install with `pnpm plugin add --url shino369/kyo
 | `playwright-cli` | Playwright browser automation and e2e test workflows.                          | [microsoft/playwright-cli](https://github.com/microsoft/playwright-cli)                                                  | Microsoft   |
 
 > Browser-tool selection is defined in `AGENTS.md` §8: `agent-browser` is the default for ad-hoc interaction, `browser-use` covers autonomous / Python / real-Chrome / cloud work, and Playwright is reserved for e2e tests.
-
-#### 🛠️ Engineering Workflow
-
-| Skill             | What it does                                                                | Source                                                    | Credit      |
-| ----------------- | --------------------------------------------------------------------------- | --------------------------------------------------------- | ----------- |
-| `code-review`     | Two-axis review (repo standards + originating spec) in parallel sub-agents. | [mattpocock/skills](https://github.com/mattpocock/skills) | Matt Pocock |
-| `diagnosing-bugs` | Structured diagnosis loop for hard bugs and performance regressions.        | [mattpocock/skills](https://github.com/mattpocock/skills) | Matt Pocock |
-| `tdd`             | Test-driven development with red-green-refactor.                            | [mattpocock/skills](https://github.com/mattpocock/skills) | Matt Pocock |
 
 #### 🎨 Meta & Tooling
 

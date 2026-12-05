@@ -223,11 +223,16 @@ pnpm memory export                  # checksummed .tar.gz backup; restore via im
 
 デフォルト収録 (`skills-lock.json`):
 
-| スキル                  | カテゴリ       | 概要                                                                                 |
-| ----------------------- | -------------- | ------------------------------------------------------------------------------------ |
-| `dependency-update`     | `dependencies` | `analyze_deps.mjs` を使った Dependabot 形式の pnpm 依存関係アップデート。            |
-| `security-update`       | `dependencies` | リリース経過日数チェック付きの CVE・監査パッチ適用。                                 |
-| `translation-expertise` | `translation`  | EN ↔ JA ↔ zh-TW のハウススタイル、1:1 構造一致、台湾華語・日本語の用語トラップ対策。 |
+| スキル                  | カテゴリ       | 概要                                                                                                         |
+| ----------------------- | -------------- | ------------------------------------------------------------------------------------------------------------ |
+| `dependency-update`     | `dependencies` | `analyze_deps.mjs` を使った Dependabot 形式の pnpm 依存関係アップデート。                                    |
+| `security-update`       | `dependencies` | リリース経過日数チェック付きの CVE・監査パッチ適用。                                                         |
+| `translation-expertise` | `translation`  | EN ↔ JA ↔ zh-TW のハウススタイル、1:1 構造一致、台湾華語・日本語の用語トラップ対策。                         |
+| `design-principles`     | `engineering`  | 設計とテストファーストのコーディング。データと境界を先に決め、状態の所有者は一つ、テストは振る舞いを検証。   |
+| `code-review`           | `engineering`  | 仕様と規約の 2 軸レビュー（指摘ごとに失敗シナリオと修正案を付記）と、再現から始めるバグ診断。                |
+| `grounded-research`     | `engineering`  | 一次情報に基づくリサーチ。単発の調査から並列サブエージェントまで対応し、出典付きの回答と未解決リストを作成。 |
+
+`engineering` スキルは、[pstack](https://github.com/cursor/plugins/tree/main/pstack) (MIT, Lauren Tan)、[mattpocock/skills](https://github.com/mattpocock/skills) (MIT, Matt Pocock)、[google-gemini/demolab](https://github.com/google-gemini/demolab) の `deep-research` (Apache-2.0) のアイデアをもとに、kyoten 向けに書かれています。
 
 オプトイン (`creative/*`、`skills-lock.json` には含まれません — `skills-lock.json` を変更せずにローカル導入するには `pnpm plugin add --url shino369/kyoten-skills --skill <name>` を実行):
 
@@ -254,14 +259,6 @@ pnpm memory export                  # checksummed .tar.gz backup; restore via im
 | `playwright-cli` | Playwright によるブラウザ自動化と E2E テストワークフロー。                                       | [microsoft/playwright-cli](https://github.com/microsoft/playwright-cli)                                                 | Microsoft   |
 
 > ブラウザツールの使い分けは `AGENTS.md` §8 で定義しています。アドホックな操作は `agent-browser` を標準とし、自律操作・Python・実 Chrome・クラウド実行は `browser-use`、Playwright は E2E テスト専用としています。
-
-#### 🛠️ エンジニアリング・ワークフロー
-
-| スキル            | 概要                                                                  | 取得元                                                    | クレジット  |
-| ----------------- | --------------------------------------------------------------------- | --------------------------------------------------------- | ----------- |
-| `code-review`     | 並列サブエージェントによる 2 軸レビュー（リポジトリ規約＋元の仕様）。 | [mattpocock/skills](https://github.com/mattpocock/skills) | Matt Pocock |
-| `diagnosing-bugs` | 難解なバグやパフォーマンス劣化のための体系的な診断ループ。            | [mattpocock/skills](https://github.com/mattpocock/skills) | Matt Pocock |
-| `tdd`             | レッド・グリーン・リファクタによるテスト駆動開発。                    | [mattpocock/skills](https://github.com/mattpocock/skills) | Matt Pocock |
 
 #### 🎨 メタ・ツール
 

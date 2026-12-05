@@ -223,11 +223,16 @@ pnpm memory export                  # checksummed .tar.gz backup; restore via im
 
 預設收錄（`skills-lock.json`）：
 
-| 技能                    | 分類           | 功能說明                                                                 |
-| ----------------------- | -------------- | ------------------------------------------------------------------------ |
-| `dependency-update`     | `dependencies` | 搭配 `analyze_deps.mjs` 進行仿 Dependabot 風格的 pnpm 相依套件更新。     |
-| `security-update`       | `dependencies` | 結合發布天數檢查進行 CVE 與稽核漏洞修補。                                |
-| `translation-expertise` | `translation`  | EN ↔ JA ↔ zh-TW 譯文風格規範、1:1 結構對齊，以及台灣／日文術語陷阱防護。 |
+| 技能                    | 分類           | 功能說明                                                                             |
+| ----------------------- | -------------- | ------------------------------------------------------------------------------------ |
+| `dependency-update`     | `dependencies` | 搭配 `analyze_deps.mjs` 進行仿 Dependabot 風格的 pnpm 相依套件更新。                 |
+| `security-update`       | `dependencies` | 結合發布天數檢查進行 CVE 與稽核漏洞修補。                                            |
+| `translation-expertise` | `translation`  | EN ↔ JA ↔ zh-TW 譯文風格規範、1:1 結構對齊，以及台灣／日文術語陷阱防護。             |
+| `design-principles`     | `engineering`  | 設計與測試優先的程式開發：先定資料與邊界、每項狀態只有一個擁有者，並以測試驗證行為。 |
+| `code-review`           | `engineering`  | 雙軸審查（規格與標準），每項發現皆附失敗情境與修正方式，另含先重現再診斷的錯誤排查。 |
+| `grounded-research`     | `engineering`  | 以第一手資料為本的研究，從單次查詢到平行子代理皆可，並提供附引用的答案與未解決清單。 |
+
+`engineering` 技能是為 kyoten 撰寫，構想來自 [pstack](https://github.com/cursor/plugins/tree/main/pstack)（MIT，Lauren Tan）、[mattpocock/skills](https://github.com/mattpocock/skills)（MIT，Matt Pocock），以及 [google-gemini/demolab](https://github.com/google-gemini/demolab) 的 `deep-research`（Apache-2.0）。
 
 選用（`creative/*`，不包含在 `skills-lock.json` 中——有需要時執行 `pnpm plugin add --url shino369/kyoten-skills --skill <name>` 在本機安裝，不會更動 `skills-lock.json`）：
 
@@ -254,14 +259,6 @@ pnpm memory export                  # checksummed .tar.gz backup; restore via im
 | `playwright-cli` | Playwright 瀏覽器自動化與 e2e 測試工作流程。                         | [microsoft/playwright-cli](https://github.com/microsoft/playwright-cli)                                        | Microsoft   |
 
 > 瀏覽器工具的選用原則定義於 `AGENTS.md` §8：日常臨時互動操作預設使用 `agent-browser`，自主操作／Python／本機真實 Chrome／雲端瀏覽作業使用 `browser-use`，而 Playwright 則專用於 e2e 測試。
-
-#### 🛠️ 工程開發流程
-
-| 技能              | 功能說明                                                     | 來源                                                      | 作者／團隊  |
-| ----------------- | ------------------------------------------------------------ | --------------------------------------------------------- | ----------- |
-| `code-review`     | 透過平行子代理進行雙軸審查（儲存庫標準＋原始規格）。         | [mattpocock/skills](https://github.com/mattpocock/skills) | Matt Pocock |
-| `diagnosing-bugs` | 針對棘手錯誤與效能退化的結構化診斷循環。                     | [mattpocock/skills](https://github.com/mattpocock/skills) | Matt Pocock |
-| `tdd`             | 採用紅燈 → 綠燈 → 重構（red-green-refactor）的測試驅動開發。 | [mattpocock/skills](https://github.com/mattpocock/skills) | Matt Pocock |
 
 #### 🎨 輔助與開發工具
 
