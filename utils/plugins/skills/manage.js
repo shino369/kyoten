@@ -75,16 +75,17 @@ const skillDir = (rootDir, name) => path.join(rootDir, SKILLS_DIR, name);
 export function listSkillInfo(rootDir) {
   const { tracked, localSkills } = readLocks(rootDir);
   const dir = path.join(rootDir, SKILLS_DIR);
-  const folders = fs.existsSync(dir)
+  const entries = fs.existsSync(dir)
     ? fs
         .readdirSync(dir, { withFileTypes: true })
-        .filter(
-          (entry) =>
-            entry.isDirectory() &&
-            fs.existsSync(path.join(dir, entry.name, 'SKILL.md'))
+        .filter((entry) =>
+          fs.existsSync(path.join(dir, entry.name, 'SKILL.md'))
         )
-        .map((entry) => entry.name)
     : [];
+  const folders = entries
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => entry.name);
+  const seen = new Set(folders);
   /** @type {SkillInfo[]} */
   const builtIn = [];
   /** @type {SkillInfo[]} */
@@ -113,6 +114,15 @@ export function listSkillInfo(rootDir) {
         source: toPosix(path.join(SKILLS_DIR, name)),
       });
     }
+  }
+  for (const entry of entries) {
+    if (!entry.isSymbolicLink() || !entry.name.startsWith('pnpm-')) continue;
+    const name = skillName(
+      readIfExists(path.join(dir, entry.name, 'SKILL.md'))
+    );
+    if (!name || seen.has(name)) continue;
+    seen.add(name);
+    builtIn.push({ name, status: 'built-in', source: 'pnpm' });
   }
   for (const [name, entry] of Object.entries(localSkills)) {
     if (!folders.includes(name) && !Object.hasOwn(tracked, name)) {
@@ -283,7 +293,11 @@ export function removeSkill({
   if (nameProblem)
     throw new Error(`${nameProblem}.\nFix: kyoten plugin list --skill`);
   const { tracked, local, localSkills } = readLocks(rootDir);
-  if (OWNED_SKILLS.includes(name) || Object.hasOwn(tracked, name)) {
+  if (
+    OWNED_SKILLS.includes(name) ||
+    Object.hasOwn(tracked, name) ||
+    name.startsWith('pnpm-')
+  ) {
     throw new Error(
       `skill ${name} is built in and cannot be removed.\nFix: kyoten plugin list --skill`
     );

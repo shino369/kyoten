@@ -71,6 +71,8 @@ const isTracked = (candidate) => {
   );
 };
 
+const TASK_SUBDIRS = new Set(['scripts/', 'docs/', 'tmp/', 'translated/']);
+
 /** Backticked repository paths in a root doc (skips placeholders and slugs). */
 function repoPaths(/** @type {string} */ text) {
   const rootEntries = new Set(tracked.map((file) => file.split('/')[0]));
@@ -79,10 +81,12 @@ function repoPaths(/** @type {string} */ text) {
       captures(text, /`([^`]+)`/g)
         .filter((token) => token.includes('/') && !PLACEHOLDER.test(token))
         .filter((token) => !/^(?:-|https?:|@|#|\/)/.test(token))
+        .filter((token) => !TASK_SUBDIRS.has(token))
     ),
   ].filter((token) => {
     const first = token.split('/')[0];
     return (
+      /\.[a-z0-9]+$/i.test(token) ||
       first.startsWith('.') ||
       rootEntries.has(first) ||
       ignoredPaths([first]).size > 0
@@ -120,6 +124,7 @@ describe('AGENTS.md section references', () => {
     const missing = cited.filter(
       ({ title }) => !sectionTitles.some((heading) => heading.includes(title))
     );
+    expect(cited.length).toBeGreaterThan(0);
     expect(missing).toEqual([]);
   });
 
@@ -137,7 +142,7 @@ describe.each(ROOT_DOCS)('%s commands and paths', (doc) => {
   test('should name only existing package.json scripts after "pnpm"', () => {
     const scripts = Object.keys(JSON.parse(read('package.json')).scripts);
     const code = [
-      ...captures(text, /```\w*\n([\s\S]*?)```/g),
+      ...captures(text, /```\w*\r?\n([\s\S]*?)```/g),
       ...captures(text.replace(/```[\s\S]*?```/g, ''), /`([^`]+)`/g),
     ].join('\n');
     const unknown = [
