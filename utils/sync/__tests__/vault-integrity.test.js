@@ -1,0 +1,1162 @@
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { recall } from '../../memory/recall.js';
+import { repoIdentity } from '../../memory/repo.js';
+import {
+  addNote,
+  deleteNote,
+  loadNotes,
+  memoryDir,
+  readLog,
+  updateNote,
+} from '../../memory/store.js';
+import { GENESIS_HASH, encryptBatch, signRegistry } from '../crypto.js';
+import {
+  MAX_HLC_SKEW_MS,
+  SyncError,
+  addSyncRepo,
+  enrollDevice,
+  exportRootKey,
+  importRootKey,
+  initSync,
+  pullSync,
+  pushSync,
+  revokeDevice,
+  setSyncMode,
+  syncDir,
+  syncStatus,
+} from '../vault.js';
+import {
+  TIMEOUT,
+  useVaultTmp,
+  tmpDir,
+  makeBareVault,
+  makeWorkspace,
+  mutateBareVault,
+} from './support/vault.js';
+
+useVaultTmp();
+
+describe(
+  'sync vault: recovery, ordering, and stream integrity',
+  { timeout: TIMEOUT },
+  () => {
+    test('root key backup export/import recovers admin authority on another enrolled device', () => {
+      const vault = makeBareVault();
+      const home = makeWorkspace('bk-home');
+      const laptop = makeWorkspace('bk-laptop');
+      const phone = makeWorkspace('bk-phone');
+
+      const homeInit = initSync(home, {
+        vault,
+        name: 'home',
+        bootstrap: true,
+        mdmHint: false,
+      });
+      const laptopInit = initSync(laptop, {
+        vault,
+        name: 'laptop',
+        mode: 'full',
+        rootFingerprint: homeInit.rootFingerprint,
+        mdmHint: false,
+      });
+      enrollDevice(home, { pubkey: laptopInit.publicDevice, mode: 'full' });
+
+      const outFile = path.join(tmpDir(), 'root-backup.enc.json');
+      const exported = exportRootKey(home, {
+        passphrase: 'strong-offline-passphrase',
+        outFile,
+      });
+      expect(exported.rootFingerprint).toBe(homeInit.rootFingerprint);
+      expect(fs.existsSync(outFile)).toBe(true);
+
+      // Non-owner cannot export root key
+      expect(() =>
+        exportRootKey(laptop, { passphrase: 'strong-offline-passphrase' })
+      ).toThrow(/does not hold the vault root signing key/);
+
+      // Import root backup onto laptop, then enroll a third device from laptop
+      const imported = importRootKey(laptop, {
+        backup: exported.backup,
+        passphrase: 'strong-offline-passphrase',
+      });
+      expect(imported.rootFingerprint).toBe(homeInit.rootFingerprint);
+      expect(syncStatus(laptop).isOwner).toBe(true);
+
+      const phoneInit = initSync(phone, {
+        vault,
+        name: 'phone',
+        mode: 'receive',
+        rootFingerprint: homeInit.rootFingerprint,
+        mdmHint: false,
+      });
+      const enrolled = enrollDevice(laptop, {
+        pubkey: phoneInit.publicDevice,
+        mode: 'receive',
+      });
+      expect(enrolled.device.deviceId).toBe(phoneInit.config.deviceId);
+
+      // Importing a backup from an unrelated vault fails
+      const otherVault = makeBareVault('other-vault.git');
+      const otherWs = makeWorkspace('other-ws');
+      initSync(otherWs, {
+        vault: otherVault,
+        name: 'other',
+        bootstrap: true,
+        mdmHint: false,
+      });
+      const otherBackup = exportRootKey(otherWs, {
+        passphrase: 'other-vault-passphrase',
+      });
+      expect(() =>
+        importRootKey(laptop, {
+          backup: otherBackup.backup,
+          passphrase: 'other-vault-passphrase',
+        })
+      ).toThrow(/does not match this vault/);
+    }, 40_000);
+
+    test('HLC ordering resolves skewed peer edits across pushSync and pullSync', () => {
+      const vault = makeBareVault();
+      const home = makeWorkspace('hlc-home');
+      const laptop = makeWorkspace('hlc-laptop');
+      const homeInit = initSync(home, {
+        vault,
+        name: 'home',
+        bootstrap: true,
+        mdmHint: false,
+      });
+      const laptopInit = initSync(laptop, {
+        vault,
+        name: 'laptop',
+        mode: 'full',
+        rootFingerprint: homeInit.rootFingerprint,
+        mdmHint: false,
+      });
+      enrollDevice(home, { pubkey: laptopInit.publicDevice, mode: 'full' });
+
+      const t0 = new Date('2026-11-27T10:00:00.000Z');
+      const { note } = addNote(
+        memoryDir(home),
+        { scope: 'user', type: 'fact', text: 'Original version.' },
+        { now: t0 }
+      );
+      pushSync(home, { now: t0 });
+      pullSync(laptop, { now: t0 });
+
+      const tEarlier = new Date('2026-11-27T10:01:00.000Z');
+      const tLater = new Date('2026-11-27T10:05:00.000Z');
+      updateNote(
+        memoryDir(home),
+        note.id,
+        { text: 'Earlier edit from home.' },
+        { now: tEarlier }
+      );
+      updateNote(
+        memoryDir(laptop),
+        note.id,
+        { text: 'Later edit from laptop.' },
+        { now: tLater }
+      );
+      pushSync(home, { now: tEarlier });
+      pushSync(laptop, { now: tLater });
+
+      pullSync(home, { now: tLater });
+      pullSync(laptop, { now: tLater });
+
+      expect(loadNotes(memoryDir(home)).notes[0].text).toBe(
+        'Later edit from laptop.'
+      );
+      expect(loadNotes(memoryDir(laptop)).notes[0].text).toBe(
+        'Later edit from laptop.'
+      );
+    });
+
+    test('should refuse batches from receive-only peers, spoofed ids, machine-scoped ops, and clamp future HLCs', () => {
+      const vault = makeBareVault();
+      const home = makeWorkspace('auth-home');
+      const recv = makeWorkspace('auth-recv');
+      const peer = makeWorkspace('auth-peer');
+
+      const homeInit = initSync(home, {
+        vault,
+        name: 'home',
+        bootstrap: true,
+        mdmHint: false,
+      });
+      const recvInit = initSync(recv, {
+        vault,
+        name: 'recv',
+        mode: 'receive',
+        rootFingerprint: homeInit.rootFingerprint,
+        mdmHint: false,
+      });
+      const peerInit = initSync(peer, {
+        vault,
+        name: 'peer',
+        mode: 'full',
+        rootFingerprint: homeInit.rootFingerprint,
+        mdmHint: false,
+      });
+      enrollDevice(home, { pubkey: recvInit.publicDevice, mode: 'receive' });
+      enrollDevice(home, { pubkey: peerInit.publicDevice, mode: 'full' });
+
+      // Local receive-mode switch to full still blocked by registry mode on pushSync
+      setSyncMode(recv, 'full');
+      addNote(memoryDir(recv), {
+        scope: 'user',
+        type: 'fact',
+        text: 'Attempted push from receive-enrolled device.',
+      });
+      expect(() => pushSync(recv)).toThrow(/enrolled in "receive" mode/);
+
+      // Even if a receive-enrolled device manually crafts and pushes a signed batch, home refuses it
+      const recvId = JSON.parse(
+        fs.readFileSync(path.join(syncDir(recv), 'identity.json'), 'utf-8')
+      );
+      const recvBatch = encryptBatch({
+        payload: {
+          ops: [
+            {
+              op: 'add',
+              opId: `${recvInit.config.deviceId}-1`,
+              device: recvInit.config.deviceId,
+              at: new Date().toISOString(),
+              note: {
+                id: `m-${recvInit.config.deviceId.slice(0, 4)}-1`,
+                scope: 'user',
+                repo: null,
+                type: 'fact',
+                text: 'Illegitimate receive-peer write.',
+                tags: [],
+                triggers: [],
+                source: { via: 'user' },
+                pinned: false,
+                supersedes: null,
+              },
+            },
+          ],
+        },
+        header: {
+          version: 1,
+          deviceId: recvInit.config.deviceId,
+          epoch: 3,
+          seq: 1,
+          prevHash: GENESIS_HASH,
+          createdAt: new Date().toISOString(),
+        },
+        recipients: [
+          {
+            deviceId: homeInit.config.deviceId,
+            x25519PublicKey: homeInit.publicDevice.x25519PublicKey,
+          },
+        ],
+        authorPrivateKey: recvId.ed25519PrivateKey,
+      });
+      mutateBareVault(vault, (dir) => {
+        const target = path.join(
+          dir,
+          'ops',
+          recvInit.config.deviceId,
+          '000001.enc.json'
+        );
+        fs.mkdirSync(path.dirname(target), { recursive: true });
+        fs.writeFileSync(target, JSON.stringify(recvBatch, null, 2));
+      });
+
+      const pullRecv = pullSync(home);
+      expect(pullRecv.applied).toBe(0);
+      expect(pullRecv.refused).toBeGreaterThanOrEqual(1);
+      expect(
+        pullRecv.warnings.some((w) => /enrolled as "receive"/i.test(w))
+      ).toBe(true);
+
+      // Crafted full-peer batch with spoofed device id, spoofed note id, machine scope, secret, and far-future HLC
+      const now = new Date('2026-12-01T00:00:00.000Z');
+      const farFutureMs = now.getTime() + 365 * 24 * 60 * 60 * 1000;
+      const farFutureHlc = `${String(farFutureMs).padStart(15, '0')}-0001-${peerInit.config.deviceId}`;
+      const peerId = JSON.parse(
+        fs.readFileSync(path.join(syncDir(peer), 'identity.json'), 'utf-8')
+      );
+      const crafted = encryptBatch({
+        payload: {
+          ops: [
+            // Wrong device field
+            {
+              op: 'add',
+              opId: `${homeInit.config.deviceId}-spoof`,
+              device: homeInit.config.deviceId,
+              at: now.toISOString(),
+              note: {
+                id: `m-${homeInit.config.deviceId.slice(0, 4)}-99`,
+                scope: 'user',
+                repo: null,
+                type: 'fact',
+                text: 'Spoofed device op.',
+                tags: [],
+                triggers: [],
+                source: { via: 'user' },
+                pinned: false,
+                supersedes: null,
+              },
+            },
+            // Machine-scoped op
+            {
+              op: 'add',
+              opId: `${peerInit.config.deviceId}-mach`,
+              device: peerInit.config.deviceId,
+              at: now.toISOString(),
+              note: {
+                id: `m-${peerInit.config.deviceId.slice(0, 4)}-1`,
+                scope: 'machine',
+                repo: null,
+                type: 'fact',
+                text: 'Machine note smuggled over sync.',
+                tags: [],
+                triggers: [],
+                source: { via: 'user' },
+                pinned: false,
+                supersedes: null,
+              },
+            },
+            // Note id owned by another device
+            {
+              op: 'add',
+              opId: `${peerInit.config.deviceId}-foreign-id`,
+              device: peerInit.config.deviceId,
+              at: now.toISOString(),
+              note: {
+                id: `m-${homeInit.config.deviceId.slice(0, 4)}-55`,
+                scope: 'user',
+                repo: null,
+                type: 'fact',
+                text: 'Foreign note id.',
+                tags: [],
+                triggers: [],
+                source: { via: 'user' },
+                pinned: false,
+                supersedes: null,
+              },
+            },
+            // Secret in note
+            {
+              op: 'add',
+              opId: `${peerInit.config.deviceId}-secret`,
+              device: peerInit.config.deviceId,
+              at: now.toISOString(),
+              note: {
+                id: `m-${peerInit.config.deviceId.slice(0, 4)}-2`,
+                scope: 'user',
+                repo: null,
+                type: 'fact',
+                text: 'Secret ghp_1234567890abcdefghijklmnopqrstuvwxyz',
+                tags: [],
+                triggers: [],
+                source: { via: 'user' },
+                pinned: false,
+                supersedes: null,
+              },
+            },
+            // Valid op with far-future HLC -> must be clamped to now + 24h
+            {
+              op: 'add',
+              opId: `${peerInit.config.deviceId}-valid`,
+              device: peerInit.config.deviceId,
+              at: now.toISOString(),
+              hlc: farFutureHlc,
+              note: {
+                id: `m-${peerInit.config.deviceId.slice(0, 4)}-3`,
+                scope: 'user',
+                repo: null,
+                type: 'fact',
+                text: 'Valid note with clamped HLC.',
+                tags: ['clamped'],
+                triggers: [],
+                source: { via: 'user' },
+                pinned: false,
+                supersedes: null,
+              },
+            },
+          ],
+        },
+        header: {
+          version: 1,
+          deviceId: peerInit.config.deviceId,
+          epoch: 3,
+          seq: 1,
+          prevHash: GENESIS_HASH,
+          createdAt: now.toISOString(),
+        },
+        recipients: [
+          {
+            deviceId: homeInit.config.deviceId,
+            x25519PublicKey: homeInit.publicDevice.x25519PublicKey,
+          },
+        ],
+        authorPrivateKey: peerId.ed25519PrivateKey,
+      });
+      mutateBareVault(vault, (dir) => {
+        const target = path.join(
+          dir,
+          'ops',
+          peerInit.config.deviceId,
+          '000001.enc.json'
+        );
+        fs.mkdirSync(path.dirname(target), { recursive: true });
+        fs.writeFileSync(target, JSON.stringify(crafted, null, 2));
+      });
+
+      const pullCrafted = pullSync(home, { now });
+      expect(pullCrafted.applied).toBe(1);
+      expect(pullCrafted.refused).toBeGreaterThanOrEqual(4);
+      const storedOps = readLog(memoryDir(home)).ops;
+      const clampedOp = storedOps.find(
+        (o) => o.opId === `${peerInit.config.deviceId}-valid`
+      );
+      expect(clampedOp?.hlc).toBe(
+        `${String(now.getTime() + MAX_HLC_SKEW_MS).padStart(15, '0')}-0000-${peerInit.config.deviceId}`
+      );
+    });
+
+    test('should fail closed when joining a vault without devices.json and require explicit bootstrap with full mode', () => {
+      const emptyVault = makeBareVault('empty-vault.git');
+
+      expect(() =>
+        initSync(makeWorkspace('no-bootstrap'), {
+          vault: emptyVault,
+          name: 'dev',
+        })
+      ).toThrow(/without explicit --bootstrap/);
+
+      expect(() =>
+        initSync(makeWorkspace('join-empty'), {
+          vault: emptyVault,
+          name: 'dev',
+          trustVaultRoot: true,
+        })
+      ).toThrow(/refusing to bootstrap while joining/);
+
+      expect(() =>
+        initSync(makeWorkspace('boot-receive'), {
+          vault: emptyVault,
+          name: 'dev',
+          mode: 'receive',
+          bootstrap: true,
+        })
+      ).toThrow(/Cannot bootstrap a new vault in "receive" mode/);
+
+      // Bootstrapping an existing vault fails
+      const existing = makeBareVault('existing.git');
+      initSync(makeWorkspace('first-owner'), {
+        vault: existing,
+        name: 'first',
+        bootstrap: true,
+        mdmHint: false,
+      });
+      expect(() =>
+        initSync(makeWorkspace('second-owner'), {
+          vault: existing,
+          name: 'second',
+          bootstrap: true,
+          mdmHint: false,
+        })
+      ).toThrow(/already contains devices\.json/);
+    });
+
+    test('should treat enrolling device bundle mode as an untrusted request defaulting to receive', () => {
+      const vault = makeBareVault();
+      const owner = makeWorkspace('enr-owner');
+      const claimer = makeWorkspace('enr-claimer');
+      const ownerInit = initSync(owner, {
+        vault,
+        name: 'owner',
+        bootstrap: true,
+        mdmHint: false,
+      });
+      const claimerInit = initSync(claimer, {
+        vault,
+        name: 'claimer',
+        mode: 'full',
+        rootFingerprint: ownerInit.rootFingerprint,
+        mdmHint: false,
+      });
+
+      // Without explicit owner mode grant, enrolled mode defaults to receive even though bundle says full
+      const res = enrollDevice(owner, { pubkey: claimerInit.publicDevice });
+      expect(res.device.mode).toBe('receive');
+
+      // Explicit mode grant upgrades it to full
+      const upgraded = enrollDevice(owner, {
+        pubkey: claimerInit.publicDevice,
+        mode: 'full',
+      });
+      expect(upgraded.device.mode).toBe('full');
+    });
+
+    test('should reject devices.json rollback to lower epoch or equivocating hash at same epoch', () => {
+      const vault = makeBareVault();
+      const owner = makeWorkspace('rb-owner');
+      const peer = makeWorkspace('rb-peer');
+      const ownerInit = initSync(owner, {
+        vault,
+        name: 'owner',
+        bootstrap: true,
+        mdmHint: false,
+      });
+      const peerInit = initSync(peer, {
+        vault,
+        name: 'peer',
+        mode: 'receive',
+        rootFingerprint: ownerInit.rootFingerprint,
+        mdmHint: false,
+      });
+      const ownerIdentity = JSON.parse(
+        fs.readFileSync(path.join(syncDir(owner), 'identity.json'), 'utf-8')
+      );
+
+      // Save epoch 1 devices.json + sig before advancing to epoch 2
+      const epoch1Reg = fs.readFileSync(
+        path.join(syncDir(owner), 'vault', 'devices.json'),
+        'utf-8'
+      );
+      const epoch1Sig = fs.readFileSync(
+        path.join(syncDir(owner), 'vault', 'devices.json.sig'),
+        'utf-8'
+      );
+
+      enrollDevice(owner, { pubkey: peerInit.publicDevice, mode: 'receive' });
+      // Peer sees epoch 2
+      pullSync(peer);
+
+      // Equivocation at epoch 2 (different valid signed registry at same epoch 2)
+      const equivReg = {
+        version: 1,
+        epoch: 2,
+        updatedAt: '2026-12-01T12:00:00.000Z',
+        devices: [ownerInit.publicDevice],
+      };
+      const equivSig = signRegistry(
+        equivReg,
+        ownerIdentity.rootPrivateKey,
+        ownerInit.rootPublicKey
+      );
+      mutateBareVault(vault, (dir) => {
+        fs.writeFileSync(
+          path.join(dir, 'devices.json'),
+          JSON.stringify(equivReg, null, 2)
+        );
+        fs.writeFileSync(
+          path.join(dir, 'devices.json.sig'),
+          JSON.stringify(equivSig, null, 2)
+        );
+      });
+      expect(() => pullSync(peer)).toThrow(/equivocation detected/i);
+
+      // Rollback to epoch 1
+      mutateBareVault(vault, (dir) => {
+        fs.writeFileSync(path.join(dir, 'devices.json'), epoch1Reg);
+        fs.writeFileSync(path.join(dir, 'devices.json.sig'), epoch1Sig);
+      });
+      expect(() => pullSync(peer)).toThrow(/rollback detected/i);
+    });
+
+    test('should advance late-enrolled devices through verified undecryptable history and apply subsequent batches', () => {
+      const vault = makeBareVault();
+      const home = makeWorkspace('late-home');
+      const late = makeWorkspace('late-peer');
+
+      const homeInit = initSync(home, {
+        vault,
+        name: 'home',
+        bootstrap: true,
+        mdmHint: false,
+      });
+      // Home pushes batch 1 BEFORE late device is enrolled
+      addNote(memoryDir(home), {
+        scope: 'user',
+        type: 'fact',
+        text: 'Pre-enrollment historical note.',
+      });
+      pushSync(home);
+
+      // Enroll late device, then home pushes batch 2
+      const lateInit = initSync(late, {
+        vault,
+        name: 'late',
+        mode: 'receive',
+        rootFingerprint: homeInit.rootFingerprint,
+        mdmHint: false,
+      });
+      enrollDevice(home, { pubkey: lateInit.publicDevice, mode: 'receive' });
+
+      addNote(memoryDir(home), {
+        scope: 'user',
+        type: 'fact',
+        text: 'Post-enrollment note readable by late device.',
+      });
+      pushSync(home);
+
+      const latePull = pullSync(late);
+      expect(latePull.skippedBatches).toBe(1);
+      expect(latePull.batchesDecrypted).toBe(1);
+      expect(latePull.applied).toBe(1);
+      expect(
+        latePull.warnings.some((w) => /pre-enrollment|no key access/i.test(w))
+      ).toBe(true);
+      expect(loadNotes(memoryDir(late)).notes[0].text).toBe(
+        'Post-enrollment note readable by late device.'
+      );
+    });
+
+    test('should apply remote edits and deletes to pre-sync legacy notes and auto-bind deviceId for new notes', () => {
+      const vault = makeBareVault();
+      const home = makeWorkspace('leg-home');
+      const laptop = makeWorkspace('leg-laptop');
+
+      // Create legacy m1 and m2 notes BEFORE `pnpm sync init`
+      const legacy1 = addNote(memoryDir(home), {
+        scope: 'user',
+        type: 'fact',
+        text: 'Legacy note one.',
+      }).note;
+      const legacy2 = addNote(memoryDir(home), {
+        scope: 'user',
+        type: 'fact',
+        text: 'Legacy note two.',
+      }).note;
+      expect(legacy1.id).toBe('m1');
+      expect(legacy2.id).toBe('m2');
+
+      const homeInit = initSync(home, {
+        vault,
+        name: 'home',
+        bootstrap: true,
+        mdmHint: false,
+      });
+      const laptopInit = initSync(laptop, {
+        vault,
+        name: 'laptop',
+        mode: 'full',
+        rootFingerprint: homeInit.rootFingerprint,
+        mdmHint: false,
+      });
+      enrollDevice(home, { pubkey: laptopInit.publicDevice, mode: 'full' });
+
+      // New note after init gets device-scoped v2 id
+      const v2Note = addNote(memoryDir(home), {
+        scope: 'user',
+        type: 'fact',
+        text: 'Post-init v2 note.',
+      }).note;
+      expect(v2Note.id).toMatch(
+        new RegExp(`^m-${homeInit.config.deviceId.slice(0, 4)}-`)
+      );
+
+      pushSync(home);
+      pullSync(laptop);
+
+      const dev4 = homeInit.config.deviceId.slice(0, 4);
+      updateNote(memoryDir(laptop), `m-${dev4}-1`, {
+        text: 'Legacy note one edited remotely.',
+      });
+      deleteNote(memoryDir(laptop), `m-${dev4}-2`, 'obsolete');
+      pushSync(laptop);
+
+      pullSync(home);
+      const homeNotes = loadNotes(memoryDir(home)).notes;
+      expect(homeNotes.find((n) => n.id === 'm1')?.text).toBe(
+        'Legacy note one edited remotely.'
+      );
+      expect(homeNotes.find((n) => n.id === 'm2')?.status).toBe('deleted');
+    });
+
+    test('should rebase and retry conflict-free concurrent pushes without wedging sync', () => {
+      const vault = makeBareVault();
+      const home = makeWorkspace('conc-home');
+      const laptop = makeWorkspace('conc-laptop');
+
+      const homeInit = initSync(home, {
+        vault,
+        name: 'home',
+        bootstrap: true,
+        mdmHint: false,
+      });
+      const laptopInit = initSync(laptop, {
+        vault,
+        name: 'laptop',
+        mode: 'full',
+        rootFingerprint: homeInit.rootFingerprint,
+        mdmHint: false,
+      });
+      enrollDevice(home, { pubkey: laptopInit.publicDevice, mode: 'full' });
+
+      // Pull epoch 2 onto laptop so both are at the same base commit
+      pullSync(laptop);
+
+      // Home pushes first
+      addNote(memoryDir(home), {
+        scope: 'user',
+        type: 'fact',
+        text: 'Concurrent note from home.',
+      });
+      pushSync(home);
+
+      // Laptop creates a note and pushes without global git identity (reproducing CI runners)
+      addNote(memoryDir(laptop), {
+        scope: 'user',
+        type: 'fact',
+        text: 'Concurrent note from laptop.',
+      });
+      const emptyGitConfig = path.join(tmpDir(), 'empty.gitconfig');
+      fs.writeFileSync(emptyGitConfig, '', 'utf-8');
+      /** @type {NodeJS.ProcessEnv} */
+      const cleanEnv = { ...process.env, GIT_CONFIG_GLOBAL: emptyGitConfig };
+      for (const key of [
+        'GIT_AUTHOR_NAME',
+        'GIT_AUTHOR_EMAIL',
+        'GIT_COMMITTER_NAME',
+        'GIT_COMMITTER_EMAIL',
+        'EMAIL',
+      ]) {
+        delete cleanEnv[key];
+      }
+      const cleanRun = (
+        /** @type {string} */ cmd,
+        /** @type {string[]} */ args,
+        /** @type {any} */ opts
+      ) => spawnSync(cmd, args, { ...opts, env: cleanEnv });
+
+      const pushed = pushSync(laptop, { run: cleanRun });
+      expect(pushed.pushed).toBe(true);
+
+      // Home pulls laptop's concurrent note cleanly
+      const homePull = pullSync(home);
+      expect(homePull.applied).toBe(1);
+      expect(loadNotes(memoryDir(home)).notes).toHaveLength(2);
+    }, 40_000);
+
+    test('should require explicit repo opt-in via allowlist and preserve stable repoHash identity across storage and recall', () => {
+      const vault = makeBareVault();
+      const home = makeWorkspace('repo-home');
+      const peer = makeWorkspace('repo-peer');
+
+      // Initialize home as a real git repo with an origin remote so repoIdentity produces a stable hash
+      spawnSync('git', ['init', '-q', home], { windowsHide: true });
+      spawnSync(
+        'git',
+        [
+          '-C',
+          home,
+          'remote',
+          'add',
+          'origin',
+          'https://github.com/org/app.git',
+        ],
+        { windowsHide: true }
+      );
+      const id = repoIdentity(home);
+      expect(id?.name).toBe('app');
+      expect(id?.hash).toMatch(/^[0-9a-f]{12}$/);
+
+      const homeInit = initSync(home, {
+        vault,
+        name: 'home',
+        bootstrap: true,
+        mdmHint: false,
+      });
+      const peerInit = initSync(peer, {
+        vault,
+        name: 'peer',
+        mode: 'receive',
+        rootFingerprint: homeInit.rootFingerprint,
+        mdmHint: false,
+      });
+      enrollDevice(home, { pubkey: peerInit.publicDevice, mode: 'receive' });
+
+      addNote(memoryDir(home), {
+        scope: 'repo',
+        repo: 'app',
+        repoHash: id?.hash,
+        type: 'fact',
+        text: 'App uses Vitest for unit testing.',
+        tags: ['vitest'],
+      });
+
+      // Empty allowlist by default -> repo note does NOT leave the machine
+      expect(pushSync(home).batch).toBeNull();
+
+      // Opt in via `name#hash`
+      addSyncRepo(home, `app#${id?.hash}`);
+      const pushed = pushSync(home);
+      expect(pushed.batch?.ops).toBe(1);
+
+      const pulled = pullSync(peer);
+      expect(pulled.applied).toBe(1);
+      const peerNotes = loadNotes(memoryDir(peer)).notes;
+      expect(peerNotes[0].repoHash).toBe(id?.hash);
+
+      // Recall matches same repoHash and skips colliding repo with different hash
+      expect(
+        recall(peerNotes, 'vitest', { repo: 'app', repoHash: id?.hash })
+      ).toHaveLength(1);
+      expect(
+        recall(peerNotes, 'vitest', { repo: 'app', repoHash: '000000000000' })
+      ).toHaveLength(0);
+    });
+
+    test('should validate resolved target note scope under store lock for remote mutations', () => {
+      const vault = makeBareVault();
+      const home = makeWorkspace('lock-home');
+      const peer = makeWorkspace('lock-peer');
+
+      // Legacy machine-local note m1 on home
+      addNote(memoryDir(home), {
+        scope: 'machine',
+        type: 'fact',
+        text: 'Strictly machine-local secret config path.',
+      });
+
+      const homeInit = initSync(home, {
+        vault,
+        name: 'home',
+        bootstrap: true,
+        mdmHint: false,
+      });
+      const peerInit = initSync(peer, {
+        vault,
+        name: 'peer',
+        mode: 'full',
+        rootFingerprint: homeInit.rootFingerprint,
+        mdmHint: false,
+      });
+      enrollDevice(home, { pubkey: peerInit.publicDevice, mode: 'full' });
+
+      // Peer crafts an update targeting home's legacy machine note via its mapped v2 id
+      const dev4 = homeInit.config.deviceId.slice(0, 4);
+      const peerId = JSON.parse(
+        fs.readFileSync(path.join(syncDir(peer), 'identity.json'), 'utf-8')
+      );
+      const attack = encryptBatch({
+        payload: {
+          ops: [
+            {
+              op: 'update',
+              opId: `${peerInit.config.deviceId}-atk-1`,
+              device: peerInit.config.deviceId,
+              at: new Date().toISOString(),
+              id: `m-${dev4}-1`,
+              set: { text: 'Overwritten machine note!' },
+            },
+          ],
+        },
+        header: {
+          version: 1,
+          deviceId: peerInit.config.deviceId,
+          epoch: 2,
+          seq: 1,
+          prevHash: GENESIS_HASH,
+          createdAt: new Date().toISOString(),
+        },
+        recipients: [
+          {
+            deviceId: homeInit.config.deviceId,
+            x25519PublicKey: homeInit.publicDevice.x25519PublicKey,
+          },
+        ],
+        authorPrivateKey: peerId.ed25519PrivateKey,
+      });
+      mutateBareVault(vault, (dir) => {
+        const target = path.join(
+          dir,
+          'ops',
+          peerInit.config.deviceId,
+          '000001.enc.json'
+        );
+        fs.mkdirSync(path.dirname(target), { recursive: true });
+        fs.writeFileSync(target, JSON.stringify(attack, null, 2));
+      });
+
+      const pullRes = pullSync(home);
+      expect(pullRes.applied).toBe(0);
+      expect(pullRes.refused).toBeGreaterThanOrEqual(1);
+      expect(loadNotes(memoryDir(home)).notes[0].text).toBe(
+        'Strictly machine-local secret config path.'
+      );
+    });
+
+    test('should detect silent stream truncation, missing peer directory, and rewritten saved stream head', () => {
+      const vault = makeBareVault();
+      const home = makeWorkspace('trunc-home');
+      const peer = makeWorkspace('trunc-peer');
+
+      const homeInit = initSync(home, {
+        vault,
+        name: 'home',
+        bootstrap: true,
+        mdmHint: false,
+      });
+      const peerInit = initSync(peer, {
+        vault,
+        name: 'peer',
+        mode: 'full',
+        rootFingerprint: homeInit.rootFingerprint,
+        mdmHint: false,
+      });
+      enrollDevice(home, { pubkey: peerInit.publicDevice, mode: 'full' });
+
+      addNote(memoryDir(peer), {
+        scope: 'user',
+        type: 'fact',
+        text: 'Batch 1 from peer.',
+      });
+      pushSync(peer);
+      expect(pullSync(home).applied).toBe(1);
+
+      // Rewrite saved head with a different valid signed batch at seq 1
+      const peerId = JSON.parse(
+        fs.readFileSync(path.join(syncDir(peer), 'identity.json'), 'utf-8')
+      );
+      const rewritten = encryptBatch({
+        payload: { ops: [] },
+        header: {
+          version: 1,
+          deviceId: peerInit.config.deviceId,
+          epoch: 2,
+          seq: 1,
+          prevHash: GENESIS_HASH,
+          createdAt: new Date().toISOString(),
+        },
+        recipients: [
+          {
+            deviceId: homeInit.config.deviceId,
+            x25519PublicKey: homeInit.publicDevice.x25519PublicKey,
+          },
+        ],
+        authorPrivateKey: peerId.ed25519PrivateKey,
+      });
+      mutateBareVault(vault, (dir) => {
+        fs.writeFileSync(
+          path.join(dir, 'ops', peerInit.config.deviceId, '000001.enc.json'),
+          JSON.stringify(rewritten, null, 2)
+        );
+      });
+      expect(() => pullSync(home)).toThrow(/head mismatch\/tampering/i);
+
+      // Delete peer ops directory completely -> truncation detected
+      mutateBareVault(vault, (dir) => {
+        fs.rmSync(path.join(dir, 'ops', peerInit.config.deviceId), {
+          recursive: true,
+          force: true,
+        });
+      });
+      expect(() => pullSync(home)).toThrow(/truncation detected/i);
+    });
+
+    test('should skip revoked peers and unknown ops directories without blocking healthy peers', () => {
+      const vault = makeBareVault();
+      const home = makeWorkspace('iso-home');
+      const good = makeWorkspace('iso-good');
+      const bad = makeWorkspace('iso-bad');
+
+      const homeInit = initSync(home, {
+        vault,
+        name: 'home',
+        bootstrap: true,
+        mdmHint: false,
+      });
+      const goodInit = initSync(good, {
+        vault,
+        name: 'good',
+        mode: 'full',
+        rootFingerprint: homeInit.rootFingerprint,
+        mdmHint: false,
+      });
+      const badInit = initSync(bad, {
+        vault,
+        name: 'bad',
+        mode: 'full',
+        rootFingerprint: homeInit.rootFingerprint,
+        mdmHint: false,
+      });
+      enrollDevice(home, { pubkey: goodInit.publicDevice, mode: 'full' });
+      enrollDevice(home, { pubkey: badInit.publicDevice, mode: 'full' });
+
+      // Bad peer writes a batch, then gets revoked
+      addNote(memoryDir(bad), {
+        scope: 'user',
+        type: 'fact',
+        text: 'Bad peer note.',
+      });
+      pushSync(bad);
+      revokeDevice(home, badInit.config.deviceId);
+
+      // Plant an unknown peer directory in ops/
+      mutateBareVault(vault, (dir) => {
+        const ghostDir = path.join(dir, 'ops', 'deadbeef');
+        fs.mkdirSync(ghostDir, { recursive: true });
+        fs.writeFileSync(path.join(ghostDir, '000001.enc.json'), '{}');
+      });
+
+      // Good peer pushes a valid note
+      addNote(memoryDir(good), {
+        scope: 'user',
+        type: 'fact',
+        text: 'Healthy peer note.',
+      });
+      pushSync(good);
+
+      const res = pullSync(home);
+      expect(res.applied).toBe(1);
+      expect(res.warnings.some((w) => /revoked device/i.test(w))).toBe(true);
+      expect(res.warnings.some((w) => /unknown peer/i.test(w))).toBe(true);
+    }, 40_000);
+
+    test('should track pushed ops by opId so memory undo never stalls future pushes', () => {
+      const vault = makeBareVault();
+      const home = makeWorkspace('undo-home');
+      const peer = makeWorkspace('undo-peer');
+      const homeInit = initSync(home, {
+        vault,
+        name: 'home',
+        bootstrap: true,
+        mdmHint: false,
+      });
+      const peerInit = initSync(peer, {
+        vault,
+        name: 'peer',
+        mode: 'receive',
+        rootFingerprint: homeInit.rootFingerprint,
+        mdmHint: false,
+      });
+      enrollDevice(home, { pubkey: peerInit.publicDevice, mode: 'receive' });
+
+      addNote(memoryDir(home), {
+        scope: 'user',
+        type: 'fact',
+        text: 'First note.',
+      });
+      addNote(memoryDir(home), {
+        scope: 'user',
+        type: 'fact',
+        text: 'Second note.',
+      });
+      pushSync(home);
+      pullSync(peer);
+
+      // Simulate memory undo shortening log.jsonl back to 1 line, then editing note 1
+      const logFile = path.join(memoryDir(home), 'log.jsonl');
+      const lines = fs
+        .readFileSync(logFile, 'utf-8')
+        .trim()
+        .split('\n')
+        .slice(0, 1);
+      fs.writeFileSync(logFile, `${lines.join('\n')}\n`, 'utf-8');
+      fs.rmSync(path.join(memoryDir(home), 'cache'), {
+        recursive: true,
+        force: true,
+      });
+
+      const firstId = loadNotes(memoryDir(home)).notes[0].id;
+      updateNote(memoryDir(home), firstId, {
+        text: 'First note updated after undo.',
+      });
+      const pushed = pushSync(home);
+      expect(pushed.batch?.ops).toBe(1);
+      expect(pullSync(peer).applied).toBe(1);
+      expect(
+        loadNotes(memoryDir(peer)).notes.find((n) => n.id === firstId)?.text
+      ).toBe('First note updated after undo.');
+    });
+
+    test('should create identity.json atomically with 0600 mode and preserve working checkout on failed re-init', () => {
+      const vault = makeBareVault();
+      const home = makeWorkspace('perm-home');
+      const init = initSync(home, {
+        vault,
+        name: 'home',
+        bootstrap: true,
+        mdmHint: false,
+      });
+
+      const idPath = path.join(syncDir(home), 'identity.json');
+      if (process.platform !== 'win32') {
+        expect(fs.statSync(idPath).mode & 0o777).toBe(0o600);
+      }
+
+      // Re-init against a nonexistent vault fails without clobbering existing working vault
+      expect(() =>
+        initSync(home, {
+          vault: path.join(tmpDir(), 'does-not-exist.git'),
+          force: true,
+        })
+      ).toThrow(SyncError);
+      expect(syncStatus(home).config?.deviceId).toBe(init.config.deviceId);
+    });
+
+    test('should preserve device identity, root key, and cursors on re-init and require --force to replace identity', () => {
+      const vault = makeBareVault();
+      const otherVault = makeBareVault('other-reinit.git');
+      const home = makeWorkspace('reinit-home');
+      const otherOwner = makeWorkspace('reinit-other');
+
+      const first = initSync(home, {
+        vault,
+        name: 'home',
+        bootstrap: true,
+        mdmHint: false,
+      });
+      const other = initSync(otherOwner, {
+        vault: otherVault,
+        name: 'other',
+        bootstrap: true,
+        mdmHint: false,
+      });
+
+      addNote(memoryDir(home), {
+        scope: 'user',
+        type: 'fact',
+        text: 'Note before re-init.',
+      });
+      pushSync(home);
+
+      // Plain re-init against same vault preserves deviceId, rootPrivateKey, and cursors
+      const second = initSync(home, {
+        vault,
+        name: 'home-renamed',
+        repoAllowlist: ['kyoten'],
+      });
+      expect(second.config.deviceId).toBe(first.config.deviceId);
+      expect(second.config.name).toBe('home-renamed');
+      expect(second.config.repoAllowlist).toEqual(['kyoten']);
+      expect(second.isOwner).toBe(true);
+      expect(pushSync(home).batch).toBeNull();
+
+      // --new-device or --bootstrap without --force is refused
+      expect(() => initSync(home, { vault, newDevice: true })).toThrow(
+        /already initialized.*--force/i
+      );
+      expect(() => initSync(home, { vault, bootstrap: true })).toThrow(
+        /already initialized.*--force/i
+      );
+
+      // Switching to an unrelated vault without --force is refused
+      expect(() =>
+        initSync(home, {
+          vault: otherVault,
+          rootFingerprint: other.rootFingerprint,
+        })
+      ).toThrow(/--force to switch vaults/i);
+
+      // --new-device --force replaces identity
+      const replaced = initSync(home, {
+        vault,
+        newDevice: true,
+        force: true,
+        rootFingerprint: first.rootFingerprint,
+      });
+      expect(replaced.config.deviceId).not.toBe(first.config.deviceId);
+      expect(replaced.isOwner).toBe(false);
+    }, 40_000);
+  }
+);
