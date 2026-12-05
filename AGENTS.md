@@ -110,7 +110,8 @@ The Stop hook reminds you of each step; `pnpm task done` refuses until the loop 
   these and prints the fix.
 - Branches: `<type>/<brief-description>`. Only `docs` commits may go on `main` (the hook refuses
   others); branch first for everything else.
-- PRs: Conventional Commit title; body covers **what/why**, **how to verify**, breaking changes.
+- PRs: Conventional Commit title; body covers **what/why**, **how to verify**, breaking changes;
+  no attribution lines.
 - Commit locally without asking once verify is green on a feature branch (one logical change per
   commit). In `--repo`, follow its conventions.
 
