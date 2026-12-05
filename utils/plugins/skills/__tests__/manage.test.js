@@ -70,6 +70,34 @@ describe('listSkillInfo', () => {
   test('should list nothing in an empty workspace', async () => {
     expect(listSkillInfo(root)).toEqual([]);
   });
+
+  test('should list pnpm-linked skills as built-in without duplicating folder copies', () => {
+    workspace();
+    const target = path.join(root, 'node_modules', 'agent-browser', 'skill');
+    write(
+      'node_modules/agent-browser/skill/SKILL.md',
+      skillMd('agent-browser')
+    );
+    linkDir(
+      target,
+      path.join(root, '.agents/skills/pnpm-agent-browser-agent-browser')
+    );
+    const dupTarget = path.join(root, 'node_modules', 'tdd', 'skill');
+    write('node_modules/tdd/skill/SKILL.md', skillMd('tdd'));
+    linkDir(dupTarget, path.join(root, '.agents/skills/pnpm-tdd-tdd'));
+
+    expect(listSkillInfo(root)).toContainEqual({
+      name: 'agent-browser',
+      status: 'built-in',
+      source: 'pnpm',
+    });
+    expect(
+      listSkillInfo(root).filter((item) => item.name === 'tdd')
+    ).toHaveLength(1);
+    expect(() =>
+      removeSkill({ rootDir: root, name: 'pnpm-agent-browser-agent-browser' })
+    ).toThrow(/built in/);
+  });
 });
 
 describe('addUrlSkills', () => {

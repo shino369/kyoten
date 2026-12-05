@@ -20,6 +20,9 @@ catalogs:
 
 minimumReleaseAge: 10080
 
+# pnpm remove also drops catalog entries no package uses any more.
+catalogPrune: true
+
 allowBuilds:
   # agent-browser's postinstall downloads the browser; the README uses the
   # explicit `pnpm exec agent-browser install` step instead.

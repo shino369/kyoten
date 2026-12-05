@@ -258,11 +258,11 @@ Opt-in hook plugins (`hooks/*`, install with `pnpm plugin add --url shino369/kyo
 
 #### 🌐 Browser & Web
 
-| Skill            | What it does                                                                   | Source                                                                    | Credit      |
-| ---------------- | ------------------------------------------------------------------------------ | ------------------------------------------------------------------------- | ----------- |
-| `agent-browser`  | Browser automation CLI: navigation, forms, screenshots, scraping, app testing. | [vercel-labs/agent-browser](https://github.com/vercel-labs/agent-browser) | Vercel Labs |
-| `browser-use`    | Direct browser control over CDP: automation, scraping, screenshots.            | [browser-use/browser-use](https://github.com/browser-use/browser-use)     | Browser Use |
-| `playwright-cli` | Playwright browser automation and e2e test workflows.                          | [microsoft/playwright-cli](https://github.com/microsoft/playwright-cli)   | Microsoft   |
+| Skill            | What it does                                                                   | Source                                                                                                                   | Credit      |
+| ---------------- | ------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------ | ----------- |
+| `agent-browser`  | Browser automation CLI: navigation, forms, screenshots, scraping, app testing. | [vercel-labs/agent-browser](https://github.com/vercel-labs/agent-browser), linked from the npm package by `pnpm install` | Vercel Labs |
+| `browser-use`    | Direct browser control over CDP: automation, scraping, screenshots.            | [browser-use/browser-use](https://github.com/browser-use/browser-use)                                                    | Browser Use |
+| `playwright-cli` | Playwright browser automation and e2e test workflows.                          | [microsoft/playwright-cli](https://github.com/microsoft/playwright-cli)                                                  | Microsoft   |
 
 > Browser-tool selection is defined in `AGENTS.md` §8: `agent-browser` is the default for ad-hoc interaction, `browser-use` covers autonomous / Python / real-Chrome / cloud work, and Playwright is reserved for e2e tests.
 

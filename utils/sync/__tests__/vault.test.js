@@ -136,7 +136,11 @@ function mutateBareVault(vault, mutate, message = 'test: mutate vault') {
   fs.rmSync(scratch, { recursive: true, force: true });
 }
 
-describe('sync vault', { timeout: 30_000 }, () => {
+// Many git spawns per test. Windows runs them several times slower, so scale the
+// budget the way vitest.config.js scales testTimeout there.
+const TIMEOUT = process.platform === 'win32' ? 120_000 : 30_000;
+
+describe('sync vault', { timeout: TIMEOUT }, () => {
   test('detectMdmHint respects env overrides and platform paths', () => {
     expect(detectMdmHint({ env: { KYOTEN_MDM_HINT: '1' } })).toBe(true);
     expect(detectMdmHint({ env: { KYOTEN_MDM_HINT: '0' } })).toBe(false);
