@@ -8,10 +8,10 @@
       "computedHash": "48dd92dd38f86d7dc384c2146c44e41a104a276ca325f26873f913dda6b78c2d"
     },
     "code-review": {
-      "source": "mattpocock/skills",
+      "source": "shino369/kyoten-skills",
       "sourceType": "github",
       "skillPath": "skills/engineering/code-review/SKILL.md",
-      "computedHash": "ce86b40a3d1648a0018b712f0c70704e6c2316b2a9b9e915ab116916a31273dc"
+      "computedHash": "c17ef392b67a81152d1988b27b0d31a4567077c88c704087f282ce5ea4141a3c"
     },
     "dependency-update": {
       "source": "shino369/kyoten-skills",
@@ -19,11 +19,17 @@
       "skillPath": "skills/dependencies/dependency-update/SKILL.md",
       "computedHash": "476423b3d0297b26cf87a47b2d817ce9c25d1911ca6219b43da033978f88510e"
     },
-    "diagnosing-bugs": {
-      "source": "mattpocock/skills",
+    "design-principles": {
+      "source": "shino369/kyoten-skills",
       "sourceType": "github",
-      "skillPath": "skills/engineering/diagnosing-bugs/SKILL.md",
-      "computedHash": "87c78ae966e591f9ceb177789cc5cc9de69277cd26679ffd36ca5300f430d513"
+      "skillPath": "skills/engineering/design-principles/SKILL.md",
+      "computedHash": "a149542740e8b14727e10125e07b531b4f267677dd6cc75f60af1ea1c46dd39a"
+    },
+    "grounded-research": {
+      "source": "shino369/kyoten-skills",
+      "sourceType": "github",
+      "skillPath": "skills/engineering/grounded-research/SKILL.md",
+      "computedHash": "3166615ec6153bf8c068d685392f89f7375c7c5f2e17665b6a1562c60dceb390"
     },
     "playwright-cli": {
       "source": "microsoft/playwright-cli",
@@ -42,12 +48,6 @@
       "sourceType": "github",
       "skillPath": "skills/skill-creator/SKILL.md",
       "computedHash": "2d7f889e6ae93c6c27d699856942c336b5b8644537496987d5571043d059b1dc"
-    },
-    "tdd": {
-      "source": "mattpocock/skills",
-      "sourceType": "github",
-      "skillPath": "skills/engineering/tdd/SKILL.md",
-      "computedHash": "e3e0f78ff1c2d52ffefa0378baa1e80e129d359288cf9a56f4e59afcd2aac86c"
     },
     "translation-expertise": {
       "source": "shino369/kyoten-skills",
