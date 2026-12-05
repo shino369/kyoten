@@ -11,7 +11,7 @@
       "source": "shino369/kyoten-skills",
       "sourceType": "github",
       "skillPath": "skills/engineering/code-review/SKILL.md",
-      "computedHash": "c17ef392b67a81152d1988b27b0d31a4567077c88c704087f282ce5ea4141a3c"
+      "computedHash": "9766a3bfaedb2a902129c0e33376badc4e4301dafc8b6a050c82f0fa5aaf4117"
     },
     "dependency-update": {
       "source": "shino369/kyoten-skills",
@@ -23,13 +23,13 @@
       "source": "shino369/kyoten-skills",
       "sourceType": "github",
       "skillPath": "skills/engineering/design-principles/SKILL.md",
-      "computedHash": "a149542740e8b14727e10125e07b531b4f267677dd6cc75f60af1ea1c46dd39a"
+      "computedHash": "8858bd09106de7c37aa0a4a103299eea38575f5f8fb77f8816d585b4def0e8e7"
     },
     "grounded-research": {
       "source": "shino369/kyoten-skills",
       "sourceType": "github",
       "skillPath": "skills/engineering/grounded-research/SKILL.md",
-      "computedHash": "3166615ec6153bf8c068d685392f89f7375c7c5f2e17665b6a1562c60dceb390"
+      "computedHash": "3a0be48770f3cb8b66995520503f24a7071a960f111a9d30594e78d45dd5ff02"
     },
     "playwright-cli": {
       "source": "microsoft/playwright-cli",
