@@ -231,7 +231,7 @@ export function validateBranchCommit(message, branch) {
     return { ok: true };
   }
   const type = HEADER_PATTERN.exec(header)?.[1];
-  if (type === 'docs') return { ok: true };
+  if (!type || type === 'docs') return { ok: true };
   return {
     ok: false,
     error: `Only docs commits may go straight to ${PROTECTED_BRANCH}; this is a "${type}" commit.`,
@@ -345,9 +345,9 @@ export function filterByExtension(files, extensions) {
 }
 
 /**
- * Quote one argument for a POSIX shell (and PowerShell): inside single quotes
- * nothing expands, so a file name such as `$(cmd).md` stays literal in a
- * `Fix:` line an agent may run.
+ * Quote one argument for a POSIX shell: inside single quotes nothing expands,
+ * so a file name such as `$(cmd).md` stays literal in a `Fix:` line an agent
+ * may run. (In PowerShell, double any embedded `'` instead of `'\''`.)
  *
  * @param {string} value
  * @returns {string}
@@ -415,28 +415,28 @@ export function runPreCommit({
 
   const prettier = spawn(
     execPath,
-    [bins.prettier, '--check', '--ignore-unknown', ...formatFiles],
+    [bins.prettier, '--check', '--ignore-unknown', '--', ...formatFiles],
     { stdio: 'inherit', shell: false }
   );
   if (prettier.status !== 0) {
     failed = true;
     log('✗ Prettier: staged files are not formatted.');
     log(
-      `Fix: pnpm exec prettier --write ${quote(formatFiles)} && git add -- ${quote(formatFiles)}`
+      `Fix: pnpm exec prettier --write -- ${quote(formatFiles)} && git add -- ${quote(formatFiles)}`
     );
   }
 
   if (lintFiles.length > 0) {
     const eslint = spawn(
       execPath,
-      [bins.eslint, '--no-warn-ignored', ...lintFiles],
+      [bins.eslint, '--no-warn-ignored', '--', ...lintFiles],
       { stdio: 'inherit', shell: false }
     );
     if (eslint.status !== 0) {
       failed = true;
       log('✗ ESLint: staged files have lint errors.');
       log(
-        `Fix: pnpm exec eslint --fix ${quote(lintFiles)}, fix the rest by hand, then git add -- ${quote(lintFiles)}`
+        `Fix: pnpm exec eslint --fix -- ${quote(lintFiles)}, fix the rest by hand, then git add -- ${quote(lintFiles)}`
       );
     }
   }
