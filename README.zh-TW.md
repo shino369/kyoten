@@ -247,11 +247,11 @@ pnpm memory export                  # checksummed .tar.gz backup; restore via im
 
 #### 🌐 瀏覽器與網頁
 
-| 技能             | 功能說明                                                             | 來源                                                                      | 作者／團隊  |
-| ---------------- | -------------------------------------------------------------------- | ------------------------------------------------------------------------- | ----------- |
-| `agent-browser`  | 瀏覽器自動化 CLI：網頁導覽、表單填寫、截圖、資料擷取與應用程式測試。 | [vercel-labs/agent-browser](https://github.com/vercel-labs/agent-browser) | Vercel Labs |
-| `browser-use`    | 透過 CDP 直接控制瀏覽器：自動化操作、資料擷取與截圖。                | [browser-use/browser-use](https://github.com/browser-use/browser-use)     | Browser Use |
-| `playwright-cli` | Playwright 瀏覽器自動化與 e2e 測試工作流程。                         | [microsoft/playwright-cli](https://github.com/microsoft/playwright-cli)   | Microsoft   |
+| 技能             | 功能說明                                                             | 來源                                                                                                           | 作者／團隊  |
+| ---------------- | -------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- | ----------- |
+| `agent-browser`  | 瀏覽器自動化 CLI：網頁導覽、表單填寫、截圖、資料擷取與應用程式測試。 | [vercel-labs/agent-browser](https://github.com/vercel-labs/agent-browser)（由 `pnpm install` 從 npm 套件連結） | Vercel Labs |
+| `browser-use`    | 透過 CDP 直接控制瀏覽器：自動化操作、資料擷取與截圖。                | [browser-use/browser-use](https://github.com/browser-use/browser-use)                                          | Browser Use |
+| `playwright-cli` | Playwright 瀏覽器自動化與 e2e 測試工作流程。                         | [microsoft/playwright-cli](https://github.com/microsoft/playwright-cli)                                        | Microsoft   |
 
 > 瀏覽器工具的選用原則定義於 `AGENTS.md` §8：日常臨時互動操作預設使用 `agent-browser`，自主操作／Python／本機真實 Chrome／雲端瀏覽作業使用 `browser-use`，而 Playwright 則專用於 e2e 測試。
 

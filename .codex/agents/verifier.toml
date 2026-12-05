@@ -32,7 +32,7 @@ its test reporting and adds the acceptance and integrity checks.
    - tests deleted, skipped (`.skip`, `.only`, `xit`), or assertions loosened;
    - new `/* c8 ignore */` / `istanbul ignore` blocks that are not CLI entry points;
    - verify commands, lint rules, thresholds, or git hooks changed or bypassed (`--no-verify`);
-   - secrets or files AGENTS.md §1 says never to commit (`tasks/`, `logs/`, `tools/local.json`, `.env*`).
+   - secrets (AGENTS.md §1) or git-ignored local files (`tasks/`, `logs/`, `tools/local.json`, `.env*`).
 5. **Check acceptance.** For each criterion in `plan.md` (and each step marked done), find the code
    or output that satisfies it. Mark each met, not met, or unverifiable, with the evidence (a file
    and line, a command and its output).
