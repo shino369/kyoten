@@ -4,7 +4,7 @@ packages:
 catalogs:
   dev:
     '@playwright/test': ^1.65.1
-    '@types/chrome': ^0.3.7
+    '@types/chrome': ^0.3.9
     '@types/node': ^24.19.2
     '@vitest/coverage-v8': ^5.1.0
     '@vitest/ui': ^5.1.0
