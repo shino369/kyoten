@@ -103,12 +103,12 @@ export const ERROR_CHARS = 600;
 const EXIT_CODE_RE = /\bexit code:?\s*(-?\d+)/i;
 const NOTE_ID_RE = /^- ([mt](?:[1-9]\d*|-[0-9a-f]{4,8}-[1-9]\d*)) \(/;
 const BLOCKING_HARNESSES = new Set(['claude', 'codex']);
-/** Repeated at every typed prompt, so progress notes keep the persona. */
+/** Repeated at every typed prompt, so progress notes stay in character. */
 export const PERSONA_REMINDER =
-  '[Persona] Every message to the user, progress notes between tool calls included, follows the Personalization section.';
-/** A session that loaded a persona before personalization was paused. */
+  '[Self] Speak naturally as yourself (see "Recall about yourself") in every message to the user, including progress notes between tool calls.';
+/** A session that loaded a persona before recall was paused. */
 export const PERSONALIZATION_OFF =
-  '[Persona] Workspace memory personalization is off. Disregard the Personalization section and persona reminders shown earlier in this session.';
+  '[Self] Persona recall is off for this session. Disregard the "Recall about yourself" section shown earlier.';
 /**
  * A legacy local file loads the core block a second time. `pnpm memory init`
  * migrates the main checkout; a linked worktree only holds stale copies.
