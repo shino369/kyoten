@@ -99,7 +99,7 @@ describe('renderCore', () => {
       personalization: { callMe: 'Sam' },
     });
 
-    expect(block.indexOf('## Personalization')).toBeLessThan(
+    expect(block.indexOf('## Recall about yourself')).toBeLessThan(
       block.indexOf('## Memory')
     );
     expect(block).toMatch(/- Call the user: Sam/);
@@ -114,7 +114,7 @@ describe('renderCore', () => {
 
     expect(block.startsWith('## Instructions\n\nBe brief.\n\n')).toBe(true);
     expect(block.indexOf('## Instructions')).toBeLessThan(
-      block.indexOf('## Personalization')
+      block.indexOf('## Recall about yourself')
     );
     expect(block).not.toContain('<!--');
   });
@@ -443,7 +443,7 @@ describe('local files', () => {
       expect(result.updated).toEqual([
         'memory/personalization.json (from memory/persona.md)',
       ]);
-      expect(renderStored(root).block).toContain('- Persona: A calm engineer.');
+      expect(renderStored(root).block).toContain('A calm engineer.');
     });
 
     test('should pass on a persona.md it could not apply', () => {
@@ -652,9 +652,9 @@ describe('local files', () => {
         persona: 'Agent voice.',
       });
 
-      expect(block).toContain('- Persona: Agent voice.');
+      expect(block).toContain('Agent voice.');
       expect(block).not.toContain('Default voice.');
-      expect(block.match(/## Personalization/g)).toHaveLength(1);
+      expect(block.match(/## Recall about yourself/g)).toHaveLength(1);
       expect(personalization).toEqual({ persona: 'Default voice.' });
     });
 
@@ -662,7 +662,7 @@ describe('local files', () => {
       writePersonalization(dir, { persona: 'Default voice.' });
       writeConfig(dir, { ...DEFAULT_CONFIG, personalizationEnabled: false });
 
-      expect(renderStored(root).block).not.toMatch(/## Personalization/);
+      expect(renderStored(root).block).not.toMatch(/## Recall about yourself/);
     });
 
     test('should warn about a broken personalization file and render the rest', () => {
@@ -674,7 +674,7 @@ describe('local files', () => {
       expect(result.warnings[0]).toMatch(
         /personalization\.json is not valid JSON/
       );
-      expect(result.block).not.toMatch(/## Personalization/);
+      expect(result.block).not.toMatch(/## Recall about yourself/);
     });
 
     test('should rethrow errors that are not about the settings', () => {

@@ -1087,7 +1087,7 @@ describe('personalize --persona-file', () => {
       tone: 'calm',
     });
     expect(coreBlock()).toContain(
-      '- Persona: Persona\n  A calm senior engineer.\n  - Explains trade-offs'
+      'Persona\nA calm senior engineer.\n- Explains trade-offs'
     );
   });
 
@@ -1830,7 +1830,7 @@ describe('core', () => {
     expect(code).toBe(0);
     expect(out).toBe(coreBlock());
     expect(out).toMatch(/^## Instructions\n\nAlways run the tests\./);
-    expect(out).toContain('- Persona: Default voice.');
+    expect(out).toContain('Default voice.');
     expect(out).toContain('### Pinned');
     expect(out).not.toContain('memory:start');
   });
@@ -1842,7 +1842,7 @@ describe('core', () => {
 
     const { out } = run(['core', '--for', 'ds']);
 
-    expect(out).toContain('- Persona: Plain voice.');
+    expect(out).toContain('Plain voice.');
     expect(out).not.toContain('Default voice.');
     expect(run(['core']).out).toContain('Default voice.');
   });
@@ -1882,7 +1882,7 @@ describe('core', () => {
       'warnings',
     ]);
     expect(json).toMatchObject({ budget: 3000, persona: 'agy', warnings: [] });
-    expect(json.block).toContain('- Persona: Agy voice.');
+    expect(json.block).toContain('Agy voice.');
     expect(json.memoryChars).toBeGreaterThan(0);
     expect(json.memoryChars).toBeLessThan(json.block.length);
     expect(runJson(['core']).persona).toBe('default');
@@ -3005,7 +3005,7 @@ describe('personalize', () => {
     expect(run(['personalize', '--off']).out).toMatch(/Personalization is off/);
     expect(run(['personalize', '--off']).code).toBe(0);
     expect(coreBlock()).toContain('## Memory');
-    expect(coreBlock()).not.toContain('## Personalization');
+    expect(coreBlock()).not.toContain('## Recall about yourself');
     expect(runJson(['personalize'])).toMatchObject({
       enabled: false,
       settings: { language: '日本語', persona: 'A calm guide.' },
@@ -3035,7 +3035,7 @@ describe('personalize', () => {
       saving: 'off for this session',
       core: { budget: 4000 },
     });
-    expect(coreBlock()).not.toContain('## Personalization');
+    expect(coreBlock()).not.toContain('## Recall about yourself');
 
     run(['on']);
     expect(runJson(['status'])).toMatchObject({
@@ -3096,7 +3096,7 @@ describe('personalize', () => {
   test('should hint at the language after setting a persona without one', () => {
     const { out } = run(['personalize', '--persona', 'A calm guide.']);
 
-    expect(out).toMatch(/^## Personalization/);
+    expect(out).toMatch(/^## Recall about yourself/);
     expect(out.endsWith(`\n\n${LANGUAGE_HINT}`)).toBe(true);
   });
 
@@ -3129,9 +3129,9 @@ describe('personalize', () => {
   test('should copy a preset and render it into the core block', () => {
     const { out } = run(['personalize', '--preset', 'concise']);
 
-    expect(out).toMatch(/^## Personalization/);
+    expect(out).toMatch(/^## Recall about yourself/);
     expect(out).toMatch(/- Tone: Concise: lead with the answer/);
-    expect(coreBlock()).toMatch(/## Personalization/);
+    expect(coreBlock()).toMatch(/## Recall about yourself/);
   });
 
   test('should merge fields into the current settings', () => {
@@ -3202,7 +3202,7 @@ describe('personalize', () => {
       'Personalization cleared.'
     );
     expect(readPersonalization(dir)).toEqual({});
-    expect(coreBlock()).not.toMatch(/## Personalization/);
+    expect(coreBlock()).not.toMatch(/## Recall about yourself/);
   });
 
   test('should reset and then apply the fields', () => {
@@ -3541,10 +3541,10 @@ describe('personalize --for (per-agent personas)', () => {
     const shown = run(['personalize', '--for', 'ds']);
 
     expect(set.out).toContain('Saved the ds persona (memory/persona.ds.md)');
-    expect(set.out).toContain('- Persona: Plain voice.');
+    expect(set.out).toContain('Plain voice.');
     expect(set.out).toContain('- Language: English');
     expect(shown.out).toContain('The ds persona (memory/persona.ds.md)');
-    expect(shown.out).toContain('- Persona: Plain voice.');
+    expect(shown.out).toContain('Plain voice.');
     expect(fs.readFileSync(agentFile('ds'), 'utf-8')).toBe('Plain voice.\n');
     expect(read('memory/personalization.json')).toBe(defaults);
     expect(coreBlock()).toBe(core);

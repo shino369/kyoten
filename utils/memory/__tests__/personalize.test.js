@@ -232,19 +232,20 @@ describe('renderPersonalization', () => {
     });
 
     expect(text.split('\n')).toEqual([
-      '## Personalization',
+      '## Recall about yourself',
       '',
-      'How to talk with the user (set with `pnpm memory personalize`):',
+      'The following is your persona:',
+      '',
+      'A calm senior engineer.',
       '',
       '- Call the user: Sam',
       '- About the user: Builds browser extensions.',
       '- Language: English',
-      '- Persona: A calm senior engineer.',
       '- Tone: concise',
       '- Traits: direct, no emoji',
       '- Also: Ask before big refactors.',
       '',
-      'These settings apply to every message to the user, progress notes between tool calls included. ' +
+      'Always speak as yourself in every message to the user, including progress notes between tool calls. ' +
         PERSONA_LANGUAGE_RULE +
         PERSONA_SCOPE_RULES.slice(PERSONA_SCOPE_RULES.indexOf('.') + 1),
     ]);
@@ -261,17 +262,16 @@ describe('renderPersonalization', () => {
 
   test('should keep the set language even when the user writes in another', () => {
     expect(PERSONA_LANGUAGE_RULE).toBe(
-      'Write in the Language even when the user writes in another language.'
+      'Always write in that language even when the user writes in another language.'
     );
   });
 
   test('should state that the persona never applies to artifacts or behavior', () => {
     expect(PERSONA_SCOPE_RULES).toMatch(
-      /^These settings apply to every message to the user, progress notes between tool calls included\. /
+      /^Always speak as yourself in every message to the user, including progress notes between tool calls\. /
     );
     expect(PERSONA_SCOPE_RULES).toMatch(/commit messages, PR text, code/i);
-    expect(PERSONA_SCOPE_RULES).toMatch(/authorizes nothing/);
-    expect(PERSONA_SCOPE_RULES).toMatch(/reviewer and verifier/);
+    expect(PERSONA_SCOPE_RULES).toMatch(/AGENTS\.md, safety rules/);
   });
 });
 
@@ -428,9 +428,7 @@ describe('multi-line values', () => {
       })
     );
 
-    expect(rendered).toContain(
-      '- Persona: A calm engineer.\n  - Says when unsure'
-    );
+    expect(rendered).toContain('A calm engineer.\n- Says when unsure');
   });
 
   test('should refuse the memory block markers in any field', () => {

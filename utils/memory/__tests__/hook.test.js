@@ -280,7 +280,7 @@ describe('persona reminder', () => {
       );
       expect(startup).toContain('## Memory');
       expect(startup).not.toMatch(/personalization is off/i);
-      expect(startup).not.toContain('## Personalization');
+      expect(startup).not.toContain('## Recall about yourself');
 
       // A session that loaded the persona before the pause is told to drop it.
       const next = submit();
@@ -629,9 +629,9 @@ describe('SessionStart', () => {
 
       const output = startLinked(worktree, harness);
 
-      expect(output).toContain('- Persona: A calm senior engineer.');
+      expect(output).toContain('A calm senior engineer.');
       expect(output).not.toContain('A stale persona.');
-      expect(output.split('## Personalization')).toHaveLength(2);
+      expect(output.split('## Recall about yourself')).toHaveLength(2);
     }
   );
 
@@ -663,7 +663,7 @@ describe('SessionStart', () => {
 
     expect(output).toContain('## Memory');
     expect(output).not.toMatch(/personalization is off/i);
-    expect(output).not.toContain('## Personalization');
+    expect(output).not.toContain('## Recall about yourself');
   });
 
   test('should follow the current switch and settings in a worktree', () => {
@@ -671,13 +671,15 @@ describe('SessionStart', () => {
     writePersonalization(dir, { persona: 'A calm senior engineer.' });
 
     writeConfig(dir, { ...DEFAULT_CONFIG, personalizationEnabled: false });
-    expect(startLinked(worktree, 'claude')).not.toContain('## Personalization');
+    expect(startLinked(worktree, 'claude')).not.toContain(
+      '## Recall about yourself'
+    );
 
     writePersonalization(dir, {});
     writeConfig(dir, DEFAULT_CONFIG);
     const cleared = startLinked(worktree, 'claude');
     expect(cleared).toContain('## Memory');
-    expect(cleared).not.toContain('## Personalization');
+    expect(cleared).not.toContain('## Recall about yourself');
     expect(cleared).not.toMatch(/no workspace memory personalization/i);
   });
 
@@ -704,7 +706,7 @@ describe('SessionStart', () => {
 
       expect(output).toContain('## Memory');
       expect(output).not.toMatch(/personalization is off/i);
-      expect(output).not.toContain('## Personalization');
+      expect(output).not.toContain('## Recall about yourself');
     } finally {
       spy.mockRestore();
     }
@@ -733,8 +735,8 @@ describe('SessionStart', () => {
 
       const output = context(start('startup', /** @type {any} */ (harness)));
 
-      expect(output).toContain('- Persona: A calm senior engineer.');
-      expect(output.split('## Personalization')).toHaveLength(2);
+      expect(output).toContain('A calm senior engineer.');
+      expect(output.split('## Recall about yourself')).toHaveLength(2);
     }
   );
 
@@ -1628,7 +1630,7 @@ describe('per-agent personas', () => {
 
       const text = startAs(agent);
 
-      expect(text).toContain('- Persona: Own persona.');
+      expect(text).toContain('Own persona.');
       expect(text).toContain('- Language: 日本語');
       expect(text).not.toContain('Default persona.');
       expect(text).toContain('## Memory');
@@ -1642,11 +1644,11 @@ describe('per-agent personas', () => {
 
       const text = startAs(agent);
 
-      expect(text).toContain('- Persona: Own persona.');
+      expect(text).toContain('Own persona.');
       expect(text).not.toContain('Default persona.');
       expect(text).not.toContain('has its own persona');
       expect(text).toContain('## Memory');
-      expect(text.split('## Personalization')).toHaveLength(2);
+      expect(text.split('## Recall about yourself')).toHaveLength(2);
     }
   );
 
@@ -1658,19 +1660,19 @@ describe('per-agent personas', () => {
 
       const text = startAs(agent);
 
-      expect(text).toContain('- Persona: Ds persona.');
+      expect(text).toContain('Ds persona.');
       expect(text).not.toContain('Claude persona.');
       expect(text).not.toContain('Default persona.');
-      expect(text.split('## Personalization')).toHaveLength(2);
+      expect(text.split('## Recall about yourself')).toHaveLength(2);
     }
   );
 
   test('should share one file between dsh and dscc', () => {
     persona('ds', 'Shared.');
 
-    expect(startAs('dsh')).toContain('- Persona: Shared.');
-    expect(startAs('dscc')).toContain('- Persona: Shared.');
-    expect(startAs('claude')).toContain('- Persona: Default persona.');
+    expect(startAs('dsh')).toContain('Shared.');
+    expect(startAs('dscc')).toContain('Shared.');
+    expect(startAs('claude')).toContain('Default persona.');
     expect(startAs('claude')).not.toContain('Shared.');
   });
 
@@ -1682,22 +1684,22 @@ describe('per-agent personas', () => {
       const text = startAs(agent);
 
       expect(text).not.toContain('has its own persona');
-      expect(text).toContain('- Persona: Default persona.');
+      expect(text).toContain('Default persona.');
       expect(text).not.toContain('Not an agent file.');
-      expect(text.split('## Personalization')).toHaveLength(2);
+      expect(text.split('## Recall about yourself')).toHaveLength(2);
     }
   );
 
   test('should ignore a file with only comments', () => {
     fs.writeFileSync(path.join(dir, 'persona.codex.md'), '<!-- nothing -->\n');
 
-    expect(startAs('codex')).toContain('- Persona: Default persona.');
+    expect(startAs('codex')).toContain('Default persona.');
   });
 
   test('should fall back to the default when the persona exceeds the budget', () => {
     persona('codex', 'x'.repeat(2000));
 
-    expect(startAs('codex')).toContain('- Persona: Default persona.');
+    expect(startAs('codex')).toContain('Default persona.');
   });
 
   test('should ignore an unknown KYOTEN_AGENT and a missing one', () => {
@@ -1710,10 +1712,8 @@ describe('per-agent personas', () => {
         )
       );
 
-    expect(start({ KYOTEN_AGENT: 'toString' })).toContain(
-      '- Persona: Default persona.'
-    );
-    expect(start({})).toContain('- Persona: Default persona.');
+    expect(start({ KYOTEN_AGENT: 'toString' })).toContain('Default persona.');
+    expect(start({})).toContain('Default persona.');
     expect(startAs('claude')).toContain('Own persona.');
   });
 
@@ -1751,7 +1751,7 @@ describe('per-agent personas', () => {
 
         const text = startIn(harness);
 
-        expect(text).toContain('- Persona: Own persona.');
+        expect(text).toContain('Own persona.');
         expect(text).not.toContain('Default persona.');
       }
     );
@@ -1768,7 +1768,7 @@ describe('per-agent personas', () => {
 
       const text = startIn('codex', { KYOTEN_AGENT: 'claude' });
 
-      expect(text).toContain('- Persona: Codex persona.');
+      expect(text).toContain('Codex persona.');
       expect(text).not.toContain('Claude persona.');
     });
 
@@ -1776,7 +1776,7 @@ describe('per-agent personas', () => {
       persona('codex', 'Own persona.');
 
       expect(startIn('codex', { KYOTEN_AGENT: 'toString' })).toContain(
-        '- Persona: Own persona.'
+        'Own persona.'
       );
     });
 
@@ -1786,7 +1786,7 @@ describe('per-agent personas', () => {
 
       const text = startIn('claude', { KYOTEN_AGENT: 'dscc' });
 
-      expect(text).toContain('- Persona: Shared.');
+      expect(text).toContain('Shared.');
       expect(text).not.toContain('Claude persona.');
     });
   });
@@ -1801,7 +1801,7 @@ describe('per-agent personas', () => {
 
       expect(text).toContain('## Memory');
       expect(text).not.toMatch(/personalization is off/i);
-      expect(text).not.toContain('## Personalization');
+      expect(text).not.toContain('## Recall about yourself');
       expect(text).not.toContain('Own persona.');
       expect(text).not.toContain('Default persona.');
       expect(promptAs(agent)).toBe(PERSONALIZATION_OFF);
@@ -1845,9 +1845,9 @@ describe('per-agent personas', () => {
     );
 
     expect(text).toContain('## Memory');
-    expect(text).toContain('- Persona: Own persona.');
+    expect(text).toContain('Own persona.');
     expect(text).not.toContain('Default persona.');
-    expect(text.split('## Personalization')).toHaveLength(2);
+    expect(text.split('## Recall about yourself')).toHaveLength(2);
   });
 
   test('should track v2 device-scoped note IDs as injected', () => {

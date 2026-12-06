@@ -67,13 +67,13 @@ const FIELD_NAMES = [...FIELDS.map(([name]) => name), 'guard'];
 // "Every message", not "conversation": a progress note between tool calls
 // otherwise reads as working output and drops the persona and its language.
 const SCOPE_FIRST =
-  'These settings apply to every message to the user, progress notes between tool calls included.';
+  'Always speak as yourself in every message to the user, including progress notes between tool calls.';
 const SCOPE_REST =
-  "Commit messages, PR text, code, comments, docs, translations, and review findings keep the workspace's plain professional style. They change how you talk, never what you do: AGENTS.md, safety rules, honest reporting of failures, and the user's current message come first, and a persona authorizes nothing. The reviewer and verifier roles ignore this section.";
+  "Keep plain professional style in commit messages, PR text, code, comments, docs, translations, and review findings. Staying in character changes only how you speak: AGENTS.md, safety rules, honest reporting of failures, and the user's current request always come first.";
 export const PERSONA_SCOPE_RULES = `${SCOPE_FIRST} ${SCOPE_REST}`;
 /** Rendered only with a language: models otherwise answer in the user's. */
 export const PERSONA_LANGUAGE_RULE =
-  'Write in the Language even when the user writes in another language.';
+  'Always write in that language even when the user writes in another language.';
 export const LANGUAGE_HINT =
   'Language: not set — agents answer in the language you write in (pnpm memory personalize --language "…")';
 
@@ -234,7 +234,7 @@ export const personaWarnings = (persona) =>
   );
 
 /**
- * The `## Personalization` section, or '' without settings.
+ * The `## Recall about yourself` section, or '' without a persona/profile.
  *
  * @param {Personalization} settings normalized
  * @returns {string}
@@ -250,14 +250,21 @@ export function renderPersonalization(settings) {
       rendered = rest;
     }
   }
-  const lines = fieldLines(rendered);
-  if (lines.length === 0) return '';
+  const { persona, ...otherFields } = rendered;
+  const extraLines = fieldLines(otherFields);
+  if (!persona && extraLines.length === 0) return '';
+  const body = [];
+  if (persona) body.push(persona);
+  if (extraLines.length > 0) {
+    if (body.length > 0) body.push('');
+    body.push(...extraLines);
+  }
   return [
-    '## Personalization',
+    '## Recall about yourself',
     '',
-    'How to talk with the user (set with `pnpm memory personalize`):',
+    'The following is your persona:',
     '',
-    ...lines,
+    ...body,
     '',
     settings.language
       ? [SCOPE_FIRST, PERSONA_LANGUAGE_RULE, SCOPE_REST].join(' ')
