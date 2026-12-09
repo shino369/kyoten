@@ -114,7 +114,7 @@ permission-bypass flag. Full guide: [docs/kyoten.md](docs/kyoten.md).
 │   ├── hooks/               # Hook entry points (task brief, context monitor, audit, format)
 │   ├── rules/               # Path-scoped rules (scripts, tests)
 │   ├── skills/              # Links into .agents/skills (generated, git-ignored)
-│   └── workflows/           # Saved Claude Code workflows (review, implement-plan, research)
+│   └── workflows/           # Saved Claude Code workflows (implement-plan)
 ├── .codex/                  # Generated Codex hooks, rules, and role prompts
 ├── .dsh/                    # Generated DSH hooks and workspace patch overlay
 ├── .githooks/               # pre-commit + commit-msg (all harnesses)
