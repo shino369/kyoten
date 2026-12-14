@@ -168,6 +168,29 @@ function denyReason(stdout) {
 }
 
 /**
+ * Trim a string to at most `max` UTF-16 code units without splitting a
+ * surrogate pair or keeping lone surrogates that strict JSON parsers reject.
+ *
+ * @param {string} text
+ * @param {number} max
+ * @returns {string}
+ */
+function truncateContext(text, max) {
+  let out = text.slice(0, max);
+  if (
+    text.length > max &&
+    out.charCodeAt(max - 1) >= 0xd800 &&
+    out.charCodeAt(max - 1) <= 0xdbff
+  ) {
+    out = out.slice(0, -1);
+  }
+  return out.replace(
+    /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g,
+    '\uFFFD'
+  );
+}
+
+/**
  * The context in a `prompt` hook's answer, or null when it is not one.
  *
  * @param {string} stdout
@@ -177,7 +200,7 @@ function promptContext(stdout) {
   try {
     const answer = JSON.parse(stdout);
     return typeof answer?.context === 'string'
-      ? answer.context.slice(0, MAX_CONTEXT)
+      ? truncateContext(answer.context, MAX_CONTEXT)
       : null;
   } catch {
     return null;
@@ -353,7 +376,7 @@ export async function dispatch({
     const reason = event === 'pre_tool' ? denyReason(answer) : null;
     const context = event === 'prompt' ? promptContext(answer) : null;
     if (context !== null) {
-      if (context) contexts.push(context);
+      if (context.trim()) contexts.push(context);
     } else if (reason === null) {
       logs.push({
         ...base,

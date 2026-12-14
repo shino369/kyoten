@@ -143,7 +143,8 @@ A hook gets one JSON object on stdin:
 }
 ```
 
-`tool` is there on tool events; `raw` is the harness payload as received.
+`tool` is there on tool events; `raw` is the harness payload as received (on `prompt`, it includes
+the unredacted user prompt, so do not log or forward `raw` verbatim).
 
 A `pre_tool` hook that wants to stop the call prints one JSON object and exits 0:
 
@@ -160,7 +161,9 @@ A `prompt` hook may add a note to the model's context for this turn (at most 400
 ```
 
 The notes of all prompt hooks are joined with newlines and passed as the CLI's extra context
-(`additionalContext` in Claude Code, Codex, and DSH; an injected system message in agy). That is the
+(`additionalContext` in Claude Code, Codex, and DSH; an injected system message in agy). Avoid
+echoing untrusted external text verbatim into `context`, because it enters the model's context
+without extra framing. That is the
 only way a plugin hook reaches the model: `post_tool` and `stop` hooks print nothing. The hooks of
 one event run in parallel, each stopped after 5 seconds. A hook that exits non-zero or times out,
 or a `pre_tool` or `prompt` hook that prints something else, counts as no answer and is logged to
@@ -168,7 +171,8 @@ or a `pre_tool` or `prompt` hook that prints something else, counts as no answer
 
 Plugin hooks never run in kyoten's headless runs (`pnpm agent ask`, `pnpm loop`, `pnpm swarm`,
 review rounds, memory jobs) or, where the harness names them, for the `reviewer` and `verifier`
-roles. In DSH and agy, which do not name a subagent's role, a tool hook also sees subagents' calls.
+roles. In DSH and agy, which do not name a subagent's role, tool hooks — and `prompt` hooks in agy —
+also run for subagents.
 
 ### Example: no psql against production
 

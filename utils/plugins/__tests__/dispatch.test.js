@@ -525,6 +525,14 @@ describe('dispatch on a prompt', () => {
     addHook('bad', {
       hooks: [{ event: 'prompt', script: say({ decision: 'deny' }) }],
     });
+    addHook('plain', {
+      hooks: [
+        {
+          event: 'prompt',
+          script: `${readStdin}\nfunction main() { process.stdout.write('hello'); }`,
+        },
+      ],
+    });
     addHook('long', {
       hooks: [{ event: 'prompt', script: say({ context: 'x'.repeat(9000) }) }],
     });
@@ -538,7 +546,56 @@ describe('dispatch on a prompt', () => {
         problem: 'output',
         event: 'prompt',
       }),
+      expect.objectContaining({
+        hook: 'plain',
+        problem: 'output',
+        event: 'prompt',
+      }),
     ]);
+  });
+
+  test('should ignore empty and whitespace-only prompt context without logging', async () => {
+    addHook('empty', {
+      hooks: [{ event: 'prompt', script: say({ context: '' }) }],
+    });
+    addHook('blank', {
+      hooks: [{ event: 'prompt', script: say({ context: '   \n\t ' }) }],
+    });
+    expect(await run({ event: 'prompt', input: promptInput })).toBeNull();
+    expect(
+      await run({
+        event: 'prompt',
+        harness: 'agy',
+        input: { invocationNum: 0 },
+      })
+    ).toBe('{}');
+    expect(logLines()).toEqual([]);
+  });
+
+  test('should not leave lone surrogates when cutting or forwarding prompt context', async () => {
+    addHook('emoji', {
+      hooks: [
+        {
+          event: 'prompt',
+          script: say({ context: `${'a'.repeat(3999)}🎉rest` }),
+        },
+      ],
+    });
+    addHook('wide', {
+      hooks: [{ event: 'prompt', script: say({ context: '！'.repeat(4005) }) }],
+    });
+    addHook('lone', {
+      hooks: [{ event: 'prompt', script: say({ context: 'ok\uD83Dbad' }) }],
+    });
+    const raw = /** @type {string} */ (
+      await run({ event: 'prompt', input: promptInput })
+    );
+    expect(raw).not.toMatch(/\\ud[89a-f][0-9a-f]{2}/i);
+    const output = JSON.parse(raw);
+    expect(output.hookSpecificOutput.additionalContext).toBe(
+      `${'a'.repeat(3999)}\n${'！'.repeat(4000)}\nok\uFFFDbad`
+    );
+    expect(logLines()).toEqual([]);
   });
 
   test('should not let a pre_tool hook deny through a context', async () => {
