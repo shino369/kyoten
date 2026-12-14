@@ -107,7 +107,7 @@ and `list` reports the clash.
 | `name`          | the folder name                                                                                                                                                                                                        |
 | `description`   | optional string                                                                                                                                                                                                        |
 | `harnesses`     | one or more of `claude`, `codex`, `dsh`, `agy` (`dscc` counts as `claude`)                                                                                                                                             |
-| `hooks[].event` | `pre_tool`, `post_tool`, or `stop`                                                                                                                                                                                     |
+| `hooks[].event` | `pre_tool`, `post_tool`, `stop`, or `prompt`                                                                                                                                                                           |
 | `hooks[].tools` | tool events only: any of `shell`, `edit`, `read` (default: all three)                                                                                                                                                  |
 | `hooks[].run`   | argv, no shell, run with the hook folder as the working directory. `run[0]` is `node` (the Node running kyoten), a file in the hook folder, or a command on `PATH` (on Windows a `.cmd`/`.bat` runs through `cmd.exe`) |
 | `cli`           | optional argv for `kyoten plugin run <hook> [args…]` (same rules as `hooks[].run`, run from the caller's working directory; a `node <file>` script inside the hook folder is resolved automatically)                   |
@@ -122,6 +122,7 @@ Unknown keys are errors, so a typo is reported instead of silently doing nothing
 | `pre_tool`  | `PreToolUse` `Bash\|Edit\|Write\|MultiEdit\|NotebookEdit\|Read` | `PreToolUse` `Bash\|apply_patch`  | `PreToolUse` `bash\|pwsh\|read\|edit\|write\|apply_patch\|str_replace_editor` | not yet                                 |
 | `post_tool` | `PostToolUse`, same tools                                       | `PostToolUse` `Bash\|apply_patch` | `PostToolUse`, same tools                                                     | `PostToolUse` (shell, read, edit tools) |
 | `stop`      | `Stop`                                                          | `Stop`                            | `Stop`                                                                        | `Stop`                                  |
+| `prompt`    | `UserPromptSubmit`                                              | `UserPromptSubmit`                | `UserPromptSubmit`                                                            | a turn's first `PreInvocation`          |
 
 Codex reads files through the shell, so a `read` subscription never runs there. `list` shows every
 place a hook can never run.
@@ -144,18 +145,26 @@ A hook gets one JSON object on stdin:
 
 `tool` is there on tool events; `raw` is the harness payload as received.
 
-A `pre_tool` hook that wants to stop the call prints one JSON object and exits 0; every other hook
-prints nothing:
+A `pre_tool` hook that wants to stop the call prints one JSON object and exits 0:
 
 ```json
 { "decision": "deny", "reason": "prod DB is off limits; ask the user" }
 ```
 
-Any deny wins, and the reasons reach the agent joined, each prefixed `[Plugin <name>]`. Nothing a
-hook prints is ever added to the model's context. The hooks of one event run in parallel, each
-stopped after 5 seconds. A hook that exits non-zero or times out, or a `pre_tool` hook that prints
-something else, counts as no answer and is logged to `logs/<YYYYMMDD>/plugins.jsonl` (stderr
-redacted).
+Any deny wins, and the reasons reach the agent joined, each prefixed `[Plugin <name>]`.
+
+A `prompt` hook may add a note to the model's context for this turn (at most 4000 characters):
+
+```json
+{ "context": "[E-chan] Her desktop avatar is on; …" }
+```
+
+The notes of all prompt hooks are joined with newlines and passed as the CLI's extra context
+(`additionalContext` in Claude Code, Codex, and DSH; an injected system message in agy). That is the
+only way a plugin hook reaches the model: `post_tool` and `stop` hooks print nothing. The hooks of
+one event run in parallel, each stopped after 5 seconds. A hook that exits non-zero or times out,
+or a `pre_tool` or `prompt` hook that prints something else, counts as no answer and is logged to
+`logs/<YYYYMMDD>/plugins.jsonl` (stderr redacted).
 
 Plugin hooks never run in kyoten's headless runs (`pnpm agent ask`, `pnpm loop`, `pnpm swarm`,
 review rounds, memory jobs) or, where the harness names them, for the `reviewer` and `verifier`
@@ -207,9 +216,9 @@ echo '{"event":"pre_tool","tool":{"kind":"shell","command":"psql prod"}}' \
 
 ## Notes per harness
 
-- **Codex** trusts hooks by their position. The three kyoten plugin entries come after every
-  built-in one, so run `/hooks` in Codex once after the release that adds them; adding or changing
-  plugins later needs no new trust.
+- **Codex** trusts hooks by their position. The four kyoten plugin entries come after every
+  built-in one, so run `/hooks` in Codex once after the release that adds them (and again after the
+  one that added `prompt`); adding or changing plugins later needs no new trust.
 - **DSH** runs hooks through its Claude hooks bridge, as for kyoten's own hooks. A `post_tool`
   hook also sees a call that a `pre_tool` hook denied (DSH reports the denial as a tool error).
 - **DSH on Windows:** hooks run under the deployment sandbox policy, not the session's preset, and
@@ -217,7 +226,8 @@ echo '{"event":"pre_tool","tool":{"kind":"shell","command":"psql prod"}}' \
   every plugin hook fails with `spawn EPERM` (logged to `plugins.jsonl`, nothing runs). Start DSH
   with `DSH_PERMISSION_MODE=danger-full-access` for plugin hooks to run, which leaves the agent
   unconfined too. macOS and Linux are not affected.
-- **agy** runs plugin hooks on `PostToolUse` and `Stop` (`PreToolUse` is not wired yet).
+- **agy** runs plugin hooks on `PostToolUse`, `Stop`, and a turn's first `PreInvocation`
+  (`PreToolUse` is not wired yet).
 
 ## Files and backup
 

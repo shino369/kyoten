@@ -46,6 +46,11 @@
             "type": "command",
             "command": "node \"$(git rev-parse --show-toplevel)/.claude/hooks/context_monitor.js\" --harness codex",
             "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "node \"$(git rev-parse --show-toplevel)/utils/plugins/dispatch.js\" --event prompt --harness codex",
+            "timeout": 10
           }
         ]
       }

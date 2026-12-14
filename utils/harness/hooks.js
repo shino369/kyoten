@@ -83,6 +83,18 @@ export const PLUGIN_HOOKS = [
     dsh: [{ event: 'Stop' }],
     agy: [{ event: 'Stop' }],
   },
+  {
+    // agy runs PreInvocation before every model call; the dispatcher answers
+    // only a turn's first one (invocationNum 0).
+    id: 'plugins-prompt',
+    script: 'utils/plugins/dispatch.js',
+    args: ['--event', 'prompt'],
+    timeout: 10,
+    claude: [{ event: 'UserPromptSubmit' }],
+    codex: [{ event: 'UserPromptSubmit' }],
+    dsh: [{ event: 'UserPromptSubmit' }],
+    agy: [{ event: 'PreInvocation' }],
+  },
 ];
 
 /** @type {HookSpec[]} */
