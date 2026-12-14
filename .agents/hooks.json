@@ -115,5 +115,14 @@
         "timeout": 10
       }
     ]
+  },
+  "plugins-prompt": {
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "node ../utils/plugins/dispatch.js --event prompt --harness agy",
+        "timeout": 10
+      }
+    ]
   }
 }

@@ -29,6 +29,11 @@
             "type": "command",
             "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/task_loop.js\" --reset --harness dsh",
             "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PROJECT_DIR}/utils/plugins/dispatch.js\" --event prompt --harness dsh",
+            "timeout": 10
           }
         ]
       }
