@@ -47,9 +47,9 @@ export const PLUGIN_DSH_TOOL_MATCHER =
 /**
  * The fixed entries that run `kyoten plugin` hooks (utils/plugins/dispatch.js),
  * one per plugin event. They go last in HOOKS, so every existing entry keeps
- * its position (Codex keys hook trust by position). agy gets PostToolUse and
- * Stop: how it combines a second PreToolUse handler with the guard is
- * unverified.
+ * its position (Codex keys hook trust by position). agy gets PostToolUse,
+ * Stop, and PreInvocation: how it combines a second PreToolUse handler with
+ * the guard is unverified.
  *
  * @type {HookSpec[]}
  */
@@ -82,6 +82,18 @@ export const PLUGIN_HOOKS = [
     codex: [{ event: 'Stop' }],
     dsh: [{ event: 'Stop' }],
     agy: [{ event: 'Stop' }],
+  },
+  {
+    // agy runs PreInvocation before every model call; the dispatcher answers
+    // only a turn's first one (invocationNum 0).
+    id: 'plugins-prompt',
+    script: 'utils/plugins/dispatch.js',
+    args: ['--event', 'prompt'],
+    timeout: 10,
+    claude: [{ event: 'UserPromptSubmit' }],
+    codex: [{ event: 'UserPromptSubmit' }],
+    dsh: [{ event: 'UserPromptSubmit' }],
+    agy: [{ event: 'PreInvocation' }],
   },
 ];
 

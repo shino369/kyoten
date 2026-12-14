@@ -453,6 +453,162 @@ describe('dispatch', () => {
   });
 });
 
+describe('dispatch on a prompt', () => {
+  /** @param {unknown} answer */
+  const say = (answer) =>
+    `${readStdin}\nfunction main() { process.stdout.write(${JSON.stringify(JSON.stringify(answer))}); }`;
+  const promptInput = { session_id: 's3', prompt: 'hi' };
+
+  test("should add the hooks' context in each harness shape", async () => {
+    addHook('a', {
+      hooks: [{ event: 'prompt', script: say({ context: 'one' }) }],
+    });
+    addHook('b', {
+      hooks: [{ event: 'prompt', script: say({ context: 'two' }) }],
+    });
+    addHook('quiet', {
+      hooks: [{ event: 'prompt', script: readStdin + '\nfunction main() {}' }],
+    });
+    for (const harness of /** @type {const} */ (['claude', 'codex', 'dsh'])) {
+      expect(
+        JSON.parse(
+          /** @type {string} */ (
+            await run({ event: 'prompt', harness, input: promptInput })
+          )
+        )
+      ).toEqual({
+        hookSpecificOutput: {
+          hookEventName: 'UserPromptSubmit',
+          additionalContext: 'one\ntwo',
+        },
+      });
+    }
+    expect(
+      JSON.parse(
+        /** @type {string} */ (
+          await run({
+            event: 'prompt',
+            harness: 'agy',
+            input: { invocationNum: 0 },
+          })
+        )
+      )
+    ).toEqual({
+      injectSteps: [{ systemMessage: { systemMessage: 'one\ntwo' } }],
+    });
+    expect(logLines()).toEqual([]);
+  });
+
+  test("should run agy prompt hooks on a turn's first invocation only", async () => {
+    addHook('rec', { hooks: [{ event: 'prompt', script: recordScript }] });
+    expect(
+      await run({
+        event: 'prompt',
+        harness: 'agy',
+        input: { invocationNum: 1 },
+      })
+    ).toBe('{}');
+    const file = path.join(root, 'plugins', 'hooks', 'rec', 'payload.json');
+    expect(fs.existsSync(file)).toBe(false);
+    expect(await run({ event: 'prompt', input: promptInput })).toBeNull();
+    expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual({
+      event: 'prompt',
+      harness: 'claude',
+      session: 's3',
+      cwd: null,
+      root,
+      raw: promptInput,
+    });
+  });
+
+  test('should log prompt output that is not a context, and cut a long one', async () => {
+    addHook('bad', {
+      hooks: [{ event: 'prompt', script: say({ decision: 'deny' }) }],
+    });
+    addHook('plain', {
+      hooks: [
+        {
+          event: 'prompt',
+          script: `${readStdin}\nfunction main() { process.stdout.write('hello'); }`,
+        },
+      ],
+    });
+    addHook('long', {
+      hooks: [{ event: 'prompt', script: say({ context: 'x'.repeat(9000) }) }],
+    });
+    const output = JSON.parse(
+      /** @type {string} */ (await run({ event: 'prompt', input: promptInput }))
+    );
+    expect(output.hookSpecificOutput.additionalContext).toBe('x'.repeat(4000));
+    expect(logLines()).toEqual([
+      expect.objectContaining({
+        hook: 'bad',
+        problem: 'output',
+        event: 'prompt',
+      }),
+      expect.objectContaining({
+        hook: 'plain',
+        problem: 'output',
+        event: 'prompt',
+      }),
+    ]);
+  });
+
+  test('should ignore empty and whitespace-only prompt context without logging', async () => {
+    addHook('empty', {
+      hooks: [{ event: 'prompt', script: say({ context: '' }) }],
+    });
+    addHook('blank', {
+      hooks: [{ event: 'prompt', script: say({ context: '   \n\t ' }) }],
+    });
+    expect(await run({ event: 'prompt', input: promptInput })).toBeNull();
+    expect(
+      await run({
+        event: 'prompt',
+        harness: 'agy',
+        input: { invocationNum: 0 },
+      })
+    ).toBe('{}');
+    expect(logLines()).toEqual([]);
+  });
+
+  test('should not leave lone surrogates when cutting or forwarding prompt context', async () => {
+    addHook('emoji', {
+      hooks: [
+        {
+          event: 'prompt',
+          script: say({ context: `${'a'.repeat(3999)}🎉rest` }),
+        },
+      ],
+    });
+    addHook('wide', {
+      hooks: [{ event: 'prompt', script: say({ context: '！'.repeat(4005) }) }],
+    });
+    addHook('lone', {
+      hooks: [{ event: 'prompt', script: say({ context: 'ok\uD83Dbad' }) }],
+    });
+    const raw = /** @type {string} */ (
+      await run({ event: 'prompt', input: promptInput })
+    );
+    expect(raw).not.toMatch(/\\ud[89a-f][0-9a-f]{2}/i);
+    const output = JSON.parse(raw);
+    expect(output.hookSpecificOutput.additionalContext).toBe(
+      `${'a'.repeat(3999)}\n${'！'.repeat(4000)}\nok\uFFFDbad`
+    );
+    expect(logLines()).toEqual([]);
+  });
+
+  test('should not let a pre_tool hook deny through a context', async () => {
+    addHook('ctx', {
+      hooks: [{ event: 'pre_tool', script: say({ context: 'x' }) }],
+    });
+    expect(await run({})).toBeNull();
+    expect(logLines()).toEqual([
+      expect.objectContaining({ problem: 'output' }),
+    ]);
+  });
+});
+
 describe('noopOutput', () => {
   test('should print {} only for agy', () => {
     expect(noopOutput('agy')).toBe('{}');

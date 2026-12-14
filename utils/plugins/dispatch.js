@@ -1,16 +1,19 @@
 #!/usr/bin/env node
 /**
  * The one hook entry for `kyoten plugin` hooks:
- * `node utils/plugins/dispatch.js --event pre_tool|post_tool|stop --harness <h>`.
+ * `node utils/plugins/dispatch.js --event pre_tool|post_tool|stop|prompt --harness <h>`.
  * The manifest's `plugins-*` entries (utils/harness/hooks.js) start it; it
  * reads `.kyoten/plugins.json` and each added hook's hook.json at every event,
  * so an edit applies at once, and runs the matching hooks in parallel, each
  * stopped after 5 seconds and settled at that deadline.
  *
  * A hook gets one JSON object on stdin (`event`, `harness`, `session`, `cwd`,
- * `root`, `tool` on tool events, `raw`). Only a `pre_tool` hook may answer,
- * with `{ "decision": "deny", "reason": "…" }`; any deny wins and the reasons
- * are joined. Nothing is ever added to the model's context.
+ * `root`, `tool` on tool events, `raw`). A `pre_tool` hook may answer
+ * `{ "decision": "deny", "reason": "…" }`; any deny wins and the reasons are
+ * joined. A `prompt` hook may answer `{ "context": "…" }` (at most
+ * MAX_CONTEXT characters each); the contexts, joined, are the only text a
+ * plugin adds to the model's context. agy runs prompt hooks on a turn's first
+ * PreInvocation only.
  *
  * Fails open: an error prints nothing (agy: `{}`, as the audit hook does).
  * Headless runs and the reviewer/verifier roles run no plugin hook. A hook
@@ -23,6 +26,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { HOOKS } from '../harness/hooks.js';
 import {
+  agyInjectOutput,
   normalizeHookInput,
   parseHarness,
   toolEvent,
@@ -53,6 +57,8 @@ const STDERR_TAIL = 2000;
 // running can hold them open until the deadline.
 const EXIT_GRACE_MS = 250;
 const TOOL_EVENTS = new Set(['pre_tool', 'post_tool']);
+/** The most one prompt hook adds to the model's context, in characters. */
+export const MAX_CONTEXT = 4000;
 
 /**
  * @typedef {import('./state.js').Harness} Harness
@@ -162,6 +168,46 @@ function denyReason(stdout) {
 }
 
 /**
+ * Trim a string to at most `max` UTF-16 code units without splitting a
+ * surrogate pair or keeping lone surrogates that strict JSON parsers reject.
+ *
+ * @param {string} text
+ * @param {number} max
+ * @returns {string}
+ */
+function truncateContext(text, max) {
+  let out = text.slice(0, max);
+  if (
+    text.length > max &&
+    out.charCodeAt(max - 1) >= 0xd800 &&
+    out.charCodeAt(max - 1) <= 0xdbff
+  ) {
+    out = out.slice(0, -1);
+  }
+  return out.replace(
+    /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g,
+    '\uFFFD'
+  );
+}
+
+/**
+ * The context in a `prompt` hook's answer, or null when it is not one.
+ *
+ * @param {string} stdout
+ * @returns {string | null}
+ */
+function promptContext(stdout) {
+  try {
+    const answer = JSON.parse(stdout);
+    return typeof answer?.context === 'string'
+      ? truncateContext(answer.context, MAX_CONTEXT)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Append problems to `logs/<YYYYMMDD>/plugins.jsonl`; logging never fails
  * the dispatcher.
  *
@@ -222,6 +268,14 @@ export async function dispatch({
   const normalized = normalizeHookInput(input, harness);
   if (quietRun(env, normalized.agent_type)) return noop;
   if (!wiredEvents(harness, specs).has(event)) return noop;
+  if (
+    event === 'prompt' &&
+    harness === 'agy' &&
+    typeof normalized.invocationNum === 'number' &&
+    normalized.invocationNum !== 0
+  ) {
+    return noop;
+  }
   /** @type {Record<string, unknown>[]} */
   const logs = [];
   const base = { at: now.toISOString(), harness, event };
@@ -294,6 +348,8 @@ export async function dispatch({
 
   /** @type {string[]} */
   const reasons = [];
+  /** @type {string[]} */
+  const contexts = [];
   for (const { hook, result } of await Promise.all(runs)) {
     const stderr = redactSecrets(result.stderr.trim());
     const problem = result.error
@@ -315,9 +371,13 @@ export async function dispatch({
       });
       continue;
     }
-    if (event !== 'pre_tool' || result.stdout.trim() === '') continue;
-    const reason = denyReason(result.stdout.trim());
-    if (reason === null) {
+    const answer = result.stdout.trim();
+    if (answer === '' || (event !== 'pre_tool' && event !== 'prompt')) continue;
+    const reason = event === 'pre_tool' ? denyReason(answer) : null;
+    const context = event === 'prompt' ? promptContext(answer) : null;
+    if (context !== null) {
+      if (context.trim()) contexts.push(context);
+    } else if (reason === null) {
       logs.push({
         ...base,
         hook,
@@ -329,6 +389,16 @@ export async function dispatch({
     }
   }
   writeLog(rootDir, now, logs);
+  if (contexts.length > 0) {
+    const text = contexts.join('\n');
+    if (harness === 'agy') return JSON.stringify(agyInjectOutput(text));
+    return JSON.stringify({
+      hookSpecificOutput: {
+        hookEventName: 'UserPromptSubmit',
+        additionalContext: text,
+      },
+    });
+  }
   if (reasons.length === 0) return noop;
   const reason = reasons.join('\n');
   if (harness === 'agy') return JSON.stringify({ decision: 'deny', reason });
