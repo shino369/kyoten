@@ -1469,11 +1469,12 @@ describe('per-agent personas', () => {
     initLocal(source);
     persona(source, 'codex', 'Cool codex.');
     persona(source, 'claude', 'Proud claude.');
-    persona(source, 'ds', 'Same ds.');
+    persona(source, 'dsh', 'Same dsh.');
+    persona(source, 'dscc', 'Fresh dscc.');
     const archive = readArchive(exportAll({ parts: ['personalization'] }).file);
     initLocal(target);
     persona(target, 'claude', 'My own claude.');
-    persona(target, 'ds', 'Same ds.');
+    persona(target, 'dsh', 'Same dsh.');
 
     const p = planImport(target, archive, { include: null, replace: false });
     const lines = formatImport({
@@ -1484,13 +1485,19 @@ describe('per-agent personas', () => {
     });
     applyImport(target, archive, p, { now: NOW, detail: 'x' });
 
-    expect(p.personas).toMatchObject({ set: ['codex'], kept: ['claude'] });
+    expect(p.personas).toMatchObject({
+      set: ['codex', 'dscc'],
+      kept: ['claude'],
+    });
     expect(lines).toContain(
-      '  Agent personas: would set codex; kept claude (yours; --replace overwrites)'
+      '  Agent personas: would set codex, dscc; kept claude (yours; --replace overwrites)'
     );
     const dir = memoryDir(target);
     expect(fs.readFileSync(path.join(dir, 'persona.codex.md'), 'utf-8')).toBe(
       '<!-- note -->\nCool codex.\n'
+    );
+    expect(fs.readFileSync(path.join(dir, 'persona.dscc.md'), 'utf-8')).toBe(
+      '<!-- note -->\nFresh dscc.\n'
     );
     expect(fs.readFileSync(path.join(dir, 'persona.claude.md'), 'utf-8')).toBe(
       '<!-- note -->\nMy own claude.\n'
