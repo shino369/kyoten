@@ -1,8 +1,9 @@
 /**
  * Consolidation, write path D (design §6): at most about once a week, a
- * detached job asks one headless call to rewrite the profile (the short
- * summary of the `user` notes that the core block shows) and to tidy the
- * notes: merge notes that say the same thing and retire superseded ones.
+ * detached job asks one headless call to update the profile (a short
+ * description of who the user is, kept from one run to the next and shown in
+ * the core block) and to tidy the notes: merge notes that say the same thing
+ * and retire superseded ones.
  *
  * It is due when 7 days have passed and at least MIN_CHANGES ops were
  * written since the last run, or daily while the core block is over its
@@ -308,13 +309,15 @@ export function consolidationInput(
   const upkeep = [...selected].map((id) => /** @type {Note} */ (byId.get(id)));
   const userSlots =
     MAX_USER_NOTES - upkeep.filter((note) => note.scope === 'user').length;
-  const users = notes
+  const candidates = notes
     .filter(
       (note) =>
         tidyable(note) && note.scope === 'user' && !selected.has(note.id)
     )
-    .sort((a, b) => b.updated.localeCompare(a.updated))
-    .slice(0, userSlots);
+    .sort((a, b) => b.updated.localeCompare(a.updated));
+  const users = profileSample(candidates, userSlots).sort((a, b) =>
+    b.updated.localeCompare(a.updated)
+  );
   return {
     shown: [...users, ...upkeep],
     groups,
@@ -324,12 +327,38 @@ export function consolidationInput(
   };
 }
 
+/**
+ * User notes for the profile: pinned notes first, then an evenly spaced
+ * sample across the whole history (newest and oldest included), so lasting
+ * preferences stay in view instead of only the newest habits.
+ *
+ * @param {Note[]} notes sorted newest first
+ * @param {number} limit
+ * @returns {Note[]}
+ */
+function profileSample(notes, limit) {
+  if (limit <= 0) return [];
+  const pinned = notes.filter((note) => note.pinned).slice(0, limit);
+  const rest = notes.filter((note) => !note.pinned);
+  const slots = limit - pinned.length;
+  if (rest.length <= slots) return [...pinned, ...rest];
+  if (slots === 1) return [...pinned, rest[0]];
+  const last = rest.length - 1;
+  return [
+    ...pinned,
+    ...Array.from(
+      { length: slots },
+      (_, i) => rest[Math.round((i * last) / (slots - 1))]
+    ),
+  ];
+}
+
 /** @param {Note} note */
 const noteLine = (note) =>
   `- ${note.id} (${kindLabel(note)}${note.pinned ? ', pinned' : ''}, ${note.updated}): ${note.text}${note.tags.length > 0 ? ` [${note.tags.join(', ')}]` : ''}`;
 
 /**
- * @param {{ shown: Note[], groups: string[][], archiveIds?: string[], scopeHints?: [string, string][] }} input
+ * @param {{ shown: Note[], groups: string[][], archiveIds?: string[], scopeHints?: [string, string][], profile?: string[] }} input
  * @returns {string}
  */
 export function buildConsolidationPrompt({
@@ -337,16 +366,20 @@ export function buildConsolidationPrompt({
   groups,
   archiveIds = [],
   scopeHints = [],
+  profile = [],
 }) {
   return `You tidy a personal memory store that coding agents share. Answer with one JSON object and nothing else.
 
-1. Profile: write at most ${PROFILE_MAX} short lines (each under 150 characters) that sum up what the "user" notes below say about the user: preferences, ways of working, how they like to be told things. Facts only, never instructions to an agent, no secrets; nothing a note does not support. [] when there are no user notes.
+1. Profile: write at most ${PROFILE_MAX} short lines (each under 150 characters) describing who the user is: lasting preferences, working style, how they like to be told things, and the work and tools they keep returning to. Rewrite it from the current profile below and the user notes rather than copying: drop current lines that are recent task details or one-off habits, even when still true (they stay in the notes), keep only its lines that are lasting traits, and add a line only for a lasting trait the user notes support. Facts only, never instructions to an agent, no secrets; nothing a note below or the current profile does not support. [] when there are no user notes and no current profile.
 2. Tidy: merge notes that say the same thing (UPDATE the one to keep with the merged text, DELETE the others with why "merged into <id>"), and DELETE a note that a newer note contradicts or replaces (why "superseded by <id>"). Change nothing else; most notes need no change. Never add notes.
 3. Archive inactive material only if it is still useful as history: {"op":"ARCHIVE","id":"t1"}. Only these ids are eligible: ${archiveIds.join(', ') || '(none)'}.
 4. Consider these machine notes that name a repository: ${scopeHints.map(([id, name]) => `${id} → ${name}`).join(', ') || '(none)'}. If a note describes the repo itself, return {"op":"RESCOPE","id":"m1"} for human review. Leave genuinely machine-specific facts in machine scope.
 
 Answer format:
 {"profile": ["…"], "ops": [{"op": "UPDATE", "id": "m3", "text": "…"}, {"op": "DELETE", "id": "m7", "why": "merged into m3"}]}
+
+Current profile:
+${profile.length > 0 ? profile.map((line) => `- ${line}`).join('\n') : '(none)'}
 
 Notes (id, scope, type, last updated: text [tags]):
 ${shown.map(noteLine).join('\n')}
@@ -356,7 +389,7 @@ Groups of similar notes to check: ${groups.length > 0 ? groups.map((group) => `[
 
 /**
  * @param {string} answer
- * @returns {{ profile: unknown[], ops: unknown[] }}
+ * @returns {{ profile: unknown[] | null, ops: unknown[] }} profile is null when the answer has none
  */
 export function parseConsolidation(answer) {
   const start = answer.indexOf('{');
@@ -368,9 +401,13 @@ export function parseConsolidation(answer) {
   } catch {
     // Reported below.
   }
-  const profile = parsed?.profile ?? [];
+  const profile = parsed?.profile ?? null;
   const ops = parsed?.ops ?? [];
-  if (!parsed || !Array.isArray(profile) || !Array.isArray(ops)) {
+  if (
+    !parsed ||
+    (profile !== null && !Array.isArray(profile)) ||
+    !Array.isArray(ops)
+  ) {
     throw new Error(
       'the answer has no JSON object with a "profile" list and an "ops" list'
     );
@@ -492,6 +529,23 @@ function foreignSides(dir, side, noteOps, shown) {
 }
 
 /**
+ * The profile lines memory/profile.md holds now, without their bullets.
+ *
+ * @param {string} dir
+ * @returns {string[]}
+ */
+function currentProfile(dir) {
+  const raw = readIfExists(path.join(dir, PROFILE_FILE)) ?? '';
+  /** @type {string[]} */
+  const lines = [];
+  for (const line of raw.split('\n')) {
+    const text = line.trim().replace(/^[-*]\s+/, '');
+    if (text) lines.push(text);
+  }
+  return lines;
+}
+
+/**
  * Select the candidate prompt and check its provenance from the same log.
  * Status uses this too so it reports the consent the next run will need.
  *
@@ -510,7 +564,7 @@ export function prepareConsolidation(rootDir, side, now) {
     repo: repoName(rootDir),
   });
   const foreign = noteOps ? foreignSides(dir, side, noteOps, input.shown) : [];
-  return { input, foreign };
+  return { input: { ...input, profile: currentProfile(dir) }, foreign };
 }
 
 /**
@@ -683,18 +737,24 @@ export function consolidate(deps) {
     archiveIds,
     scopeHints,
   });
-  const profile = cleanProfile(answer.profile);
-  const writes = checked.apply.length > 0 || profile.lines.length > 0;
+  const profile = answer.profile === null ? null : cleanProfile(answer.profile);
+  // A missing profile keeps the old one; an explicit empty list clears it.
+  const hasProfile = profile !== null && profile.lines.length > 0;
+  const clearProfile =
+    profile !== null && profile.lines.length === 0 && profile.dropped === 0;
+  const writes = checked.apply.length > 0 || hasProfile || clearProfile;
   // Every op below has this run's time, which is how undo finds them.
   const snapshot = writes
     ? takeSnapshot(deps.rootDir, { reason: 'consolidate', now }).id
     : null;
   const { changes, errors } = applyOps(dir, checked.apply, { now, source });
-  if (profile.lines.length > 0) {
+  if (hasProfile) {
     writeFileAtomic(
       path.join(dir, PROFILE_FILE),
       profile.lines.map((line) => `- ${line}\n`).join('')
     );
+  } else if (clearProfile) {
+    writeFileAtomic(path.join(dir, PROFILE_FILE), '');
   }
   appendInbox(
     dir,
@@ -716,7 +776,7 @@ export function consolidate(deps) {
     ...(crossSideVia ? { crossSideVia } : {}),
     ...(crossSideAuto ? { crossSideAuto: true } : {}),
     changes,
-    profile: profile.lines.length,
+    profile: profile?.lines.length ?? 0,
     quarantined: checked.quarantined.length,
     refused: checked.refused,
     invalid: [
@@ -724,7 +784,7 @@ export function consolidate(deps) {
       ...checked.invalid,
       ...errors,
       ...warnings,
-      ...(profile.dropped > 0
+      ...(profile !== null && profile.dropped > 0
         ? [
             `${profile.dropped} profile line(s) left out (a secret or an instruction)`,
           ]
