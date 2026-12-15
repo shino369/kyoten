@@ -570,8 +570,8 @@ describe('per-agent personas', () => {
   test.each([
     ['claude', 'claude'],
     ['codex', 'codex'],
-    ['dsh', 'ds'],
-    ['dscc', 'ds'],
+    ['dsh', 'dsh'],
+    ['dscc', 'dscc'],
     ['agy', 'agy'],
   ])('should map the agent %s to the persona file key %s', (agent, key) => {
     expect(personaKeyFor(agent)).toBe(key);
@@ -580,7 +580,7 @@ describe('per-agent personas', () => {
     );
   });
 
-  test.each([undefined, '', 'gpt', 'toString', '__proto__'])(
+  test.each([undefined, '', 'ds', 'gpt', 'toString', '__proto__'])(
     'should map %j to no persona',
     (agent) => {
       expect(personaKeyFor(agent)).toBeNull();
@@ -601,20 +601,22 @@ describe('per-agent personas', () => {
 
   test('should read the text of an agent file and list those that have text', () => {
     fs.writeFileSync(
-      path.join(dir, 'persona.ds.md'),
+      path.join(dir, 'persona.dsh.md'),
       '<!-- n -->\n# Hi\nThere\n'
     );
+    fs.writeFileSync(path.join(dir, 'persona.dscc.md'), 'Independent.\n');
     fs.writeFileSync(
       path.join(dir, 'persona.agy.md'),
       '<!-- only a note -->\n'
     );
     fs.writeFileSync(path.join(dir, 'persona.claude.md'), 'Calm.\n');
 
-    expect(readAgentPersona(dir, 'ds')).toBe('Hi\nThere');
+    expect(readAgentPersona(dir, 'dsh')).toBe('Hi\nThere');
+    expect(readAgentPersona(dir, 'dscc')).toBe('Independent.');
     expect(readAgentPersona(dir, 'agy')).toBeNull();
     expect(readAgentPersona(dir, 'codex')).toBeNull();
-    expect(listAgentPersonas(dir)).toEqual(['claude', 'ds']);
-    expect(PERSONA_KEYS).toEqual(['claude', 'codex', 'ds', 'agy']);
+    expect(listAgentPersonas(dir)).toEqual(['claude', 'dsh', 'dscc']);
+    expect(PERSONA_KEYS).toEqual(['claude', 'codex', 'dsh', 'dscc', 'agy']);
   });
 
   test('should combine the agent persona with the default settings', () => {
@@ -625,7 +627,8 @@ describe('per-agent personas', () => {
       persona: 'Own.',
       language: 'English',
     });
-    expect(agentPersonalization(dir, 'ds')).toBeNull();
+    expect(agentPersonalization(dir, 'dsh')).toBeNull();
+    expect(agentPersonalization(dir, 'dscc')).toBeNull();
     expect(agentPersonalization(dir, null)).toBeNull();
   });
 
@@ -634,11 +637,11 @@ describe('per-agent personas', () => {
       path.join(dir, 'persona.codex.md'),
       `${'x'.repeat(2000)}\n`
     );
-    fs.writeFileSync(path.join(dir, 'persona.ds.md'), 'Own.\n');
+    fs.writeFileSync(path.join(dir, 'persona.dsh.md'), 'Own.\n');
     expect(agentPersonalization(dir, 'codex')).toBeNull();
 
     fs.writeFileSync(path.join(dir, PERSONALIZATION_FILE), '{bad');
 
-    expect(agentPersonalization(dir, 'ds')).toBeNull();
+    expect(agentPersonalization(dir, 'dsh')).toBeNull();
   });
 });

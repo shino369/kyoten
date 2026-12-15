@@ -481,8 +481,8 @@ one-line notice. Rules for agents: AGENTS.md §13.
   is paused. Run `pnpm memory personalize --on` and start a new session to load the saved settings
   again. `pnpm memory status` shows both the personalization and automatic saving states.
 - **Per-agent personas.** Each agent kyoten starts can have its own persona:
-  `pnpm memory personalize --for <claude|codex|ds|agy> --persona "…"` (or `--persona-file`) writes
-  `memory/persona.<agent>.md` (`ds` serves dsh and dscc), in the format of `memory/persona.md`.
+  `pnpm memory personalize --for <claude|codex|dsh|dscc|agy> --persona "…"` (or `--persona-file`) writes
+  `memory/persona.<agent>.md` (`dsh` and `dscc` are independent), in the format of `memory/persona.md`.
   Only the persona differs: the call-me, language, tone, and other settings stay the default
   ones, and the same 1,500-character limit applies to the whole. `--for` also takes `--show`,
   `--compact [--dry-run]`, and `--audit` (same checks and agent choice as the default persona),
@@ -491,7 +491,7 @@ undo` restores it). kyoten sets `KYOTEN_AGENT=<claude|codex|dsh|dscc|agy>` in th
   environment, and the hook reads it, so no shared file is rewritten at launch and a second
   session of another agent in the same home is unaffected. When the variable is missing, or names
   an agent of another harness (inherited from a parent agent), the hook uses its `--harness`
-  (`claude`, `codex`, `dsh` → `ds`, `agy`). Codex needs this: its TUI connects to a shared
+  (`claude`, `codex`, `dsh`, `agy`). Codex needs this: its TUI connects to a shared
   app-server daemon by default, and hooks inherit the daemon's environment, not kyoten's, so
   `KYOTEN_AGENT` never reaches them. At SessionStart, when personalization
   is on and the agent's file exists, every harness gets the core block with that persona in place
@@ -598,7 +598,7 @@ undo` restores it). kyoten sets `KYOTEN_AGENT=<claude|codex|dsh|dscc|agy>` in th
 - **Export and import** (`pnpm memory export` / `import`): one `.tar.gz` with a checksummed
   manifest, validated (paths, entry types, checksums) before anything is written; imports merge
   and take a snapshot first. The personalization part carries the per-agent personas
-  (`memory/persona.<claude|codex|ds|agy>.md`); an import sets only the missing ones (`--replace`
+  (`memory/persona.<claude|codex|dsh|dscc|agy>.md`); an import sets only the missing ones (`--replace`
   overwrites, `--dry-run` lists them), and older archives without them still import.
 
 ## The quality loop (code tasks)

@@ -1838,12 +1838,18 @@ describe('core', () => {
   test('should print an agent persona with --for', () => {
     run(['init']);
     run(['personalize', '--persona', 'Default voice.']);
-    run(['personalize', '--for', 'ds', '--persona', 'Plain voice.']);
+    run(['personalize', '--for', 'dsh', '--persona', 'Dsh voice.']);
+    run(['personalize', '--for', 'dscc', '--persona', 'Dscc voice.']);
 
-    const { out } = run(['core', '--for', 'ds']);
+    const { out: dshOut } = run(['core', '--for', 'dsh']);
+    const { out: dsccOut } = run(['core', '--for', 'dscc']);
 
-    expect(out).toContain('Plain voice.');
-    expect(out).not.toContain('Default voice.');
+    expect(dshOut).toContain('Dsh voice.');
+    expect(dshOut).not.toContain('Dscc voice.');
+    expect(dshOut).not.toContain('Default voice.');
+    expect(dsccOut).toContain('Dscc voice.');
+    expect(dsccOut).not.toContain('Dsh voice.');
+    expect(dsccOut).not.toContain('Default voice.');
     expect(run(['core']).out).toContain('Default voice.');
   });
 
@@ -1859,11 +1865,11 @@ describe('core', () => {
 
   test('should drop the persona with --for while personalization is off', () => {
     run(['init']);
-    run(['personalize', '--for', 'ds', '--persona', 'Plain voice.']);
+    run(['personalize', '--for', 'dsh', '--persona', 'Plain voice.']);
     run(['personalize', '--off']);
 
-    expect(run(['core', '--for', 'ds']).out).not.toContain('Plain voice.');
-    expect(runJson(['core', '--for', 'ds']).persona).toBe('off');
+    expect(run(['core', '--for', 'dsh']).out).not.toContain('Plain voice.');
+    expect(runJson(['core', '--for', 'dsh']).persona).toBe('off');
     expect(runJson(['core']).persona).toBe('off');
   });
 
@@ -1920,7 +1926,7 @@ describe('core', () => {
   });
 
   test('should refuse --for on another command and --compact on core', () => {
-    expect(() => run(['list', '--for', 'ds'])).toThrow(
+    expect(() => run(['list', '--for', 'dsh'])).toThrow(
       /--for is only supported on personalize and core/
     );
     expect(() => run(['core', '--compact'])).toThrow(
@@ -3534,21 +3540,33 @@ describe('personalize --for (per-agent personas)', () => {
     const set = run([
       'personalize',
       '--for',
-      'ds',
+      'dsh',
       '--persona',
       'Plain voice.',
     ]);
-    const shown = run(['personalize', '--for', 'ds']);
+    const shown = run(['personalize', '--for', 'dsh']);
+    const setDscc = run([
+      'personalize',
+      '--for',
+      'dscc',
+      '--persona',
+      'Dscc voice.',
+    ]);
 
-    expect(set.out).toContain('Saved the ds persona (memory/persona.ds.md)');
+    expect(set.out).toContain('Saved the dsh persona (memory/persona.dsh.md)');
     expect(set.out).toContain('Plain voice.');
     expect(set.out).toContain('- Language: English');
-    expect(shown.out).toContain('The ds persona (memory/persona.ds.md)');
+    expect(shown.out).toContain('The dsh persona (memory/persona.dsh.md)');
     expect(shown.out).toContain('Plain voice.');
-    expect(fs.readFileSync(agentFile('ds'), 'utf-8')).toBe('Plain voice.\n');
+    expect(setDscc.out).toContain(
+      'Saved the dscc persona (memory/persona.dscc.md)'
+    );
+    expect(fs.readFileSync(agentFile('dsh'), 'utf-8')).toBe('Plain voice.\n');
+    expect(fs.readFileSync(agentFile('dscc'), 'utf-8')).toBe('Dscc voice.\n');
     expect(read('memory/personalization.json')).toBe(defaults);
     expect(coreBlock()).toBe(core);
     expect(coreBlock()).not.toContain('Plain voice.');
+    expect(coreBlock()).not.toContain('Dscc voice.');
   });
 
   test('should keep the comments of the file when the persona changes', () => {
@@ -3593,7 +3611,7 @@ describe('personalize --for (per-agent personas)', () => {
 
   test('should say when an agent has no persona and when personalization is off', () => {
     expect(run(['personalize', '--for', 'agy']).out).toMatch(
-      /No agy persona: its agents use the default persona/
+      /No agy persona: agy uses the default persona/
     );
     run(['personalize', '--for', 'agy', '--persona', 'Calm.']);
     run(['personalize', '--off']);
@@ -3617,20 +3635,20 @@ describe('personalize --for (per-agent personas)', () => {
 
   test('should refuse a persona over the budget with the compact fix for the agent', () => {
     expect(() =>
-      run(['personalize', '--for', 'ds', '--persona', long])
+      run(['personalize', '--for', 'dsh', '--persona', long])
     ).toThrow(/Fix: add --compact to the same command/);
     const file = path.join(tmp, 'long.md');
     fs.writeFileSync(file, long);
     expect(() =>
-      run(['personalize', '--for', 'ds', '--persona-file', file], {
+      run(['personalize', '--for', 'dsh', '--persona-file', file], {
         cwd: tmp,
       })
     ).toThrow(
       new RegExp(
-        `Fix: pnpm memory personalize --for ds --persona-file ${file.replace(/[\\/.]/g, '\\$&')} --compact`
+        `Fix: pnpm memory personalize --for dsh --persona-file ${file.replace(/[\\/.]/g, '\\$&')} --compact`
       )
     );
-    expect(fs.existsSync(agentFile('ds'))).toBe(false);
+    expect(fs.existsSync(agentFile('dsh'))).toBe(false);
   });
 
   test('should name a file with a Windows short-name ~ in the compact fix', () => {
@@ -3639,13 +3657,13 @@ describe('personalize --for (per-agent personas)', () => {
 
     expect(() =>
       run(
-        ['personalize', '--for', 'ds', '--persona-file', 'RUNNER~1/long.md'],
+        ['personalize', '--for', 'dsh', '--persona-file', 'RUNNER~1/long.md'],
         {
           cwd: tmp,
         }
       )
     ).toThrow(
-      /Fix: pnpm memory personalize --for ds --persona-file RUNNER~1\/long\.md --compact/
+      /Fix: pnpm memory personalize --for dsh --persona-file RUNNER~1\/long\.md --compact/
     );
   });
 
@@ -3653,7 +3671,7 @@ describe('personalize --for (per-agent personas)', () => {
     fs.writeFileSync(path.join(tmp, '~long.md'), long);
 
     expect(() =>
-      run(['personalize', '--for', 'ds', '--persona-file', '~long.md'], {
+      run(['personalize', '--for', 'dsh', '--persona-file', '~long.md'], {
         cwd: tmp,
       })
     ).toThrow(/Fix: add --compact to the same command/);
@@ -3663,39 +3681,43 @@ describe('personalize --for (per-agent personas)', () => {
     run(['personalize', '--extra', 'e'.repeat(1300)]);
 
     expect(() =>
-      run(['personalize', '--for', 'ds', '--persona', 'p'.repeat(300)])
+      run(['personalize', '--for', 'dsh', '--persona', 'p'.repeat(300)])
     ).toThrow(/limit is 1500/);
   });
 
   test('should refuse a secret', () => {
     expect(() =>
-      run(['personalize', '--for', 'ds', '--persona', `token ${SECRET}`])
+      run(['personalize', '--for', 'dsh', '--persona', `token ${SECRET}`])
     ).toThrow(/secret/);
-    expect(fs.existsSync(agentFile('ds'))).toBe(false);
+    expect(fs.existsSync(agentFile('dsh'))).toBe(false);
   });
 
   test.each([
     [
       ['--for', 'gpt'],
-      /--for takes one of claude, codex, ds, agy \(got "gpt"\)/,
+      /--for takes one of claude, codex, dsh, dscc, agy \(got "gpt"\)/,
     ],
-    [['--for', 'ds', '--tone', 'calm'], /--for sets only the persona/],
-    [['--for', 'ds', '--preset', 'concise'], /--for sets only the persona/],
-    [['--for', 'ds', '--presets'], /--for sets only the persona/],
-    [['--for', 'ds', '--persona', ' '], /An empty persona.*--for ds --reset/],
-    [['--for', 'ds', '--reset', '--persona', 'x'], /--for --reset by itself/],
-    [['--for', 'ds', '--reset', '--show'], /--for --reset by itself/],
-    [['--for', 'ds', '--on'], /--on or --off by itself/],
-    [['--for', 'ds', '--agent', 'codex'], /--agent requires/],
-    [['--for', 'ds', '--dry-run'], /--dry-run requires --compact/],
-    [['--for', 'ds', '--reset', '--compact'], /persona only/],
-    [['--for', 'ds', '--persona-file', '/none.md'], /Cannot read/],
+    [
+      ['--for', 'ds'],
+      /--for takes one of claude, codex, dsh, dscc, agy \(got "ds"\)/,
+    ],
+    [['--for', 'dsh', '--tone', 'calm'], /--for sets only the persona/],
+    [['--for', 'dsh', '--preset', 'concise'], /--for sets only the persona/],
+    [['--for', 'dsh', '--presets'], /--for sets only the persona/],
+    [['--for', 'dsh', '--persona', ' '], /An empty persona.*--for dsh --reset/],
+    [['--for', 'dsh', '--reset', '--persona', 'x'], /--for --reset by itself/],
+    [['--for', 'dsh', '--reset', '--show'], /--for --reset by itself/],
+    [['--for', 'dsh', '--on'], /--on or --off by itself/],
+    [['--for', 'dsh', '--agent', 'codex'], /--agent requires/],
+    [['--for', 'dsh', '--dry-run'], /--dry-run requires --compact/],
+    [['--for', 'dsh', '--reset', '--compact'], /persona only/],
+    [['--for', 'dsh', '--persona-file', '/none.md'], /Cannot read/],
   ])('should refuse personalize %j', (args, message) => {
     expect(() => run(['personalize', ...args])).toThrow(message);
   });
 
   test('should refuse --for and --agent on unsupported commands', () => {
-    expect(() => run(['list', '--for', 'ds'])).toThrow(
+    expect(() => run(['list', '--for', 'dsh'])).toThrow(
       /--for is only supported on personalize and core/
     );
     expect(() => run(['list', '--agent', 'codex'])).toThrow(
@@ -3707,11 +3729,12 @@ describe('personalize --for (per-agent personas)', () => {
     expect(run([]).out).toContain('Agent personas: none');
     expect(runJson([]).agentPersonas).toEqual([]);
 
-    run(['personalize', '--for', 'ds', '--persona', 'Plain.']);
+    run(['personalize', '--for', 'dscc', '--persona', 'Dscc.']);
+    run(['personalize', '--for', 'dsh', '--persona', 'Plain.']);
     run(['personalize', '--for', 'claude', '--persona', 'Calm.']);
 
-    expect(run([]).out).toContain('Agent personas: claude, ds (kyoten;');
-    expect(runJson([]).agentPersonas).toEqual(['claude', 'ds']);
+    expect(run([]).out).toContain('Agent personas: claude, dsh, dscc (kyoten;');
+    expect(runJson([]).agentPersonas).toEqual(['claude', 'dsh', 'dscc']);
   });
 
   test('should audit an agent persona file with the same findings', () => {
@@ -3749,25 +3772,25 @@ describe('personalize --for (per-agent personas)', () => {
     run(['personalize', '--persona', 'Default voice.']);
 
     expect(() =>
-      run(['personalize', '--for', 'ds', '--audit'], { runAgent: fakeAgent() })
+      run(['personalize', '--for', 'dsh', '--audit'], { runAgent: fakeAgent() })
     ).toThrow(/no persona text/i);
   });
 
   test('should compact an agent persona, touch nothing else, and undo it', () => {
     const runAgent = fakeAgent();
     run(['personalize', '--persona', 'Default voice.']);
-    fs.writeFileSync(agentFile('ds'), `<!-- Kept -->\n${long}\n`);
+    fs.writeFileSync(agentFile('dsh'), `<!-- Kept -->\n${long}\n`);
     const defaults = read('memory/personalization.json');
     const core = coreBlock();
 
-    const { code, out } = run(['personalize', '--for', 'ds', '--compact'], {
+    const { code, out } = run(['personalize', '--for', 'dsh', '--compact'], {
       runAgent,
     });
 
     expect(code).toBe(0);
-    expect(out).toMatch(/Written: memory\/persona\.ds\.md \(snapshot /);
+    expect(out).toMatch(/Written: memory\/persona\.dsh\.md \(snapshot /);
     expect(out).not.toContain('personalization.json');
-    const written = fs.readFileSync(agentFile('ds'), 'utf-8');
+    const written = fs.readFileSync(agentFile('dsh'), 'utf-8');
     expect(written).toMatch(/^<!-- Kept -->/);
     expect(written).toContain(`${short}\n`);
     expect(written).not.toContain('xxxx');
@@ -3776,8 +3799,8 @@ describe('personalize --for (per-agent personas)', () => {
 
     const undone = run(['undo']);
 
-    expect(undone.out).toMatch(/Undid the ds persona change/);
-    expect(fs.readFileSync(agentFile('ds'), 'utf-8')).toBe(
+    expect(undone.out).toMatch(/Undid the dsh persona change/);
+    expect(fs.readFileSync(agentFile('dsh'), 'utf-8')).toBe(
       `<!-- Kept -->\n${long}\n`
     );
   });
@@ -3824,66 +3847,66 @@ describe('personalize --for (per-agent personas)', () => {
     });
 
     const { code, out } = run(
-      ['personalize', '--for', 'ds', '--compact', '--persona', long],
+      ['personalize', '--for', 'dsh', '--compact', '--persona', long],
       { runAgent }
     );
 
     expect(code).toBe(1);
     expect(out).toContain('Not written');
-    expect(fs.existsSync(agentFile('ds'))).toBe(false);
+    expect(fs.existsSync(agentFile('dsh'))).toBe(false);
   });
 
   test('should refuse to apply when the agent file changed during compaction', () => {
     fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(agentFile('ds'), `${long}\n`);
+    fs.writeFileSync(agentFile('dsh'), `${long}\n`);
     const base = fakeAgent();
     const runAgent = vi.fn((/** @type {any} */ input) => {
       const result = base(input);
       if (input.prompt?.startsWith('You shorten')) {
-        fs.writeFileSync(agentFile('ds'), 'Edited meanwhile.\n');
+        fs.writeFileSync(agentFile('dsh'), 'Edited meanwhile.\n');
       }
       return result;
     });
 
     expect(() =>
-      run(['personalize', '--for', 'ds', '--compact'], { runAgent })
-    ).toThrow(/persona\.ds\.md changed during compaction/);
+      run(['personalize', '--for', 'dsh', '--compact'], { runAgent })
+    ).toThrow(/persona\.dsh\.md changed during compaction/);
   });
 
   test('should reset an agent persona to the trash and undo it', () => {
-    run(['personalize', '--for', 'ds', '--persona', 'Plain voice.']);
+    run(['personalize', '--for', 'dscc', '--persona', 'Plain voice.']);
     run(['personalize', '--for', 'claude', '--persona', 'Calm.']);
 
-    const { out } = run(['personalize', '--for', 'ds', '--reset']);
+    const { out } = run(['personalize', '--for', 'dscc', '--reset']);
 
-    expect(out).toMatch(/Removed the ds persona/);
-    expect(fs.existsSync(agentFile('ds'))).toBe(false);
+    expect(out).toMatch(/Removed the dscc persona/);
+    expect(fs.existsSync(agentFile('dscc'))).toBe(false);
     expect(fs.existsSync(agentFile('claude'))).toBe(true);
     const trash = path.join(root, 'tasks', '.trash');
     const [batch] = fs.readdirSync(trash);
     expect(
       fs.readFileSync(
-        path.join(trash, batch, 'workspace', 'memory', 'persona.ds.md'),
+        path.join(trash, batch, 'workspace', 'memory', 'persona.dscc.md'),
         'utf-8'
       )
     ).toBe('Plain voice.\n');
 
-    expect(run(['undo']).out).toMatch(/Undid the ds persona change/);
-    expect(fs.readFileSync(agentFile('ds'), 'utf-8')).toBe('Plain voice.\n');
+    expect(run(['undo']).out).toMatch(/Undid the dscc persona change/);
+    expect(fs.readFileSync(agentFile('dscc'), 'utf-8')).toBe('Plain voice.\n');
     expect(fs.readFileSync(agentFile('claude'), 'utf-8')).toBe('Calm.\n');
   });
 
   test('should print json for reset and tell when there is nothing to reset', () => {
-    expect(run(['personalize', '--for', 'ds', '--reset']).out).toMatch(
-      /No ds persona.*nothing to reset/
+    expect(run(['personalize', '--for', 'dsh', '--reset']).out).toMatch(
+      /No dsh persona.*nothing to reset/
     );
-    run(['personalize', '--for', 'ds', '--persona', 'Plain voice.']);
+    run(['personalize', '--for', 'dsh', '--persona', 'Plain voice.']);
 
-    const reset = runJson(['personalize', '--for', 'ds', '--reset']);
+    const reset = runJson(['personalize', '--for', 'dsh', '--reset']);
 
-    expect(reset).toMatchObject({ for: 'ds', removed: true });
-    expect(runJson(['personalize', '--for', 'ds', '--reset'])).toEqual({
-      for: 'ds',
+    expect(reset).toMatchObject({ for: 'dsh', removed: true });
+    expect(runJson(['personalize', '--for', 'dsh', '--reset'])).toEqual({
+      for: 'dsh',
       removed: false,
     });
   });

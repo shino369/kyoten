@@ -184,7 +184,7 @@ Status
                                 an older AGENTS.local.md's instructions there and the old
                                 AGENTS.local.md and CLAUDE.local.md to tasks/.trash/;
                                 applies memory/persona.md when you keep one
-  core [--for claude|codex|ds|agy]
+  core [--for claude|codex|dsh|dscc|agy]
                                 Print the block the memory hook injects at session start
                                 (instructions, one persona, memory); --for shows the block
                                 that agent gets with its own persona
@@ -274,9 +274,9 @@ Settings
                                 memory/persona.md or the stored persona when no source
                                 flag is given. --agent codex requires zero configured
                                 MCP servers
-  personalize --for claude|codex|ds|agy [--show | --reset]
+  personalize --for claude|codex|dsh|dscc|agy [--show | --reset]
       [--persona … | --persona-file <file.md>] [--compact [--dry-run] | --audit]
-                                One persona per agent (ds: dsh and dscc; KYOTEN_AGENT,
+                                One persona per agent (KYOTEN_AGENT,
                                 else the hook's harness), kept in
                                 memory/persona.<agent>.md, with the same limit, audit,
                                 and --agent as the default persona. The

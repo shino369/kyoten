@@ -307,9 +307,9 @@ kyoten update                # finishes the install and setup
 
 ## Per-agent personas
 
-Each agent can talk in its own voice. `kyoten run memory personalize --for <claude|codex|ds|agy>
+Each agent can talk in its own voice. `kyoten run memory personalize --for <claude|codex|dsh|dscc|agy>
 --persona "…"` (or `--persona-file "$PWD/persona.md"`) writes `memory/persona.<agent>.md` in the
-home; `ds` is shared by `dsh` and `dscc`. kyoten starts every agent with `KYOTEN_AGENT=<agent>`,
+home. kyoten starts every agent with `KYOTEN_AGENT=<agent>`,
 and the memory hook applies that agent's file at session start (and names it on each prompt).
 Without the variable (Codex hooks run in its shared app-server daemon, which kyoten did not start,
 or an agent started without kyoten), the hook uses the file of the harness it runs in.
