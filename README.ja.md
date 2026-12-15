@@ -241,14 +241,34 @@ pnpm memory export                  # checksummed .tar.gz backup; restore via im
 | `transparent-background` | `creative` | 単色背景画像をきれいなエッジの透過 PNG に変換（残存ピクセル除去・再着色にも対応）。                                                                                                                                            |
 | `game-image-extraction`  | `creative` | Unity (`*_Data`/Addressables) および吉里吉里 2/Z (`.xp3`) ゲーム画像の抽出・変換・メタデータ検証。                                                                                                                             |
 | `psd-flats-cleanup`      | `creative` | レイヤー付き 8-bit RGB PSD の下塗り（ベタ塗り）を線画に沿って整形し、編集可能な PSD コピーとレビュー PNG を出力。作：[staryume](https://github.com/staryume) ([Coloring Helper](https://github.com/staryume/ColoringHelper))。 |
-| `live2d-from-image`      | `creative` | 1 枚のキャラクターイラストやパーツ分割スプライトから、See-through + PSD2Live で Live2D Cubism v5 モデル (`.moc3`、VTube Studio、WebGL、GIF) を生成。                                                                           |
 | `japanese-tts`           | `creative` | `speech.cpp` 上でのローカル日本語 TTS（表現力重視の Drama-3-Japanese / 高速・軽量・MIT の Irodori-TTS に対応、ささやき ASMR や音声クローンも網羅）。                                                                           |
 
-オプトインのフックプラグイン (`hooks/*` — `pnpm plugin add --url shino369/kyoten-skills --hook <name>` で導入し、`pnpm plugin run <name> …` で操作):
+#### 🎭 Live2D From Image（[shino369/live2d-from-image](https://github.com/shino369/live2d-from-image)、MIT）
 
-| フック         | カテゴリ | 概要                                                                                                                                                                                      |
-| -------------- | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `kyoten-voice` | `hooks`  | ローカルの Drama-3-Japanese でエージェントの日本語返答（および任意の作業中進捗メモ）を読み上げ。感情タグ付け（Jev / Haiku / Luna / Hydrogen）、ASR 品質検証、サンプル音声取り込みに対応。 |
+`kyoten-skills` から独立したリポジトリに移りました。[ライブデモ](https://shino369.github.io/live2d-from-image/) も公開しています。
+
+| スキル              | カテゴリ   | 概要                                                                                                                                                 |
+| ------------------- | ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `live2d-from-image` | `creative` | 1 枚のキャラクターイラストやパーツ分割スプライトから、See-through + PSD2Live で Live2D Cubism v5 モデル (`.moc3`、VTube Studio、WebGL、GIF) を生成。 |
+
+`skills-lock.json` を変更せずにローカル導入するには:
+
+```bash
+pnpm plugin add --url shino369/live2d-from-image --skill live2d-from-image
+```
+
+#### 🎙️ 音声・デスクトップアバター（[shino369/echan](https://github.com/shino369/echan)、MIT）
+
+フックプラグイン `kyoten-voice` は非推奨になりました。代わりに `echan` を使ってください。エージェントの日本語返答をローカルで読み上げ（Drama-3-Japanese または Irodori-TTS）、リップシンク・セリフ枠・作業へのリアクションを備えた透過・常時最前面の Live2D デスクトップアバターを表示します。音声とアバターは個別にオン・オフできます。プラグインは `echan` のフックとスキルをまとめて追加します:
+
+```bash
+pnpm plugin add --url shino369/echan --hook echan --skill echan
+pnpm plugin run echan setup --clone <dir>   # 既存のクローン、またはクローン先
+pnpm plugin run echan fetch                 # E-chan モデル（assets.json で検証）
+pnpm plugin run echan voice on              # および/または avatar on
+```
+
+コードは MIT ライセンスです。E-chan のモデルとアートワークは個人・非商用利用のみです。詳細は [echan の README](https://github.com/shino369/echan#kyoten-のフックとスキル) を参照してください。
 
 #### 🌐 ブラウザ・Web
 

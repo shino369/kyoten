@@ -252,14 +252,34 @@ Opt-in (`creative/*`, not included in `skills-lock.json` — install locally wit
 | `transparent-background` | `creative` | Flat-background image → transparent PNG with clean edges; specks and recolour.                                                                                                                                  |
 | `game-image-extraction`  | `creative` | Extract, convert, and verify Unity (`*_Data`/Addressables) and KiriKiri2/Z (`.xp3`) art.                                                                                                                        |
 | `psd-flats-cleanup`      | `creative` | Clean up rough flats in a layered 8-bit RGB PSD to follow lineart (editable PSD copy + review PNG). By [staryume](https://github.com/staryume) ([Coloring Helper](https://github.com/staryume/ColoringHelper)). |
-| `live2d-from-image`      | `creative` | Turn character illustrations or sprite parts into Live2D Cubism v5 models (`.moc3`, VTube Studio, WebGL, GIF) via See-through + PSD2Live.                                                                       |
 | `japanese-tts`           | `creative` | Local Japanese TTS on `speech.cpp` with Drama-3-Japanese (expressive anime voices, whispered ASMR) or Irodori-TTS (fast, small, MIT).                                                                           |
 
-Opt-in hook plugins (`hooks/*`, install with `pnpm plugin add --url shino369/kyoten-skills --hook <name>` and manage with `pnpm plugin run <name> …`):
+#### 🎭 Live2D From Image ([shino369/live2d-from-image](https://github.com/shino369/live2d-from-image), MIT)
 
-| Hook           | Category | What it does                                                                                                                                                                                        |
-| -------------- | -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `kyoten-voice` | `hooks`  | Speaks the agent's Japanese replies (and optional mid-task progress notes) aloud via local Drama-3-Japanese, with emotion tagging (Jev / Haiku / Luna / Hydrogen), ASR QA, and custom voice import. |
+Moved out of `kyoten-skills` into its own repository. Try the [live demo](https://shino369.github.io/live2d-from-image/).
+
+| Skill               | Category   | What it does                                                                                                                              |
+| ------------------- | ---------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `live2d-from-image` | `creative` | Turn character illustrations or sprite parts into Live2D Cubism v5 models (`.moc3`, VTube Studio, WebGL, GIF) via See-through + PSD2Live. |
+
+Install locally without modifying `skills-lock.json`:
+
+```bash
+pnpm plugin add --url shino369/live2d-from-image --skill live2d-from-image
+```
+
+#### 🎙️ Voice & Desktop Avatar ([shino369/echan](https://github.com/shino369/echan), MIT)
+
+The `kyoten-voice` hook plugin is deprecated; use `echan` instead. It speaks the agent's Japanese replies locally (Drama-3-Japanese or Irodori-TTS) and shows a transparent, always-on-top Live2D desktop avatar with lip sync, a dialogue box, and reactions to the agent's work; voice and avatar switch on and off independently. The plugin adds the `echan` hook and skill together:
+
+```bash
+pnpm plugin add --url shino369/echan --hook echan --skill echan
+pnpm plugin run echan setup --clone <dir>   # an existing clone, or where to clone it
+pnpm plugin run echan fetch                 # the E-chan model (verified against assets.json)
+pnpm plugin run echan voice on              # and/or avatar on
+```
+
+The code is MIT licensed; the E-chan model and artwork are for personal, non-commercial use only. See [echan's README](https://github.com/shino369/echan#kyoten-hook-and-skill) for details.
 
 #### 🌐 Browser & Web
 
