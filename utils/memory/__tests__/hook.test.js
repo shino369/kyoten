@@ -1573,8 +1573,8 @@ describe('per-agent personas', () => {
   const PERSONAS = {
     claude: 'claude',
     codex: 'codex',
-    dsh: 'ds',
-    dscc: 'ds',
+    dsh: 'dsh',
+    dscc: 'dscc',
     agy: 'agy',
   };
   const HARNESS = {
@@ -1652,28 +1652,40 @@ describe('per-agent personas', () => {
     }
   );
 
-  test.each(['dsh', 'dscc'])(
-    'should give %s exactly the ds persona',
-    (agent) => {
-      persona('ds', 'Ds persona.');
-      persona('claude', 'Claude persona.');
+  test('should keep dsh and dscc personas independent of each other and claude', () => {
+    persona('dsh', 'Dsh persona.');
+    persona('dscc', 'Dscc persona.');
+    persona('claude', 'Claude persona.');
 
-      const text = startAs(agent);
+    const dsh = startAs('dsh');
+    const dscc = startAs('dscc');
+    const claude = startAs('claude');
 
-      expect(text).toContain('Ds persona.');
-      expect(text).not.toContain('Claude persona.');
-      expect(text).not.toContain('Default persona.');
-      expect(text.split('## Recall about yourself')).toHaveLength(2);
-    }
-  );
+    expect(dsh).toContain('Dsh persona.');
+    expect(dsh).not.toContain('Dscc persona.');
+    expect(dsh).not.toContain('Claude persona.');
+    expect(dsh).not.toContain('Default persona.');
+    expect(dsh.split('## Recall about yourself')).toHaveLength(2);
 
-  test('should share one file between dsh and dscc', () => {
-    persona('ds', 'Shared.');
+    expect(dscc).toContain('Dscc persona.');
+    expect(dscc).not.toContain('Dsh persona.');
+    expect(dscc).not.toContain('Claude persona.');
+    expect(dscc).not.toContain('Default persona.');
+    expect(dscc.split('## Recall about yourself')).toHaveLength(2);
 
-    expect(startAs('dsh')).toContain('Shared.');
-    expect(startAs('dscc')).toContain('Shared.');
+    expect(claude).toContain('Claude persona.');
+    expect(claude).not.toContain('Dsh persona.');
+    expect(claude).not.toContain('Dscc persona.');
+  });
+
+  test('should fall back to the default when only the other DeepSeek persona exists', () => {
+    persona('dsh', 'Dsh only.');
+
+    expect(startAs('dsh')).toContain('Dsh only.');
+    expect(startAs('dscc')).toContain('Default persona.');
+    expect(startAs('dscc')).not.toContain('Dsh only.');
     expect(startAs('claude')).toContain('Default persona.');
-    expect(startAs('claude')).not.toContain('Shared.');
+    expect(startAs('claude')).not.toContain('Dsh only.');
   });
 
   test.each(Object.keys(PERSONAS))(
@@ -1721,7 +1733,7 @@ describe('per-agent personas', () => {
     const HARNESS_KEYS = /** @type {const} */ ([
       ['claude', 'claude'],
       ['codex', 'codex'],
-      ['dsh', 'ds'],
+      ['dsh', 'dsh'],
       ['agy', 'agy'],
     ]);
     /** @param {any} harness @param {NodeJS.ProcessEnv} env */
@@ -1780,18 +1792,20 @@ describe('per-agent personas', () => {
       );
     });
 
-    test('should keep dscc on the shared ds persona inside the claude harness', () => {
+    test('should keep dscc on its own dscc persona inside the claude harness', () => {
       persona('claude', 'Claude persona.');
-      persona('ds', 'Shared.');
+      persona('dsh', 'Dsh persona.');
+      persona('dscc', 'Dscc persona.');
 
       const text = startIn('claude', { KYOTEN_AGENT: 'dscc' });
 
-      expect(text).toContain('Shared.');
+      expect(text).toContain('Dscc persona.');
+      expect(text).not.toContain('Dsh persona.');
       expect(text).not.toContain('Claude persona.');
     });
   });
 
-  test.each(['claude', 'codex', 'dsh'])(
+  test.each(['claude', 'codex', 'dsh', 'dscc'])(
     'should inject nothing persona-related for %s while personalization is off',
     (agent) => {
       persona(keyOf(agent), 'Own persona.');
@@ -1809,7 +1823,7 @@ describe('per-agent personas', () => {
   );
 
   test('should use the plain persona reminder for an agent persona', () => {
-    persona('ds', 'Shared.');
+    persona('dscc', 'Dscc persona.');
 
     expect(promptAs('dscc')).toBe(`${PERSONA_REMINDER} Language: 日本語`);
     expect(promptAs('claude')).toBe(`${PERSONA_REMINDER} Language: 日本語`);

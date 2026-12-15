@@ -200,7 +200,7 @@ pnpm memory export                  # checksummed .tar.gz backup; restore via im
 - **ツール無効化の分離環境**：メモリジョブはツールを無効化した空の一時フォルダ内で実行されます。Codex は MCP サーバーが未設定であればそのまま動作します（Codex の MCP サーバーを設定している場合はフェイルクローズで安全に停止し、`--extract-agent` を切り替えるための `Fix:` コマンドを表示します）。また、Claude・Codex・Antigravity の分離フラグではダブルクォートを避けることで、Windows の `.cmd` シムでも問題なく動作するようにしています。
 - **保存の一時停止**：`pnpm memory off` を実行すると、自動抽出と週次統合の両方が一時停止します（手動での `pnpm memory consolidate` は `--force` を指定しない限り拒否されますが、`--dry-run` は常に実行できます）。
 - **管理ホーム**：新しく作成したホームでは、セットアップ時にオプトインしない限り自動保存はオフの状態で開始されます。あとから有効にするには `kyoten run memory on` を実行してください。
-- **エージェント別ペルソナ**：`pnpm memory personalize --for <claude|codex|ds|agy> --persona-file persona.md` で設定できます。ランチャーのフックがセッションごとに選択されたペルソナを適用します。`ds` ペルソナは DSH と dscc の両方で共有されます。
+- **エージェント別ペルソナ**：`pnpm memory personalize --for <claude|codex|dsh|dscc|agy> --persona-file persona.md` で設定できます。ランチャーのフックがセッションごとに選択されたペルソナを適用します。
 - **オプトイン E2EE 同期 (`pnpm sync`)**：デフォルトはオフです。ご自身のプライベート git リポジトリ経由で、`user` ノート、許可リストに登録した `repo` ノート、タスクダイジェスト（作成元マシン名付き）、ペルソナ、`memory/instructions.md` をマシン間でエンドツーエンド暗号化同期できます（Node.js 標準の `node:crypto` を使用：X25519 + HKDF-SHA256 + ChaCha20-Poly1305 + Ed25519 署名）。`full`・`receive`（MDM 管理端末では自動デフォルト）・`off` の各モード、`SessionStart` 自動 pull／`SessionEnd` 自動 push、`pnpm memory undo` 用スナップショットに対応し、`machine` ノートとシークレットは一切同期されません。詳細は [docs/sync.md](docs/sync.md) を参照してください。
 
 メモリライフサイクルおよび同期の詳細は `AGENTS.md` §13、[docs/harness.md](docs/harness.md)、[docs/sync.md](docs/sync.md) を参照してください。

@@ -246,7 +246,7 @@ Settings
                                 MCP servers
   personalize --for ${PERSONA_KEYS.join('|')} [--show | --reset]
       [--persona … | --persona-file <file.md>] [--compact [--dry-run] | --audit]
-                                One persona per agent (ds: dsh and dscc; KYOTEN_AGENT,
+                                One persona per agent (KYOTEN_AGENT,
                                 else the hook's harness), kept in
                                 memory/persona.<agent>.md, with the same limit, audit,
                                 and --agent as the default persona. The
@@ -812,7 +812,7 @@ function personalizeAgent(options, deps) {
           deps,
           options,
           { for: key, removed: true, snapshot, trash: batch },
-          `Removed the ${key} persona: the agents of "${key}" use the default persona again.\nKept in the trash (${batch}) and in snapshot ${snapshot}. Undo: pnpm memory undo`
+          `Removed the ${key} persona: ${key} uses the default persona again.\nKept in the trash (${batch}) and in snapshot ${snapshot}. Undo: pnpm memory undo`
         );
         return 0;
       },
@@ -853,7 +853,7 @@ function personalizeAgent(options, deps) {
           options,
           { for: key, settings: written, warnings },
           withWarnings(
-            `Saved the ${key} persona (memory/${name}). New sessions of its agents load it.\n\n${withHint(written)}`,
+            `Saved the ${key} persona (memory/${name}). New ${key} sessions load it.\n\n${withHint(written)}`,
             warnings
           )
         );
@@ -869,7 +869,7 @@ function personalizeAgent(options, deps) {
       deps,
       options,
       { for: key, enabled, persona: null },
-      `No ${key} persona: its agents use the default persona. Set one: pnpm memory personalize --for ${key} --persona "…"`
+      `No ${key} persona: ${key} uses the default persona. Set one: pnpm memory personalize --for ${key} --persona "…"`
     );
     return 0;
   }

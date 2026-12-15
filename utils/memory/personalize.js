@@ -483,12 +483,13 @@ export function applyPersonaFile(dir) {
  * Per-agent personas (kyoten): memory/persona.<key>.md holds the persona of
  * one agent, in the format of persona.md, and is the only place it is
  * stored. The other settings (call-me, language, tone, ...) stay the default
- * ones. Keys: dsh and dscc share `ds`.
+ * ones. Each agent has its own key (`dsh` and `dscc` are independent).
  */
 export const PERSONA_KEYS = /** @type {const} */ ([
   'claude',
   'codex',
-  'ds',
+  'dsh',
+  'dscc',
   'agy',
 ]);
 /** @typedef {typeof PERSONA_KEYS[number]} PersonaKey */
@@ -498,8 +499,8 @@ export const AGENT_ENV = 'KYOTEN_AGENT';
 const AGENT_PERSONA_KEY = {
   claude: 'claude',
   codex: 'codex',
-  dsh: 'ds',
-  dscc: 'ds',
+  dsh: 'dsh',
+  dscc: 'dscc',
   agy: 'agy',
 };
 

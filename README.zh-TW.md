@@ -200,7 +200,7 @@ pnpm memory export                  # checksummed .tar.gz backup; restore via im
 - **零工具隔離**：記憶作業會在停用工具的空白暫存資料夾中執行。Codex 在未設定任何 MCP 伺服器時可直接使用（若你有設定 Codex MCP 伺服器，系統會基於安全考量直接中止並顯示 `Fix:` 指令，引導你切換 `--extract-agent`）；Claude、Codex 與 Antigravity 的隔離參數均避免使用雙引號，確保 Windows `.cmd` shim 運作正常。
 - **暫停儲存**：執行 `pnpm memory off` 會同時暫停擷取與每週彙整（手動執行 `pnpm memory consolidate` 時除非加上 `--force`，否則會拒絕執行；`--dry-run` 則隨時可用）。
 - **受管據點**：新建的據點預設關閉自動儲存，除非你在初始化設定時主動選擇開啟；之後可透過 `kyoten run memory on` 啟用。
-- **各代理專屬角色設定**：透過 `pnpm memory personalize --for <claude|codex|ds|agy> --persona-file persona.md` 設定，啟動器的 Hooks 會依工作階段自動套用對應角色。`ds` 角色同時適用於 DSH 與 dscc。
+- **各代理專屬角色設定**：透過 `pnpm memory personalize --for <claude|codex|dsh|dscc|agy> --persona-file persona.md` 設定，啟動器的 Hooks 會依工作階段自動套用對應角色。
 - **選用 E2EE 跨機器同步（`pnpm sync`）**：預設關閉。透過你自己的私人 Git 儲存庫，使用 Node.js 內建的 `node:crypto`（X25519 + HKDF-SHA256 + ChaCha20-Poly1305 + Ed25519 簽章）對 `user` 筆記、列入允許清單的 `repo` 筆記、任務摘要（附來源機器名稱）、角色設定與 `memory/instructions.md` 進行端對端加密同步。支援 `full`、`receive`（MDM 納管裝置會自動預設此模式）與 `off` 模式、`SessionStart` 自動拉取／`SessionEnd` 自動推送，以及 `pnpm memory undo` 快照復原；`machine` 筆記與機密資料絕不會同步。詳情請參閱 [docs/sync.md](docs/sync.md)。
 
 完整的記憶生命週期與同步說明請參閱 `AGENTS.md` §13、[docs/harness.md](docs/harness.md) 與 [docs/sync.md](docs/sync.md)。
