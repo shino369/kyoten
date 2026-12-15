@@ -241,14 +241,34 @@ pnpm memory export                  # checksummed .tar.gz backup; restore via im
 | `transparent-background` | `creative` | 將純色背景圖片轉為邊緣乾淨的透明 PNG，並支援清理殘留雜點與局部換色。                                                                                                                                         |
 | `game-image-extraction`  | `creative` | 擷取、轉換並驗證 Unity（`*_Data`／Addressables）與吉里吉里 2/Z（`.xp3`）遊戲圖片素材（支援純中繼資料檢查）。                                                                                                 |
 | `psd-flats-cleanup`      | `creative` | 整理分層 8-bit RGB PSD 中的草稿平塗（底色），使其貼合線稿並輸出可編輯 PSD 複本與檢視用 PNG。作者：[staryume](https://github.com/staryume)（[Coloring Helper](https://github.com/staryume/ColoringHelper)）。 |
-| `live2d-from-image`      | `creative` | 透過 See-through 與 PSD2Live，將單張角色插畫或分件立繪轉換為 Live2D Cubism v5 模型（`.moc3`、VTube Studio、WebGL、GIF）。                                                                                    |
 | `japanese-tts`           | `creative` | 於 `speech.cpp` 上執行的本機日語 TTS，支援 Drama-3-Japanese（富表現力動漫語音與耳語 ASMR）及 Irodori-TTS（輕量快速、MIT 授權）。                                                                             |
 
-選用 Hook 外掛（`hooks/*`——以 `pnpm plugin add --url shino369/kyoten-skills --hook <name>` 安裝，並以 `pnpm plugin run <name> …` 操作）：
+#### 🎭 Live2D From Image（[shino369/live2d-from-image](https://github.com/shino369/live2d-from-image)，MIT）
 
-| Hook           | 分類    | 功能說明                                                                                                                                           |
-| -------------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `kyoten-voice` | `hooks` | 透過本機 Drama-3-Japanese 朗讀代理的日語回覆（及選用的任務進度提示），支援情緒標籤（Jev／Haiku／Luna／Hydrogen）、ASR 品質驗證與自訂語音樣本匯入。 |
+已從 `kyoten-skills` 獨立為專屬儲存庫，並提供[線上示範](https://shino369.github.io/live2d-from-image/)。
+
+| 技能                | 分類       | 功能說明                                                                                                                  |
+| ------------------- | ---------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `live2d-from-image` | `creative` | 透過 See-through 與 PSD2Live，將單張角色插畫或分件立繪轉換為 Live2D Cubism v5 模型（`.moc3`、VTube Studio、WebGL、GIF）。 |
+
+若要在不更動 `skills-lock.json` 的情況下於本機安裝：
+
+```bash
+pnpm plugin add --url shino369/live2d-from-image --skill live2d-from-image
+```
+
+#### 🎙️ 語音與桌面角色（[shino369/echan](https://github.com/shino369/echan)，MIT）
+
+`kyoten-voice` Hook 外掛已棄用，請改用 `echan`。它會在本機朗讀代理程式的日語回覆（Drama-3-Japanese 或 Irodori-TTS），並顯示透明、永遠置頂的 Live2D 桌面角色，具備母音對嘴、對話框與工作反應；語音與桌面角色可各自獨立開關。此外掛會一併加入 `echan` 的 Hook 與技能：
+
+```bash
+pnpm plugin add --url shino369/echan --hook echan --skill echan
+pnpm plugin run echan setup --clone <dir>   # 既有的 clone，或要 clone 的位置
+pnpm plugin run echan fetch                 # E-chan 模型（以 assets.json 驗證）
+pnpm plugin run echan voice on              # 及／或 avatar on
+```
+
+程式碼採 MIT 授權；E-chan 的模型與美術素材僅限個人非商業使用。詳見 [echan 的 README](https://github.com/shino369/echan#kyoten-hook-與技能)。
 
 #### 🌐 瀏覽器與網頁
 
