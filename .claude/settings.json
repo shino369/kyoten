@@ -1,5 +1,6 @@
 {
   "cleanupPeriodDays": 30,
+  "autoCompactWindow": 500000,
   "permissions": {
     "defaultMode": "acceptEdits",
     "allow": [
@@ -117,8 +118,7 @@
   "respectGitignore": true,
   "env": {
     "CLAUDE_CODE_ENABLE_TELEMETRY": "1",
-    "CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR": "1",
-    "DISABLE_AUTO_COMPACT": "1"
+    "CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR": "1"
   },
   "companyAnnouncements": [
     "kyoten — resume: pnpm task list → pnpm task switch <name> → pnpm task status",
