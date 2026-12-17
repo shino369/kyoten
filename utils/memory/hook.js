@@ -417,17 +417,17 @@ function startupMemory(home, config, agent) {
  * injection (usage and the session's record).
  *
  * @param {HookStore} store
- * @param {(notes: import('./store.js').Note[], index: import('./recall.js').Index) => import('./recall.js').RecallResult[] | { note: import('./store.js').Note }[]} pick
+ * @param {(notes: import('./store.js').Note[], index: import('./recall.js').Index, injected: Set<string>) => import('./recall.js').RecallResult[] | { note: import('./store.js').Note }[]} pick
  * @returns {string | null}
  */
 function injectText(store, pick) {
   const { notes, index } = loadIndex(store.dir);
   return updateSession(store, ({ injected }) => {
+    // Pick over every note, then drop what the session was shown: a prompt
+    // that repeats or matches many notes keeps its top picks instead of
+    // walking down the ranking into the next ones.
     const text = formatRecall(
-      pick(
-        notes.filter((note) => !injected.has(note.id)),
-        index
-      ),
+      pick(notes, index, injected).filter(({ note }) => !injected.has(note.id)),
       { now: store.now }
     );
     if (!text) return null;
@@ -724,16 +724,22 @@ export function handleHook(
       return null;
     }
     const { goal, repo, repoHash } = context();
-    const query = [prompt, goal].filter(Boolean).join('\n');
-    const recalled = injectText(store, (notes, index) =>
-      recall(notes, query, {
-        index,
-        repo,
-        repoHash,
-        usage: readUsage(dir),
-        now,
-      })
-    );
+    const recalled = injectText(store, (notes, index, injected) => {
+      const options = { index, repo, repoHash, usage: readUsage(dir), now };
+      const fresh = (
+        /** @type {import('./recall.js').RecallResult[]} */ results
+      ) => results.filter(({ note }) => !injected.has(note.id));
+      const fromPrompt = fresh(recall(notes, prompt, options));
+      if (!goal) return fromPrompt;
+      // Prompt matches come first and goal matches fill the remaining slots.
+      // Each recall drops already-injected notes before the slice, so shown
+      // prompt notes cannot crowd out a fresh goal match.
+      const seen = new Set(fromPrompt.map(({ note }) => note.id));
+      const fromGoal = fresh(
+        recall(notes, `${prompt}\n${goal}`, options)
+      ).filter(({ note }) => !seen.has(note.id));
+      return [...fromPrompt, ...fromGoal].slice(0, RECALL_LIMIT);
+    });
     return /** @type {any} */ (
       contextOutput(
         event,

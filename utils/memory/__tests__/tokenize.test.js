@@ -1,7 +1,7 @@
 /**
  * Tests for utils/memory/tokenize.js
  */
-import { jaccard, termSet, tokenize } from '../tokenize.js';
+import { jaccard, termGroups, termSet, tokenize } from '../tokenize.js';
 
 describe('tokenize', () => {
   test('should lowercase and split English words', () => {
@@ -19,6 +19,10 @@ describe('tokenize', () => {
       'api',
       'down',
     ]);
+  });
+
+  test('should keep negation words so near-duplicates do not merge', () => {
+    expect(tokenize('Do not push to main')).toEqual(['not', 'push', 'main']);
   });
 
   test('should keep short code tokens and numbers', () => {
@@ -46,6 +50,13 @@ describe('tokenize', () => {
       expect(tokenize(word)).toEqual([word]);
     }
   );
+
+  test('should group a compound token with its parts', () => {
+    expect(termGroups('github_tokens github')).toEqual([
+      ['github_tokens', 'github', 'token'],
+      ['github'],
+    ]);
+  });
 
   test('should fold the parts of a compound but not the compound', () => {
     expect(tokenize('github_tokens')).toEqual([

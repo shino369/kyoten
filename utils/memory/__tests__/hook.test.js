@@ -194,6 +194,31 @@ describe('UserPromptSubmit', () => {
     ).toBe(1);
   });
 
+  test('should not walk down the ranking when a prompt repeats', () => {
+    // Six notes of equal score match 'shared cluster'; one injection holds
+    // four, and repeating the prompt must not pull in the other two. Each
+    // text differs so addNote does not merge them as near-duplicates.
+    const words = ['alpha', 'bravo', 'charlie', 'delta', 'echo', 'foxtrot'];
+    for (const word of words) {
+      addNote(
+        dir,
+        {
+          scope: 'user',
+          type: 'fact',
+          text: `placeholder ${word}`,
+          tags: ['shared', 'cluster'],
+        },
+        { now: NOW }
+      );
+    }
+
+    const first = prompt('shared cluster');
+
+    expect(context(first).match(/^- /gm)).toHaveLength(RECALL_LIMIT);
+    expect(prompt('shared cluster again')).toBeNull();
+    expect(readInjected(dir, SESSION).size).toBe(RECALL_LIMIT);
+  });
+
   test('should inject again in another session', () => {
     prompt('how do I merge this PR on github');
 
@@ -251,6 +276,154 @@ describe('UserPromptSubmit', () => {
     writeActive(root, 'deps-261120');
 
     expect(context(prompt('keep going'))).toMatch(/- m2 /);
+  });
+
+  test('should recall a fresh prompt match after the task goal filled the limit', () => {
+    const taskDir = path.join(tasksRoot(root), 'pipeline-261120');
+    fs.mkdirSync(taskDir, { recursive: true });
+    saveState(
+      taskDir,
+      createState({
+        name: 'pipeline-261120',
+        goal: 'Fix echan macOS build pipeline',
+        now: NOW,
+      })
+    );
+    writeActive(root, 'pipeline-261120');
+    for (const word of ['alpha', 'bravo', 'charlie', 'delta']) {
+      addNote(
+        dir,
+        {
+          scope: 'user',
+          type: 'fact',
+          text: `placeholder ${word}`,
+          tags: ['echan', 'macos', 'build', 'pipeline'],
+        },
+        { now: NOW }
+      );
+    }
+    addNote(
+      dir,
+      {
+        scope: 'user',
+        type: 'fact',
+        text: 'Vitest coverage needs a floor.',
+        tags: ['vitest'],
+      },
+      { now: NOW }
+    );
+
+    const first = prompt('lets start');
+
+    expect(context(first).match(/^- /gm)).toHaveLength(RECALL_LIMIT);
+    expect(prompt('lets start')).toBeNull();
+    expect(context(prompt('how do I configure vitest?'))).toMatch(
+      /Vitest coverage needs a floor/
+    );
+  });
+
+  test('should inject a fresh goal match after prompt notes filled the limit', () => {
+    for (const word of ['alpha', 'bravo', 'charlie', 'delta']) {
+      addNote(
+        dir,
+        {
+          scope: 'user',
+          type: 'fact',
+          text: `placeholder ${word}`,
+          tags: ['kubectl', 'deploy'],
+        },
+        { now: NOW }
+      );
+    }
+    addNote(
+      dir,
+      {
+        scope: 'user',
+        type: 'fact',
+        text: 'Build the macOS app.',
+        tags: ['echan', 'macos', 'build', 'pipeline'],
+      },
+      { now: NOW }
+    );
+
+    const first = prompt('kubectl deploy');
+
+    expect(context(first).match(/^- /gm)).toHaveLength(RECALL_LIMIT);
+    const taskDir = path.join(tasksRoot(root), 'pipeline-261120');
+    fs.mkdirSync(taskDir, { recursive: true });
+    saveState(
+      taskDir,
+      createState({
+        name: 'pipeline-261120',
+        goal: 'Fix echan macOS build pipeline',
+        now: NOW,
+      })
+    );
+    writeActive(root, 'pipeline-261120');
+
+    expect(context(prompt('kubectl deploy'))).toMatch(/Build the macOS app\./);
+  });
+
+  test('should keep a fresh goal match behind shown combined recall hits', () => {
+    addNote(
+      dir,
+      {
+        scope: 'user',
+        type: 'fact',
+        text: 'placeholder alpha',
+        tags: [
+          'kubectl',
+          'deploy',
+          'echan',
+          'macos',
+          'build',
+          'pipeline',
+          'provision',
+        ],
+      },
+      { now: NOW }
+    );
+    for (const word of ['bravo', 'charlie', 'delta']) {
+      addNote(
+        dir,
+        {
+          scope: 'user',
+          type: 'fact',
+          text: `placeholder ${word}`,
+          tags: ['kubectl', 'deploy'],
+        },
+        { now: NOW }
+      );
+    }
+    addNote(
+      dir,
+      {
+        scope: 'user',
+        type: 'fact',
+        text: 'Build the macOS app.',
+        tags: ['echan', 'macos', 'build', 'pipeline'],
+      },
+      { now: NOW }
+    );
+
+    const first = prompt('provision cluster');
+
+    expect(context(first).match(/^- /gm)).toHaveLength(1);
+    const taskDir = path.join(tasksRoot(root), 'pipeline-261120');
+    fs.mkdirSync(taskDir, { recursive: true });
+    saveState(
+      taskDir,
+      createState({
+        name: 'pipeline-261120',
+        goal: 'Fix echan macOS build pipeline',
+        now: NOW,
+      })
+    );
+    writeActive(root, 'pipeline-261120');
+
+    // The shown goal note ranks first in the combined recall; the three fresh
+    // prompt notes and the fresh goal note must still fill the four slots.
+    expect(context(prompt('kubectl deploy'))).toMatch(/Build the macOS app\./);
   });
 });
 
