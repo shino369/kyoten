@@ -39,25 +39,37 @@ const fold = (token) =>
 const isKept = (token) => !STOPWORDS.has(token) && !SHORT_HIRAGANA.test(token);
 
 /**
+ * Token groups of `text`, in order, with repeats: one group per word-like
+ * segment, holding the segment's token and then its compound parts.
+ *
+ * @param {string} text
+ * @returns {string[][]}
+ */
+export function termGroups(text) {
+  /** @type {string[][]} */
+  const groups = [];
+  const normalized = text.normalize('NFKC').toLowerCase();
+  for (const { segment, isWordLike } of SEGMENTER.segment(normalized)) {
+    if (!isWordLike || !isKept(segment)) continue;
+    const group = [fold(segment)];
+    if (COMPOUND_SEPARATOR.test(segment)) {
+      for (const part of segment.split(COMPOUND_SEPARATOR)) {
+        if (part.length >= 2 && isKept(part)) group.push(fold(part));
+      }
+    }
+    groups.push(group);
+  }
+  return groups;
+}
+
+/**
  * Tokens of `text`, in order, with repeats (for term frequency).
  *
  * @param {string} text
  * @returns {string[]}
  */
 export function tokenize(text) {
-  /** @type {string[]} */
-  const tokens = [];
-  const normalized = text.normalize('NFKC').toLowerCase();
-  for (const { segment, isWordLike } of SEGMENTER.segment(normalized)) {
-    if (!isWordLike || !isKept(segment)) continue;
-    tokens.push(fold(segment));
-    if (COMPOUND_SEPARATOR.test(segment)) {
-      for (const part of segment.split(COMPOUND_SEPARATOR)) {
-        if (part.length >= 2 && isKept(part)) tokens.push(fold(part));
-      }
-    }
-  }
-  return tokens;
+  return termGroups(text).flat();
 }
 
 /**
