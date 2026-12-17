@@ -423,11 +423,11 @@ function startupMemory(home, config, agent) {
 function injectText(store, pick) {
   const { notes, index } = loadIndex(store.dir);
   return updateSession(store, ({ injected }) => {
+    // Pick over every note, then drop what the session was shown: a prompt
+    // that repeats or matches many notes keeps its top picks instead of
+    // walking down the ranking into the next ones.
     const text = formatRecall(
-      pick(
-        notes.filter((note) => !injected.has(note.id)),
-        index
-      ),
+      pick(notes, index).filter(({ note }) => !injected.has(note.id)),
       { now: store.now }
     );
     if (!text) return null;

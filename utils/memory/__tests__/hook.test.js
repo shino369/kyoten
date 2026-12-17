@@ -194,6 +194,31 @@ describe('UserPromptSubmit', () => {
     ).toBe(1);
   });
 
+  test('should not walk down the ranking when a prompt repeats', () => {
+    // Six notes of equal score match 'shared cluster'; one injection holds
+    // four, and repeating the prompt must not pull in the other two. Each
+    // text differs so addNote does not merge them as near-duplicates.
+    const words = ['alpha', 'bravo', 'charlie', 'delta', 'echo', 'foxtrot'];
+    for (const word of words) {
+      addNote(
+        dir,
+        {
+          scope: 'user',
+          type: 'fact',
+          text: `placeholder ${word}`,
+          tags: ['shared', 'cluster'],
+        },
+        { now: NOW }
+      );
+    }
+
+    const first = prompt('shared cluster');
+
+    expect(context(first).match(/^- /gm)).toHaveLength(RECALL_LIMIT);
+    expect(prompt('shared cluster again')).toBeNull();
+    expect(readInjected(dir, SESSION).size).toBe(RECALL_LIMIT);
+  });
+
   test('should inject again in another session', () => {
     prompt('how do I merge this PR on github');
 

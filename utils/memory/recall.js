@@ -9,8 +9,9 @@
  *   failure ×1.3, a 180-day half-life for facts and how-tos, and a small
  *   boost for notes recalled before.
  * - The gate: silence is the default. A note needs enough evidence (one tag
- *   match on a distinctive term, or two text matches) and at least 40% of the
- *   top score. At most 4 notes, within 1,200 characters.
+ *   match on a distinctive term, or two text matches), or a tag match
+ *   reinforced by a second matched query word, and at least 40% of the top
+ *   score. At most 4 notes, within 1,200 characters.
  * - A repo note is recalled only in its repo, or when the query names it.
  * - PreToolUse uses `matchTriggers` (pattern test, no scoring).
  *
@@ -28,7 +29,7 @@ import {
   loadNotes,
   readJsonOrNull,
 } from './store.js';
-import { tokenize } from './tokenize.js';
+import { termGroups, tokenize } from './tokenize.js';
 
 export const INDEX_CACHE_FILE = 'index.json';
 const INDEX_VERSION = 1;
@@ -41,7 +42,19 @@ const LENGTH_NORM = { text: 0.75, tags: 0.3 };
 const TEXT_EVIDENCE = 0.5;
 const EVIDENCE_REFERENCE_DOCS = 213;
 
-export const GATE = { relative: 0.4, minEvidence: 1 };
+export const GATE = { relative: 0.4, minEvidence: 1, reinforcedEvidence: 0.5 };
+/**
+ * English function words ignored in query terms. The shared tokenizer keeps
+ * them so near-duplicate detection does not lose a negation such as "not".
+ */
+const QUERY_STOPWORDS = new Set(
+  (
+    'about above after again against all also am any because before being ' +
+    'below between both could did doing during each few further here how ' +
+    'just more most nor not now once only other own same should some such ' +
+    'through too under until very while would why'
+  ).split(' ')
+);
 export const BOOSTS = {
   repo: 1.6,
   machineOnFailure: 1.3,
@@ -201,12 +214,16 @@ const lengthNorm = (len, avg, b) => 1 - b + b * (avg > 0 ? len / avg : 1);
  * @param {Index} index
  * @param {string} id
  * @param {string[]} terms distinct query terms
- * @returns {{ score: number, evidence: number, matched: string[] }}
+ * @returns {{ score: number, evidence: number, matched: string[], tagMatched: string[] }}
  */
 export function scoreTerms(index, id, terms) {
   /** @type {string[]} */
   const matched = [];
-  if (!Object.hasOwn(index.docs, id)) return { score: 0, evidence: 0, matched };
+  /** @type {string[]} */
+  const tagMatched = [];
+  if (!Object.hasOwn(index.docs, id)) {
+    return { score: 0, evidence: 0, matched, tagMatched };
+  }
   const doc = index.docs[id];
   // Preserve the small-store gate. Larger stores project both corpus size
   // and document frequency to the reference size at the same prevalence.
@@ -236,8 +253,9 @@ export function scoreTerms(index, id, terms) {
         : idf((documentCount / index.N) * referenceSize, referenceSize);
     evidence += weight * Math.min(1, evidenceIdf / maxIdf);
     matched.push(term);
+    if (inTags > 0) tagMatched.push(term);
   }
-  return { score, evidence, matched };
+  return { score, evidence, matched, tagMatched };
 }
 
 /**
@@ -297,7 +315,19 @@ export function recall(
     limit = RECALL_LIMIT,
   } = {}
 ) {
-  const terms = [...new Set(tokenize(query))];
+  // One group per query word: a compound word and its parts (test:unit →
+  // test:unit, test, unit) stay one word for the gate, not several matches.
+  /** @type {string[][]} */
+  const queryGroups = [];
+  const seenGroups = new Set();
+  for (const group of termGroups(query)) {
+    const kept = group.filter((term) => !QUERY_STOPWORDS.has(term));
+    const key = kept.join(' ');
+    if (kept.length === 0 || seenGroups.has(key)) continue;
+    seenGroups.add(key);
+    queryGroups.push(kept);
+  }
+  const terms = [...new Set(queryGroups.flat())];
   if (index.N === 0) return [];
   const lowerQuery = query.toLowerCase();
   const cueQuery = query.normalize('NFKC');
@@ -323,13 +353,28 @@ export function recall(
         continue;
       }
     }
-    const { score, evidence, matched } = scoreTerms(index, note.id, terms);
+    const { score, evidence, matched, tagMatched } = scoreTerms(
+      index,
+      note.id,
+      terms
+    );
     const cue = failure
       ? undefined
       : note.cues?.find((phrase) =>
           phrasePattern(phrase.normalize('NFKC')).test(cueQuery)
         );
-    if (!cue && evidence + 1e-9 < GATE.minEvidence) continue;
+    // A common word's evidence shrinks with its document frequency, so a tag
+    // match on one can miss the floor alone; another matched query word on
+    // the same note makes the pair count.
+    const matchedWords = queryGroups.filter((group) =>
+      group.some((term) => matched.includes(term))
+    ).length;
+    const reinforced =
+      matched.length >= 2 &&
+      matchedWords >= 2 &&
+      tagMatched.length > 0 &&
+      evidence + 1e-9 >= GATE.reinforcedEvidence;
+    if (!cue && !reinforced && evidence + 1e-9 < GATE.minEvidence) continue;
     const factor = contextFactor(note, {
       repo,
       repoHash,

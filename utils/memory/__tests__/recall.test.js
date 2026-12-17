@@ -230,11 +230,20 @@ describe('scoreTerms', () => {
     expect(result.matched).toEqual(['kubectl', 'cluster']);
   });
 
+  test('should report which matched terms came from tags', () => {
+    expect(scoreTerms(index, 'tag', ['kubectl', 'cluster'])).toMatchObject({
+      matched: ['kubectl', 'cluster'],
+      tagMatched: ['kubectl'],
+    });
+    expect(scoreTerms(index, 'text', ['kubectl']).tagMatched).toEqual([]);
+  });
+
   test('should be zero for a note that is not indexed', () => {
     expect(scoreTerms(index, 'm99', ['kubectl'])).toEqual({
       score: 0,
       evidence: 0,
       matched: [],
+      tagMatched: [],
     });
   });
 });
@@ -328,6 +337,16 @@ describe('recall', () => {
     );
   });
 
+  test('should ignore common English function words in queries', () => {
+    const notes = [
+      note('a', { text: 'not about this issue', tags: ['not', 'about'] }),
+      ...FILLERS,
+    ];
+
+    expect(ids(notes, 'not about')).toEqual([]);
+    expect(ids(notes, 'about')).toEqual([]);
+  });
+
   test('should recall a note whose tag matches', () => {
     expect(
       ids([note('a', { tags: ['kubectl'] }), ...FILLERS], 'kubectl')
@@ -354,6 +373,91 @@ describe('recall', () => {
         'kubectl cluster'
       )
     ).toEqual(['a']);
+  });
+
+  describe('common terms reinforced by a second match', () => {
+    // Four of eight notes share the tag and the word, so each term's evidence
+    // is well under the floor on its own: tag 0.39 plus text 0.19.
+    const shared = [
+      ...['s1', 's2', 's3', 's4'].map((id) =>
+        note(id, { text: 'cluster notes', tags: ['shared'] })
+      ),
+      ...FILLERS,
+    ];
+
+    test('should recall a common tag match plus another matched term', () => {
+      expect(ids(shared, 'shared cluster')).toEqual(['s1', 's2', 's3', 's4']);
+    });
+
+    test('should stay silent for one common tag word alone', () => {
+      expect(ids(shared, 'shared')).toEqual([]);
+    });
+
+    test('should stay silent for two text-only matches below the floor', () => {
+      const textOnly = [
+        note('a', { text: 'zebra yak' }),
+        note('b', { text: 'zebra yak' }),
+        ...FILLERS,
+      ];
+
+      expect(ids(textOnly, 'zebra yak')).toEqual([]);
+    });
+
+    test('should stay silent when the combined evidence is under 0.5', () => {
+      // Six of ten notes share the tag and the word: tag 0.26 plus text 0.13.
+      const common = [
+        ...['s1', 's2', 's3', 's4', 's5', 's6'].map((id) =>
+          note(id, { text: 'cluster notes', tags: ['shared'] })
+        ),
+        ...FILLERS,
+      ];
+
+      expect(ids(common, 'shared cluster')).toEqual([]);
+    });
+
+    test('should stay silent when one tag word matches both tag and text', () => {
+      // Three of eight notes carry the word in tag and text: its evidence is
+      // 0.53 and it touches two fields, but it is still one query term.
+      const notes = [
+        ...['s1', 's2', 's3'].map((id) =>
+          note(id, { text: 'shared notes', tags: ['shared'] })
+        ),
+        ...FILLERS,
+        note('f5', { text: 'mike november oscar' }),
+      ];
+
+      expect(ids(notes, 'shared')).toEqual([]);
+    });
+
+    test('should not count one compound tag as several matched terms', () => {
+      // Five of twenty notes carry the tag test:unit; its three tokenizer
+      // parts all come from the same tag and sum to 0.51 evidence.
+      const notes = [
+        ...['s1', 's2', 's3', 's4', 's5'].map((id) =>
+          note(id, { tags: ['test:unit'] })
+        ),
+        ...Array.from({ length: 15 }, (_, i) =>
+          note(`f${i}`, { text: `pad${i} word${i} note${i}` })
+        ),
+      ];
+
+      expect(ids(notes, 'test:unit')).toEqual([]);
+    });
+
+    test('should not count one compound query word as two when a part is in the text', () => {
+      // As above, but each note also mentions "test" in its text: one query
+      // word, test:unit, still matches tag and text parts of one word only.
+      const notes = [
+        ...['s1', 's2', 's3', 's4', 's5'].map((id) =>
+          note(id, { tags: ['test:unit'], text: 'run the test suite' })
+        ),
+        ...Array.from({ length: 15 }, (_, i) =>
+          note(`f${i}`, { text: `pad${i} word${i} note${i}` })
+        ),
+      ];
+
+      expect(ids(notes, 'test:unit')).toEqual([]);
+    });
   });
 
   test('should skip deleted and pinned notes', () => {
