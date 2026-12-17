@@ -493,6 +493,27 @@ describe('recall', () => {
         's4',
       ]);
     });
+
+    test('should recall two query words repeated inside a compound word', () => {
+      // Ten of twenty notes carry both tags; the compound word repeats the
+      // same two words and must not hide them.
+      const fillers = Array.from({ length: 10 }, (_, i) =>
+        note(`f${i}`, { text: `pad${i} word${i} note${i}` })
+      );
+      const notes = [
+        ...Array.from({ length: 10 }, (_, i) =>
+          note(`s${i}`, { tags: ['package', 'json'] })
+        ),
+        ...fillers,
+      ];
+
+      expect(ids(notes, 'package json package.json')).toEqual([
+        's0',
+        's1',
+        's2',
+        's3',
+      ]);
+    });
   });
 
   test('should skip deleted and pinned notes', () => {

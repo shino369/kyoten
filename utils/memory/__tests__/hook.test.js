@@ -321,6 +321,48 @@ describe('UserPromptSubmit', () => {
       /Vitest coverage needs a floor/
     );
   });
+
+  test('should inject a fresh goal match after prompt notes filled the limit', () => {
+    for (const word of ['alpha', 'bravo', 'charlie', 'delta']) {
+      addNote(
+        dir,
+        {
+          scope: 'user',
+          type: 'fact',
+          text: `placeholder ${word}`,
+          tags: ['kubectl', 'deploy'],
+        },
+        { now: NOW }
+      );
+    }
+    addNote(
+      dir,
+      {
+        scope: 'user',
+        type: 'fact',
+        text: 'Build the macOS app.',
+        tags: ['echan', 'macos', 'build', 'pipeline'],
+      },
+      { now: NOW }
+    );
+
+    const first = prompt('kubectl deploy');
+
+    expect(context(first).match(/^- /gm)).toHaveLength(RECALL_LIMIT);
+    const taskDir = path.join(tasksRoot(root), 'pipeline-261120');
+    fs.mkdirSync(taskDir, { recursive: true });
+    saveState(
+      taskDir,
+      createState({
+        name: 'pipeline-261120',
+        goal: 'Fix echan macOS build pipeline',
+        now: NOW,
+      })
+    );
+    writeActive(root, 'pipeline-261120');
+
+    expect(context(prompt('kubectl deploy'))).toMatch(/Build the macOS app\./);
+  });
 });
 
 describe('persona reminder', () => {

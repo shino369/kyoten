@@ -365,14 +365,14 @@ export function recall(
         );
     // A common word's evidence shrinks with its document frequency, so a tag
     // match on one can miss the floor alone; another matched query word on
-    // the same note makes the pair count. Every query word must have a matched
-    // term that the word itself does not cover: test:unit and test:e2e that
-    // both match only through "test" are still one word.
-    const distinctWords = queryGroups.every((group) =>
-      matched.some((term) => !group.includes(term))
-    );
+    // the same note makes the pair count. A word counts only when its whole
+    // token matched: test:unit and test:e2e that both match through the
+    // shared part "test" are still one word.
+    const matchedWords = queryGroups.filter((group) =>
+      matched.includes(group[0])
+    ).length;
     const reinforced =
-      distinctWords &&
+      matchedWords >= 2 &&
       tagMatched.length > 0 &&
       evidence + 1e-9 >= GATE.reinforcedEvidence;
     if (!cue && !reinforced && evidence + 1e-9 < GATE.minEvidence) continue;
