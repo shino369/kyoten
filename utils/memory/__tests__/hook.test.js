@@ -277,6 +277,50 @@ describe('UserPromptSubmit', () => {
 
     expect(context(prompt('keep going'))).toMatch(/- m2 /);
   });
+
+  test('should recall a fresh prompt match after the task goal filled the limit', () => {
+    const taskDir = path.join(tasksRoot(root), 'pipeline-261120');
+    fs.mkdirSync(taskDir, { recursive: true });
+    saveState(
+      taskDir,
+      createState({
+        name: 'pipeline-261120',
+        goal: 'Fix echan macOS build pipeline',
+        now: NOW,
+      })
+    );
+    writeActive(root, 'pipeline-261120');
+    for (const word of ['alpha', 'bravo', 'charlie', 'delta']) {
+      addNote(
+        dir,
+        {
+          scope: 'user',
+          type: 'fact',
+          text: `placeholder ${word}`,
+          tags: ['echan', 'macos', 'build', 'pipeline'],
+        },
+        { now: NOW }
+      );
+    }
+    addNote(
+      dir,
+      {
+        scope: 'user',
+        type: 'fact',
+        text: 'Vitest coverage needs a floor.',
+        tags: ['vitest'],
+      },
+      { now: NOW }
+    );
+
+    const first = prompt('lets start');
+
+    expect(context(first).match(/^- /gm)).toHaveLength(RECALL_LIMIT);
+    expect(prompt('lets start')).toBeNull();
+    expect(context(prompt('how do I configure vitest?'))).toMatch(
+      /Vitest coverage needs a floor/
+    );
+  });
 });
 
 describe('persona reminder', () => {

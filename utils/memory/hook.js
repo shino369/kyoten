@@ -724,16 +724,18 @@ export function handleHook(
       return null;
     }
     const { goal, repo, repoHash } = context();
-    const query = [prompt, goal].filter(Boolean).join('\n');
-    const recalled = injectText(store, (notes, index) =>
-      recall(notes, query, {
-        index,
-        repo,
-        repoHash,
-        usage: readUsage(dir),
-        now,
-      })
-    );
+    const recalled = injectText(store, (notes, index) => {
+      const options = { index, repo, repoHash, usage: readUsage(dir), now };
+      const fromPrompt = recall(notes, prompt, options);
+      if (!goal) return fromPrompt;
+      // Prompt matches come first and goal matches fill the remaining slots,
+      // so notes already injected for the goal cannot crowd out a fresh prompt.
+      const seen = new Set(fromPrompt.map(({ note }) => note.id));
+      const fromGoal = recall(notes, `${prompt}\n${goal}`, options).filter(
+        ({ note }) => !seen.has(note.id)
+      );
+      return [...fromPrompt, ...fromGoal].slice(0, RECALL_LIMIT);
+    });
     return /** @type {any} */ (
       contextOutput(
         event,

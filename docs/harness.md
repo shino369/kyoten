@@ -447,7 +447,8 @@ one-line notice. Rules for agents: AGENTS.md §13.
   matches, or a tag match plus another matched query word, so a word that is common in the
   store still recalls when the prompt matches more than one word. At most 4 notes, 1,200
   characters, once per session; a repeated prompt keeps its top notes instead of walking down
-  the ranking. Tags written at save time carry the synonyms and other languages.
+  the ranking, and prompt matches come before task-goal matches. Tags written at save time carry
+  the synonyms and other languages.
 - **Personalization** (`pnpm memory personalize`) renders at the top of the core block and
   applies to every message to the user, progress notes between tool calls included. The core
   block loads once per session, so the hook also adds one `[Persona]` line, with the language, at

@@ -458,6 +458,41 @@ describe('recall', () => {
 
       expect(ids(notes, 'test:unit')).toEqual([]);
     });
+
+    test('should not let two compound query words share one matched part', () => {
+      // The notes carry test:unit only; the second word test:e2e shares the
+      // part "test", so the two words still match one word's worth of terms.
+      const fillers = Array.from({ length: 15 }, (_, i) =>
+        note(`f${i}`, { text: `pad${i} word${i} note${i}` })
+      );
+      const notes = [
+        ...['s1', 's2', 's3', 's4', 's5'].map((id) =>
+          note(id, { tags: ['test:unit'] })
+        ),
+        ...fillers,
+      ];
+
+      expect(ids(notes, 'test:unit test:e2e')).toEqual([]);
+    });
+
+    test('should recall two compound query words when the note matches both', () => {
+      const fillers = Array.from({ length: 15 }, (_, i) =>
+        note(`f${i}`, { text: `pad${i} word${i} note${i}` })
+      );
+      const notes = [
+        ...['s1', 's2', 's3', 's4', 's5'].map((id) =>
+          note(id, { tags: ['test:unit', 'test:e2e'] })
+        ),
+        ...fillers,
+      ];
+
+      expect(ids(notes, 'test:unit test:e2e')).toEqual([
+        's1',
+        's2',
+        's3',
+        's4',
+      ]);
+    });
   });
 
   test('should skip deleted and pinned notes', () => {
