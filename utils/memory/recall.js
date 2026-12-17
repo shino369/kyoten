@@ -365,11 +365,13 @@ export function recall(
         );
     // A common word's evidence shrinks with its document frequency, so a tag
     // match on one can miss the floor alone; another matched query word on
-    // the same note makes the pair count. A word counts only when its whole
-    // token matched: test:unit and test:e2e that both match through the
-    // shared part "test" are still one word.
-    const matchedWords = queryGroups.filter((group) =>
-      matched.includes(group[0])
+    // the same note makes the pair count. A compound word counts when its
+    // whole token or every one of its parts matched, so test:unit and
+    // test:e2e sharing only the part "test" are still one word.
+    const matchedWords = queryGroups.filter(
+      ([whole, ...parts]) =>
+        matched.includes(whole) ||
+        (parts.length > 0 && parts.every((term) => matched.includes(term)))
     ).length;
     const reinforced =
       matchedWords >= 2 &&

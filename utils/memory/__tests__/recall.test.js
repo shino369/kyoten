@@ -514,6 +514,42 @@ describe('recall', () => {
         's3',
       ]);
     });
+
+    test('should recall a compound query word matched through all its parts', () => {
+      // GITHUB_TOKEN matches the tags github and token (its parts), and
+      // rotation matches its own tag: two query words, evidence 0.79.
+      const fillers = Array.from({ length: 10 }, (_, i) =>
+        note(`f${i}`, { text: `pad${i} word${i} note${i}` })
+      );
+      const notes = [
+        ...Array.from({ length: 10 }, (_, i) =>
+          note(`s${i}`, { tags: ['github', 'token', 'rotation'] })
+        ),
+        ...fillers,
+      ];
+
+      expect(ids(notes, 'GITHUB_TOKEN rotation')).toEqual([
+        's0',
+        's1',
+        's2',
+        's3',
+      ]);
+    });
+
+    test('should not recall a compound query word matched through one part', () => {
+      // Only github matches the parts of GITHUB_TOKEN; token does not.
+      const fillers = Array.from({ length: 10 }, (_, i) =>
+        note(`f${i}`, { text: `pad${i} word${i} note${i}` })
+      );
+      const notes = [
+        ...Array.from({ length: 10 }, (_, i) =>
+          note(`s${i}`, { tags: ['github', 'rotation'] })
+        ),
+        ...fillers,
+      ];
+
+      expect(ids(notes, 'GITHUB_TOKEN rotation')).toEqual([]);
+    });
   });
 
   test('should skip deleted and pinned notes', () => {

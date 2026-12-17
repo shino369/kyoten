@@ -363,6 +363,68 @@ describe('UserPromptSubmit', () => {
 
     expect(context(prompt('kubectl deploy'))).toMatch(/Build the macOS app\./);
   });
+
+  test('should keep a fresh goal match behind shown combined recall hits', () => {
+    addNote(
+      dir,
+      {
+        scope: 'user',
+        type: 'fact',
+        text: 'placeholder alpha',
+        tags: [
+          'kubectl',
+          'deploy',
+          'echan',
+          'macos',
+          'build',
+          'pipeline',
+          'provision',
+        ],
+      },
+      { now: NOW }
+    );
+    for (const word of ['bravo', 'charlie', 'delta']) {
+      addNote(
+        dir,
+        {
+          scope: 'user',
+          type: 'fact',
+          text: `placeholder ${word}`,
+          tags: ['kubectl', 'deploy'],
+        },
+        { now: NOW }
+      );
+    }
+    addNote(
+      dir,
+      {
+        scope: 'user',
+        type: 'fact',
+        text: 'Build the macOS app.',
+        tags: ['echan', 'macos', 'build', 'pipeline'],
+      },
+      { now: NOW }
+    );
+
+    const first = prompt('provision cluster');
+
+    expect(context(first).match(/^- /gm)).toHaveLength(1);
+    const taskDir = path.join(tasksRoot(root), 'pipeline-261120');
+    fs.mkdirSync(taskDir, { recursive: true });
+    saveState(
+      taskDir,
+      createState({
+        name: 'pipeline-261120',
+        goal: 'Fix echan macOS build pipeline',
+        now: NOW,
+      })
+    );
+    writeActive(root, 'pipeline-261120');
+
+    // The shown goal note ranks first in the combined recall; the three fresh
+    // prompt notes and the fresh goal note must still fill the four slots.
+    expect(context(prompt('kubectl deploy'))).toMatch(/Build the macOS app\./);
+  });
 });
 
 describe('persona reminder', () => {
