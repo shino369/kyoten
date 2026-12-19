@@ -1525,30 +1525,34 @@ function sameFileState(before, after) {
  * @param {InspectedFile} saved
  * @param {Buffer} snapshot
  */
-function matchesSnapshot({ full, stat }, saved, snapshot) {
+function matchesSnapshot(current, saved, snapshot) {
   if (
-    process.platform === 'win32' ||
-    stat.size !== snapshot.length ||
+    (process.platform !== 'darwin' && process.platform !== 'linux') ||
+    current.stat.size !== snapshot.length ||
     saved.stat.size !== snapshot.length ||
-    stat.size > SNAPSHOT_MAX_FILE_BYTES ||
-    (stat.mode & 0o111) !== (saved.stat.mode & 0o111)
+    snapshot.length > SNAPSHOT_MAX_FILE_BYTES ||
+    (current.stat.mode & 0o111) !== (saved.stat.mode & 0o111)
   )
     return false;
   try {
     const { O_RDONLY, O_NOFOLLOW, O_NONBLOCK } = fs.constants;
-    const fd = fs.openSync(full, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
-    try {
-      if (!sameFileState(stat, fs.fstatSync(fd))) return false;
-      const bytes = Buffer.alloc(snapshot.length);
-      if (fs.readSync(fd, bytes) !== bytes.length || !snapshot.equals(bytes))
-        return false;
-      return (
-        sameFileState(saved.stat, fs.lstatSync(saved.full)) &&
-        sameFileState(stat, fs.lstatSync(full))
-      );
-    } finally {
-      fs.closeSync(fd);
+    const bytes = Buffer.alloc(snapshot.length);
+    // Recheck the saved bytes too. A same-size overwrite on a coarse clock
+    // can leave the snapshot's metadata unchanged since the initial read.
+    for (const { full, stat } of [current, saved]) {
+      const fd = fs.openSync(full, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+      try {
+        if (!sameFileState(stat, fs.fstatSync(fd))) return false;
+        if (fs.readSync(fd, bytes) !== bytes.length || !snapshot.equals(bytes))
+          return false;
+      } finally {
+        fs.closeSync(fd);
+      }
     }
+    return (
+      sameFileState(saved.stat, fs.lstatSync(saved.full)) &&
+      sameFileState(current.stat, fs.lstatSync(current.full))
+    );
   } catch {
     return false;
   }
