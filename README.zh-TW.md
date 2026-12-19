@@ -259,10 +259,10 @@ pnpm plugin add --url shino369/live2d-from-image --skill live2d-from-image
 
 #### 🎙️ 語音與桌面角色（[shino369/echan](https://github.com/shino369/echan)，MIT）
 
-`kyoten-voice` Hook 外掛已棄用，請改用 `echan`。它會在本機朗讀代理程式的日語回覆（Drama-3-Japanese 或 Irodori-TTS），並顯示透明、永遠置頂的 Live2D 桌面角色，具備母音對嘴、對話框與工作反應；語音與桌面角色可各自獨立開關。此外掛會一併加入 `echan` 的 Hook 與技能：
+`kyoten-voice` Hook 外掛已棄用，請改用 `echan`。它會在本機朗讀代理程式的日語回覆（Drama-3-Japanese 或 Irodori-TTS），並顯示透明、永遠置頂的 Live2D 桌面角色，具備母音對嘴、對話框與工作反應；語音與桌面角色可各自獨立開關。此外掛會一併加入 `echan` 的 Hook 與兩個技能（控制桌面角色的 `echan`，以及輕聲 ASMR 與朗讀腳本的 `asmr`）：
 
 ```bash
-pnpm plugin add --url shino369/echan --hook echan --skill echan
+pnpm plugin add --url shino369/echan --hook echan --skill echan asmr
 pnpm plugin run echan setup --clone <dir>   # 既有的 clone，或要 clone 的位置
 pnpm plugin run echan fetch                 # E-chan 模型（以 assets.json 驗證）
 pnpm plugin run echan voice on              # 及／或 avatar on

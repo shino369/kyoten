@@ -270,10 +270,10 @@ pnpm plugin add --url shino369/live2d-from-image --skill live2d-from-image
 
 #### 🎙️ Voice & Desktop Avatar ([shino369/echan](https://github.com/shino369/echan), MIT)
 
-The `kyoten-voice` hook plugin is deprecated; use `echan` instead. It speaks the agent's Japanese replies locally (Drama-3-Japanese or Irodori-TTS) and shows a transparent, always-on-top Live2D desktop avatar with lip sync, a dialogue box, and reactions to the agent's work; voice and avatar switch on and off independently. The plugin adds the `echan` hook and skill together:
+The `kyoten-voice` hook plugin is deprecated; use `echan` instead. It speaks the agent's Japanese replies locally (Drama-3-Japanese or Irodori-TTS) and shows a transparent, always-on-top Live2D desktop avatar with lip sync, a dialogue box, and reactions to the agent's work; voice and avatar switch on and off independently. The plugin adds the `echan` hook and its two skills (`echan` for avatar control and `asmr` for whispered ASMR or reading scripts) together:
 
 ```bash
-pnpm plugin add --url shino369/echan --hook echan --skill echan
+pnpm plugin add --url shino369/echan --hook echan --skill echan asmr
 pnpm plugin run echan setup --clone <dir>   # an existing clone, or where to clone it
 pnpm plugin run echan fetch                 # the E-chan model (verified against assets.json)
 pnpm plugin run echan voice on              # and/or avatar on
