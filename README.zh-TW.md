@@ -426,7 +426,8 @@ pnpm add -D some-package --save-catalog-name=dev
 工作區權限設定於 `.claude/settings.json`，並由 `utils/harness/hooks.js` 同步套用至各代理環境：
 
 - **允許的操作**：`pnpm` 指令（含可復原的 `pnpm task rm`）、本機 Git 指令（`status`、`diff`、`log`、`add`、`commit`、`switch -c`、`checkout -b`、`rev-parse`、`show`）、僅限執行儲存庫腳本的 `node`（`utils/`、`.claude/hooks/`、`.agents/skills/`），以及基本目錄檢視（`ls`、`dir`、`cd`、`pwd`、`echo`、`type`、`mkdir`）。未預先核准任意執行 `python`、`node`、`cat` 與 `curl`。
-- **需經確認**：`git push`、`rebase`、`merge`、`cherry-pick`，以及強制終止訊號（`kill -9`、`pkill`、`killall`）。
+- **只有在你提出要求時，代理程式才會執行 `git push`**。一般推送時，工作區不會額外要求確認。
+- 執行 `git rebase`、`git merge`、`kill -9`、`pkill` 和 `killall` 前**需先確認**。
 - **禁止的操作**：存取機密檔案（`.env*`、`secrets/`、`*.pem`、`*.key`、`credentials.json`、`~/.ssh/`、`~/.aws/`）、`rm`（請改用 `pnpm task rm`——會將檔案移至 `tasks/.trash/` 保留 7 天）、`npm`、`sudo`／系統管理員指令、破壞性 Git 操作（`force push`、`reset --hard`、`clean -fd`、`branch -D`、`tag -d`）以及 `pnpm publish`。
 
 本機覆寫設定請置於 `.claude/settings.local.json`（由 Git 忽略）。

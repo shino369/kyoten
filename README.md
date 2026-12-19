@@ -437,7 +437,8 @@ pnpm add -D some-package --save-catalog-name=dev
 Workspace permissions are configured in `.claude/settings.json` and mirrored across harnesses by `utils/harness/hooks.js`:
 
 - **Allowed operations:** `pnpm` commands (including undoable `pnpm task rm`), local git (`status`, `diff`, `log`, `add`, `commit`, `switch -c`, `checkout -b`, `rev-parse`, `show`), `node` only for repo scripts (`utils/`, `.claude/hooks/`, `.agents/skills/`), and basic directory inspection (`ls`, `dir`, `cd`, `pwd`, `echo`, `type`, `mkdir`). Arbitrary `python`, `node`, `cat`, and `curl` are not pre-approved.
-- **Requires confirmation:** `git push`, `rebase`, `merge`, `cherry-pick`, and force-kill signals (`kill -9`, `pkill`, `killall`).
+- Agents run **`git push` only at your request**. The workspace adds no extra prompt for ordinary pushes.
+- `git rebase`, `git merge`, `kill -9`, `pkill`, and `killall` **require confirmation**.
 - **Denied operations:** secret files (`.env*`, `secrets/`, `*.pem`, `*.key`, `credentials.json`, `~/.ssh/`, `~/.aws/`), `rm` (use `pnpm task rm` instead — moves files to `tasks/.trash/` for 7 days), `npm`, `sudo` / admin commands, destructive git (`force push`, `reset --hard`, `clean -fd`, `branch -D`, `tag -d`), and `pnpm publish`.
 
 Local overrides belong in `.claude/settings.local.json` (git-ignored).

@@ -652,6 +652,35 @@ describe('guardDecision', () => {
 });
 
 describe('the committed rules', () => {
+  test('should leave ordinary pushes to the user request and deny destructive push prefixes', () => {
+    const settings = JSON.parse(
+      fs.readFileSync(path.join(ROOT_DIR, '.claude/settings.json'), 'utf-8')
+    );
+    const perms = readPermissions(settings);
+    const rules = renderCodexRules(perms);
+    expect(rules).not.toContain('"git", "push"]');
+    for (const command of [
+      'git push origin fix/topic',
+      'rtk git push -u origin fix/topic',
+    ]) {
+      expect(
+        commandMatch(command, [...perms.ask.commands, ...perms.deny.commands])
+      ).toBeNull();
+    }
+    for (const flag of [
+      '--force',
+      '-f',
+      '--force-with-lease',
+      '--mirror',
+      '--delete',
+      '-d',
+    ]) {
+      expect(
+        commandMatch(`git push ${flag} origin fix/topic`, perms.deny.commands)
+      ).toEqual(['git', 'push', flag]);
+    }
+  });
+
   test('should match .claude/settings.json (run pnpm harness sync)', () => {
     const settings = JSON.parse(
       fs.readFileSync(path.join(ROOT_DIR, '.claude/settings.json'), 'utf-8')

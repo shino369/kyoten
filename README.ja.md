@@ -426,7 +426,8 @@ pnpm add -D some-package --save-catalog-name=dev
 ワークスペースの権限は `.claude/settings.json` で設定され、`utils/harness/hooks.js` によって各ハーネスへ反映されます：
 
 - **許可される操作**：`pnpm` コマンド（取り消し可能な `pnpm task rm` を含む）、ローカルの git 操作 (`status`, `diff`, `log`, `add`, `commit`, `switch -c`, `checkout -b`, `rev-parse`, `show`)、リポジトリ内スクリプト (`utils/`, `.claude/hooks/`, `.agents/skills/`) に限定した `node` 実行、および基本的なディレクトリ確認 (`ls`, `dir`, `cd`, `pwd`, `echo`, `type`, `mkdir`)。任意の `python`、`node`、`cat`、`curl` は事前許可されていません。
-- **確認が必要な操作**：`git push`、`rebase`、`merge`、`cherry-pick`、および強制終了シグナル (`kill -9`, `pkill`, `killall`)。
+- エージェントは**ユーザーから依頼があった場合にのみ `git push` を実行します**。通常のプッシュでは、ワークスペースが追加の確認を求めることはありません。
+- `git rebase`、`git merge`、`kill -9`、`pkill`、`killall` の実行には**確認が必要です**。
 - **禁止される操作**：シークレットファイル (`.env*`, `secrets/`, `*.pem`, `*.key`, `credentials.json`, `~/.ssh/`, `~/.aws/`) へのアクセス、`rm`（代わりに `pnpm task rm` を使用してください。ファイルを 7 日間 `tasks/.trash/` へ退避します）、`npm`、`sudo` や管理者コマンド、破壊的な git 操作 (`force push`, `reset --hard`, `clean -fd`, `branch -D`, `tag -d`)、および `pnpm publish`。
 
 マシン固有の上書き設定は `.claude/settings.local.json`（git 管理外）に記述してください。
