@@ -349,14 +349,19 @@ describe('wiredEvents', () => {
       'prompt',
       'approval',
     ]);
-    for (const harness of /** @type {const} */ (['codex', 'dsh'])) {
-      expect([...wiredEvents(harness, PLUGIN_HOOKS)]).toEqual([
-        'pre_tool',
-        'post_tool',
-        'stop',
-        'prompt',
-      ]);
-    }
+    expect([...wiredEvents('codex', PLUGIN_HOOKS)]).toEqual([
+      'pre_tool',
+      'post_tool',
+      'stop',
+      'prompt',
+      'approval',
+    ]);
+    expect([...wiredEvents('dsh', PLUGIN_HOOKS)]).toEqual([
+      'pre_tool',
+      'post_tool',
+      'stop',
+      'prompt',
+    ]);
     expect([...wiredEvents('agy', PLUGIN_HOOKS)]).toEqual([
       'post_tool',
       'stop',

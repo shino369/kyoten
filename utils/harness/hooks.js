@@ -96,14 +96,15 @@ export const PLUGIN_HOOKS = [
     agy: [{ event: 'PreInvocation' }],
   },
   {
-    // Claude Code asks the user to allow a tool call; the hook exits silently,
-    // so the normal permission prompt stays. Codex, DSH, and agy have no
-    // approval-prompt hook yet.
+    // Claude Code and Codex ask the user to allow a tool call; the hook exits
+    // silently, so the normal permission prompt stays. The DSH hooks bridge
+    // and agy have no approval hook event.
     id: 'plugins-approval',
     script: 'utils/plugins/dispatch.js',
     args: ['--event', 'approval'],
     timeout: 10,
     claude: [{ event: 'PermissionRequest' }],
+    codex: [{ event: 'PermissionRequest' }],
   },
 ];
 

@@ -463,31 +463,33 @@ describe('dispatch on an approval', () => {
     permission_mode: 'default',
   };
 
-  test('should run approval hooks on Claude Code and print nothing, even when a hook prints', async () => {
+  test('should run approval hooks on Claude Code and Codex and print nothing, even when a hook prints', async () => {
     addHook('rec', {
       hooks: [{ event: 'approval', script: recordScript }],
     });
     addHook('loud', {
       hooks: [{ event: 'approval', script: denyScript('not a decision') }],
     });
-    expect(
-      await run({ event: 'approval', harness: 'claude', input: approvalInput })
-    ).toBeNull();
-    expect(
-      JSON.parse(
-        fs.readFileSync(
-          path.join(root, 'plugins', 'hooks', 'rec', 'payload.json'),
-          'utf8'
+    for (const harness of /** @type {const} */ (['claude', 'codex'])) {
+      expect(
+        await run({ event: 'approval', harness, input: approvalInput })
+      ).toBeNull();
+      expect(
+        JSON.parse(
+          fs.readFileSync(
+            path.join(root, 'plugins', 'hooks', 'rec', 'payload.json'),
+            'utf8'
+          )
         )
-      )
-    ).toEqual({
-      event: 'approval',
-      harness: 'claude',
-      session: 's4',
-      cwd: '/work',
-      root,
-      raw: approvalInput,
-    });
+      ).toEqual({
+        event: 'approval',
+        harness,
+        session: 's4',
+        cwd: '/work',
+        root,
+        raw: approvalInput,
+      });
+    }
     expect(logLines()).toEqual([]);
   });
 
@@ -496,12 +498,10 @@ describe('dispatch on an approval', () => {
       hooks: [{ event: 'approval', script: recordScript }],
     });
     const file = path.join(root, 'plugins', 'hooks', 'rec', 'payload.json');
-    for (const harness of /** @type {const} */ (['codex', 'dsh'])) {
-      expect(
-        await run({ event: 'approval', harness, input: approvalInput })
-      ).toBeNull();
-      expect(fs.existsSync(file)).toBe(false);
-    }
+    expect(
+      await run({ event: 'approval', harness: 'dsh', input: approvalInput })
+    ).toBeNull();
+    expect(fs.existsSync(file)).toBe(false);
     expect(
       await run({
         event: 'approval',

@@ -123,11 +123,13 @@ Unknown keys are errors, so a typo is reported instead of silently doing nothing
 | `post_tool` | `PostToolUse`, same tools                                       | `PostToolUse` `Bash\|apply_patch` | `PostToolUse`, same tools                                                     | `PostToolUse` (shell, read, edit tools) |
 | `stop`      | `Stop`                                                          | `Stop`                            | `Stop`                                                                        | `Stop`                                  |
 | `prompt`    | `UserPromptSubmit`                                              | `UserPromptSubmit`                | `UserPromptSubmit`                                                            | a turn's first `PreInvocation`          |
-| `approval`  | `PermissionRequest`                                             | not yet                           | not yet                                                                       | not yet                                 |
+| `approval`  | `PermissionRequest`                                             | `PermissionRequest`               | not yet                                                                       | not yet                                 |
 
 Codex reads files through the shell, so a `read` subscription never runs there. `list` shows every
-place a hook can never run. `approval` runs the moment Claude Code asks the user to allow a tool
-call; the hook's `raw` carries `tool_name`, `tool_input`, and `permission_mode`.
+place a hook can never run. `approval` runs the moment Claude Code or Codex asks the user to allow a
+tool call (in Codex, trust the hook with `/hooks` after it changes); the hook's `raw` carries
+`tool_name`, `tool_input`, and `permission_mode`. DSH's hooks bridge has no approval event, so
+echan's native DSH plugin announces DSH approvals instead.
 
 ### Input and output
 

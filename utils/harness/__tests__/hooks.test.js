@@ -503,11 +503,11 @@ describe('the Antigravity wiring', () => {
   });
 });
 
-describe('the Claude approval wiring', () => {
-  test('should wire approval on Claude Code only, on PermissionRequest', () => {
+describe('the approval wiring', () => {
+  test('should wire approval on Claude Code and Codex, on PermissionRequest', () => {
     const spec = HOOKS.find((item) => item.id === 'plugins-approval');
     expect(spec?.claude).toEqual([{ event: 'PermissionRequest' }]);
-    expect(spec?.codex ?? []).toEqual([]);
+    expect(spec?.codex).toEqual([{ event: 'PermissionRequest' }]);
     expect(spec?.dsh ?? []).toEqual([]);
     expect(spec?.agy ?? []).toEqual([]);
   });

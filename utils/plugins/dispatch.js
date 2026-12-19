@@ -13,7 +13,7 @@
  * joined. A `prompt` hook may answer `{ "context": "…" }` (at most
  * MAX_CONTEXT characters each); the contexts, joined, are the only text a
  * plugin adds to the model's context. agy runs prompt hooks on a turn's first
- * PreInvocation only. `approval` hooks (Claude Code `PermissionRequest`)
+ * PreInvocation only. `approval` hooks (Claude Code and Codex `PermissionRequest`)
  * print nothing: exiting 0 leaves the normal permission prompt in place.
  *
  * Fails open: an error prints nothing (agy: `{}`, as the audit hook does).
