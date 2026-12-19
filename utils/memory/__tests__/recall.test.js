@@ -257,6 +257,12 @@ describe('recall', () => {
     expect(ids(notes, 'APRIL プルリクエスト')).toEqual([]);
   });
 
+  test('should normalize cues and keep asterisks literal across Unicode case folds', () => {
+    const notes = [note('a', { cues: ['ＭＡＳＳ*ß'] })];
+    expect(ids(notes, 'mass*ẞ')).toEqual(['a']);
+    expect(ids(notes, 'mass with ẞ')).toEqual([]);
+  });
+
   describe('cue boundaries around ー', () => {
     /** @param {string} cue @param {string} query */
     const match = (cue, query) =>
@@ -919,6 +925,16 @@ describe('matchTriggers', () => {
 
   test('should match a * wildcard', () => {
     expect(matched('gh api -X PUT repos/o/r/pulls/12/merge')).toEqual(['m1']);
+  });
+
+  test('should still check wildcard order, line breaks and the word edges', () => {
+    const notes = [note('a', { triggers: ['git**status'] })];
+    expect(matchTriggers(notes, 'git -c x=y ſtatus')).toEqual(notes);
+    for (const command of ['status git', 'git\nstatus', 'git statusbar']) {
+      expect(matchTriggers(notes, command)).toEqual([]);
+    }
+    const any = [note('b', { triggers: ['***'] })];
+    expect(matchTriggers(any, 'echo')).toEqual(any);
   });
 
   test('should match a literal trigger ending in ー only at a word boundary', () => {

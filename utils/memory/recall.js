@@ -361,7 +361,7 @@ export function recall(
     const cue = failure
       ? undefined
       : note.cues?.find((phrase) =>
-          phrasePattern(phrase.normalize('NFKC')).test(cueQuery)
+          matchesPhrase(cueQuery, phrase.normalize('NFKC'))
         );
     // A common word's evidence shrinks with its document frequency, so a tag
     // match on one can miss the floor alone; another matched query word on
@@ -522,19 +522,30 @@ function wordContinuation(chars, from, step) {
     : `[${scripts.map(cjkExtension).join('')}\\p{M}\\p{N}_]`;
 }
 
-/** @param {string} phrase @param {boolean} [wildcards] */
-function phrasePattern(phrase, wildcards = false) {
+/**
+ * Each literal run is required. Test the longest before compiling the costly
+ * Unicode boundary sets. Use the same case folding on both paths (ß and ẞ
+ * match under /iv even though lowercasing after uppercasing differs).
+ *
+ * @param {string} text
+ * @param {string} phrase
+ * @param {boolean} [wildcards]
+ */
+function matchesPhrase(text, phrase, wildcards = false) {
+  const parts = wildcards ? phrase.split(/\*+/) : [phrase];
+  const literal = parts.reduce((a, b) => (a.length >= b.length ? a : b));
+  if (literal && !new RegExp(escapeRegExp(literal), 'iv').test(text)) {
+    return false;
+  }
   const chars = [...phrase];
-  const body = wildcards
-    ? phrase.split(/\*+/).map(escapeRegExp).join('.*?')
-    : escapeRegExp(phrase);
+  const body = parts.map(escapeRegExp).join('.*?');
   const start = WORD_CHAR.test(chars[0] ?? '')
     ? `(?<!${wordContinuation(chars, 0, 1)})`
     : '';
   const end = WORD_CHAR.test(chars.at(-1) ?? '')
     ? `(?!${wordContinuation(chars, chars.length - 1, -1)})`
     : '';
-  return new RegExp(`${start}${body}${end}`, 'iv');
+  return new RegExp(`${start}${body}${end}`, 'iv').test(text);
 }
 
 /**
@@ -555,7 +566,7 @@ export function matchTriggers(notes, command) {
         (trigger) =>
           (note.triggerMode !== 'block' ||
             isSpecificBlockingTrigger(trigger)) &&
-          phrasePattern(trigger, true).test(command)
+          matchesPhrase(command, trigger, true)
       )
   );
 }
