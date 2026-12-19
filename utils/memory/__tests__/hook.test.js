@@ -577,6 +577,19 @@ describe('PreToolUse', () => {
     expect(pre('gh pr view')).toBeNull();
   });
 
+  test('should deny a blocking wildcard even when the required literal uses Unicode case folding', () => {
+    updateNote(
+      dir,
+      'm1',
+      { triggers: ['run *straße'], triggerMode: 'block' },
+      { now: NOW }
+    );
+    expect(pre('run STRAẞE')?.hookSpecificOutput).toMatchObject({
+      permissionDecision: 'deny',
+      permissionDecisionReason: expect.stringContaining('company proxy'),
+    });
+  });
+
   test('should deny the first matching command even after prompt recall', () => {
     updateNote(dir, 'm1', { triggerMode: 'block' }, { now: NOW });
     expect(context(prompt('GitHub GraphQL proxy merge'))).toMatch(/- m1 /);

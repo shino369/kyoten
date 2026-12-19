@@ -850,19 +850,25 @@ function resolveInside(baseDir, relPath) {
 }
 
 /**
- * Whether `full` resolves (through symlinks) to a regular file inside `root`.
+ * @typedef {{ full: string, stat: fs.Stats }} InspectedFile
+ */
+
+/**
+ * Inspect a regular file only if it resolves inside `root`.
  *
  * @param {string} root
  * @param {string} full
- * @returns {boolean}
+ * @returns {InspectedFile | null}
  */
 function realFileInside(root, full) {
   try {
-    if (!fs.lstatSync(full).isFile()) return false;
+    const stat = fs.lstatSync(full);
+    if (!stat.isFile()) return null;
     const rel = path.relative(fs.realpathSync(root), fs.realpathSync(full));
-    return Boolean(rel) && !isOutsideRel(rel) && !path.isAbsolute(rel);
+    if (!rel || isOutsideRel(rel) || path.isAbsolute(rel)) return null;
+    return { full, stat };
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -966,7 +972,7 @@ function selectGitChanges({ repoDir, scope, runGit }) {
  *
  * @param {string} repoDir
  * @param {string} file
- * @returns {{ kind: 'secret' | 'unsafe' | 'missing' | 'other' } | { kind: 'symlink', full: string } | { kind: 'file', full: string, size: number }}
+ * @returns {{ kind: 'secret' | 'unsafe' | 'missing' | 'other' } | { kind: 'symlink', full: string } | ({ kind: 'file' } & InspectedFile)}
  */
 function inspectWorkingFile(repoDir, file) {
   if (isSecretFile(file)) return { kind: 'secret' };
@@ -993,7 +999,7 @@ function inspectWorkingFile(repoDir, file) {
   } catch {
     return { kind: 'unsafe' };
   }
-  return { kind: 'file', full, size: st.size };
+  return { kind: 'file', full, stat: st };
 }
 
 /**
@@ -1341,11 +1347,11 @@ function snapshotLayout(dir) {
  *
  * @param {SnapshotLayout} layout
  * @param {string} file
- * @returns {string | null}
+ * @returns {InspectedFile | null}
  */
 function snapshotCopy(layout, file) {
   const full = resolveInside(layout.filesRoot, file);
-  return full !== null && realFileInside(layout.filesRoot, full) ? full : null;
+  return full === null ? null : realFileInside(layout.filesRoot, full);
 }
 
 /**
@@ -1396,7 +1402,7 @@ export function saveSnapshot({ repoDir, dir, files, scrub }) {
       continue;
     }
     if (entry.kind !== 'file') continue;
-    if (entry.size > SNAPSHOT_MAX_FILE_BYTES) {
+    if (entry.stat.size > SNAPSHOT_MAX_FILE_BYTES) {
       skipped.push(file);
       continue;
     }
@@ -1498,6 +1504,60 @@ function rewriteNoIndexHeaders(patch, file) {
     .replace(/^\+\+\+ .*$/m, () => `+++ b/${file}`);
 }
 
+/** @param {fs.Stats} before @param {fs.Stats} after */
+function sameFileState(before, after) {
+  return (
+    before.dev === after.dev &&
+    before.ino === after.ino &&
+    before.size === after.size &&
+    before.mode === after.mode &&
+    before.ctimeMs === after.ctimeMs &&
+    before.mtimeMs === after.mtimeMs
+  );
+}
+
+/**
+ * Git also reports mode-only changes. Private snapshots use 0600, so compare
+ * executable bits, not general permissions. Keep Git as the fallback for
+ * Windows mode semantics, concurrent changes and incomplete reads.
+ *
+ * @param {InspectedFile} current
+ * @param {InspectedFile} saved
+ * @param {Buffer} snapshot
+ */
+function matchesSnapshot(current, saved, snapshot) {
+  if (
+    (process.platform !== 'darwin' && process.platform !== 'linux') ||
+    current.stat.size !== snapshot.length ||
+    saved.stat.size !== snapshot.length ||
+    snapshot.length > SNAPSHOT_MAX_FILE_BYTES ||
+    (current.stat.mode & 0o111) !== (saved.stat.mode & 0o111)
+  )
+    return false;
+  try {
+    const { O_RDONLY, O_NOFOLLOW, O_NONBLOCK } = fs.constants;
+    const bytes = Buffer.alloc(snapshot.length);
+    // Recheck the saved bytes too. A same-size overwrite on a coarse clock
+    // can leave the snapshot's metadata unchanged since the initial read.
+    for (const { full, stat } of [current, saved]) {
+      const fd = fs.openSync(full, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+      try {
+        if (!sameFileState(stat, fs.fstatSync(fd))) return false;
+        if (fs.readSync(fd, bytes) !== bytes.length || !snapshot.equals(bytes))
+          return false;
+      } finally {
+        fs.closeSync(fd);
+      }
+    }
+    return (
+      sameFileState(saved.stat, fs.lstatSync(saved.full)) &&
+      sameFileState(current.stat, fs.lstatSync(current.full))
+    );
+  } catch {
+    return false;
+  }
+}
+
 /**
  * What changed since the previous round: the saved snapshot against the
  * current working tree, as a unified diff with repo-relative paths. `files`
@@ -1549,17 +1609,16 @@ export function generateIncrementalDiff({
       total += Buffer.byteLength(notice);
       continue;
     }
-    const snapshotPath = snapshotCopy(layout, file);
+    const saved = snapshotCopy(layout, file);
     /** @type {Buffer | null} */
     let snapshot = null;
-    if (snapshotPath !== null) {
+    if (saved !== null) {
       try {
-        snapshot = fs.readFileSync(snapshotPath);
+        snapshot = fs.readFileSync(saved.full);
       } catch {
         snapshot = null;
       }
     }
-    const snapshotFile = snapshot === null ? null : snapshotPath;
     const current = inspectWorkingFile(repoDir, file);
     /** @type {string | null} */
     let text = null;
@@ -1593,7 +1652,8 @@ export function generateIncrementalDiff({
       }
     } else if (current.kind === 'missing') {
       text = deletedFileDiff(file, snapshot);
-    } else if (current.kind === 'file' && snapshotFile !== null) {
+    } else if (current.kind === 'file' && saved !== null) {
+      if (matchesSnapshot(current, saved, snapshot)) continue;
       const result = runGitStatus(
         [
           '-c',
@@ -1605,7 +1665,7 @@ export function generateIncrementalDiff({
           '--no-textconv',
           '--no-color',
           '--',
-          snapshotFile,
+          saved.full,
           current.full,
         ],
         repoDir
@@ -2120,7 +2180,7 @@ export function extractHunksForFile(text, file, line) {
  */
 export function readReviewText(repoDir, file) {
   const entry = inspectWorkingFile(repoDir, file);
-  if (entry.kind !== 'file' || entry.size > SNAPSHOT_MAX_FILE_BYTES)
+  if (entry.kind !== 'file' || entry.stat.size > SNAPSHOT_MAX_FILE_BYTES)
     return null;
   try {
     const bytes = fs.readFileSync(entry.full);

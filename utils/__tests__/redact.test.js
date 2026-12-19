@@ -151,6 +151,22 @@ describe('redact', () => {
       expect(redactSecrets(text)).toBe(text);
     });
 
+    test('should find an assignment inside an ordinary quoted value', () => {
+      const input = 'label="TOKEN=sample"';
+      expect(redactSecrets(input)).toBe(`label="TOKEN=${REDACTED}`);
+      expect(findSecrets(input)).toEqual(['secret-assignment']);
+      expect(containsSecret(input)).toBe(true);
+    });
+
+    test('should keep repeated keywords without a separator and detect the next assignment', () => {
+      const prefix = 'TOKEN___'.repeat(2048);
+      expect(findSecrets(prefix)).toEqual([]);
+      expect(containsSecret(prefix)).toBe(false);
+      expect(redactSecrets(`${prefix} Mixed_ApIKey_Name='a b'`)).toBe(
+        `${prefix} Mixed_ApIKey_Name=${REDACTED}`
+      );
+    });
+
     test('should leave ordinary text unchanged', () => {
       const text = 'git status && pnpm test -- --coverage';
 
