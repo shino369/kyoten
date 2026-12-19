@@ -89,8 +89,11 @@ const SECRET_RULES = [
   },
   {
     name: 'secret-assignment',
+    // Check the keyword before consuming the name. Splitting a long name at
+    // every possible keyword is quadratic when no separator follows. Taking
+    // all assignments instead would hide nested ones like label="TOKEN=...".
     pattern:
-      /\b([A-Za-z0-9_]*(?:TOKEN|SECRET|PASSWORD|API_KEY|APIKEY|ACCESS_KEY)[A-Za-z0-9_]*)(["']?\s*[=:]\s*)("[^"]*"|'[^']*'|<[^>\n]*>|\S+)/gi,
+      /\b(?=[A-Za-z0-9_]*(?:TOKEN|SECRET|PASSWORD|API_KEY|APIKEY|ACCESS_KEY))([A-Za-z0-9_]+)(["']?\s*[=:]\s*)("[^"]*"|'[^']*'|<[^>\n]*>|\S+)/gi,
     replace: (match, name, separator, value) =>
       isNumericTokenCount(name, value) || isReference(value)
         ? match

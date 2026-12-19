@@ -2725,6 +2725,154 @@ describe('generateIncrementalDiff', () => {
     expect(runGitStatus).not.toHaveBeenCalled();
   });
 
+  test.skipIf(!['darwin', 'linux'].includes(process.platform))(
+    'should launch Git only for changed review files',
+    () => {
+      const snapshotDir = path.join(root, '.snapshot-r1');
+      const files = Array.from({ length: 30 }, (_, i) => `note${i}.md`);
+      for (const file of files)
+        fs.writeFileSync(path.join(root, file), 'sample\n');
+      saveSnapshot({ repoDir: root, dir: snapshotDir, files });
+      const runGitStatus = vi.fn(defaultRunGitStatus);
+      const diff = () =>
+        generateIncrementalDiff({
+          repoDir: root,
+          snapshotDir,
+          files,
+          runGitStatus,
+        });
+
+      expect(diff()).toBeNull();
+      expect(runGitStatus).not.toHaveBeenCalled();
+
+      fs.writeFileSync(path.join(root, files[0]), 'SAMPLE\n');
+      fs.appendFileSync(path.join(root, files[1]), 'extra\n');
+      const patch = diff();
+      expect(runGitStatus).toHaveBeenCalledTimes(2);
+      expect(patch).toContain('-sample\n+SAMPLE');
+      expect(patch).toContain('+extra');
+    }
+  );
+
+  test.skipIf(process.platform === 'win32')(
+    'should preserve an executable-bit-only change',
+    () => {
+      const snapshotDir = path.join(root, '.snapshot-r1');
+      const files = ['run.sh'];
+      const file = path.join(root, files[0]);
+      fs.writeFileSync(file, 'echo hello\n');
+      saveSnapshot({ repoDir: root, dir: snapshotDir, files });
+      fs.chmodSync(file, 0o755);
+      const runGitStatus = vi.fn(defaultRunGitStatus);
+      const patch = generateIncrementalDiff({
+        repoDir: root,
+        snapshotDir,
+        files,
+        runGitStatus,
+      });
+      expect(runGitStatus).toHaveBeenCalledTimes(1);
+      expect(patch).toContain('old mode 100644\nnew mode 100755');
+    }
+  );
+
+  test.skipIf(process.platform === 'win32')(
+    'should show an append within one filesystem timestamp tick',
+    () => {
+      const files = ['sample.txt'];
+      const file = path.join(root, files[0]);
+      const snapshotDir = path.join(root, '.snapshot-r1');
+      fs.writeFileSync(file, 'before\n');
+      saveSnapshot({ repoDir: root, dir: snapshotDir, files });
+      fs.appendFileSync(file, 'changed\n');
+      // The initial inspection saw the old size, but timestamps are identical.
+      const lstat = fs.lstatSync;
+      let first = true;
+      const spy = vi
+        .spyOn(fs, 'lstatSync')
+        .mockImplementation((name, options) => {
+          const stat = lstat(name, /** @type {any} */ (options));
+          if (name === file && first) {
+            first = false;
+            stat.size = 7;
+          }
+          return stat;
+        });
+      try {
+        const patch = generateIncrementalDiff({
+          repoDir: root,
+          snapshotDir,
+          files,
+        });
+        expect(patch).toContain('+changed');
+      } finally {
+        spy.mockRestore();
+      }
+    }
+  );
+
+  test.each(['replacement', 'same-tick overwrite'])(
+    'should defer to Git on snapshot %s during comparison',
+    (change) => {
+      const files = ['sample.txt'];
+      const snapshotDir = path.join(root, '.snapshot-r1');
+      const saved = path.join(snapshotDir, 'files', files[0]);
+      fs.writeFileSync(path.join(root, files[0]), 'before\n');
+      saveSnapshot({ repoDir: root, dir: snapshotDir, files });
+      if (change === 'same-tick overwrite') fs.writeFileSync(saved, 'edited\n');
+      const read = fs.readFileSync;
+      const spy = vi
+        .spyOn(fs, 'readFileSync')
+        .mockImplementation((name, options) => {
+          const content = read(name, options);
+          if (name === saved) {
+            // Simulate a first read immediately before the overwrite. All
+            // metadata seen by the comparison stays the same on a coarse clock.
+            if (change === 'same-tick overwrite')
+              return Buffer.from('before\n');
+            fs.writeFileSync(saved + '.next', 'edited\n');
+            fs.renameSync(saved + '.next', saved);
+          }
+          return content;
+        });
+      try {
+        const patch = generateIncrementalDiff({
+          repoDir: root,
+          snapshotDir,
+          files,
+        });
+        expect(patch).toContain('-edited\n+before');
+      } finally {
+        spy.mockRestore();
+      }
+    }
+  );
+
+  test('should defer to Git when the working copy cannot be compared', () => {
+    const snapshotDir = path.join(root, '.snapshot-r1');
+    const files = ['sample.txt'];
+    const file = path.join(root, files[0]);
+    fs.writeFileSync(file, 'before\n');
+    saveSnapshot({ repoDir: root, dir: snapshotDir, files });
+    fs.writeFileSync(file, 'edited\n');
+    const open = fs.openSync;
+    const spy = vi
+      .spyOn(fs, 'openSync')
+      .mockImplementation((name, flags, mode) => {
+        if (name === file) throw new Error('read failed');
+        return open(name, flags, mode);
+      });
+    try {
+      const patch = generateIncrementalDiff({
+        repoDir: root,
+        snapshotDir,
+        files,
+      });
+      expect(patch).toContain('-before\n+edited');
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   test('should skip unchanged files and failed diffs', () => {
     const snapshotDir = path.join(root, '.snapshot-r1');
     seal(snapshotDir, ['same.js', 'broken.js']);

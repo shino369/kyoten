@@ -129,6 +129,14 @@ describe('audit_logger', () => {
   });
 
   describe('sanitizeForLogging', () => {
+    test('should keep long output intact while redacting assignments after it', () => {
+      const prefix = 'TOKEN___'.repeat(8192);
+      const output = `${prefix}\ninput_tokens=23\napi_key="sample value"`;
+      expect(sanitizeForLogging({ output })).toEqual({
+        output: `${prefix}\ninput_tokens=23\napi_key=${REDACTED}`,
+      });
+    });
+
     test('should truncate long content fields', () => {
       const sanitized = /** @type {Record<string, any>} */ (
         sanitizeForLogging({ content: 'a'.repeat(1000), other: 'short' }, 100)
