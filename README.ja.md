@@ -259,10 +259,10 @@ pnpm plugin add --url shino369/live2d-from-image --skill live2d-from-image
 
 #### 🎙️ 音声・デスクトップアバター（[shino369/echan](https://github.com/shino369/echan)、MIT）
 
-フックプラグイン `kyoten-voice` は非推奨になりました。代わりに `echan` を使ってください。エージェントの日本語返答をローカルで読み上げ（Drama-3-Japanese または Irodori-TTS）、リップシンク・セリフ枠・作業へのリアクションを備えた透過・常時最前面の Live2D デスクトップアバターを表示します。音声とアバターは個別にオン・オフできます。プラグインは `echan` のフックとスキルをまとめて追加します:
+フックプラグイン `kyoten-voice` は非推奨になりました。代わりに `echan` を使ってください。エージェントの日本語返答をローカルで読み上げ（Drama-3-Japanese または Irodori-TTS）、リップシンク・セリフ枠・作業へのリアクションを備えた透過・常時最前面の Live2D デスクトップアバターを表示します。音声とアバターは個別にオン・オフできます。プラグインは `echan` のフックと 2 つのスキル（アバター操作の `echan` と、囁き ASMR・朗読台本の `asmr`）をまとめて追加します:
 
 ```bash
-pnpm plugin add --url shino369/echan --hook echan --skill echan
+pnpm plugin add --url shino369/echan --hook echan --skill echan asmr
 pnpm plugin run echan setup --clone <dir>   # 既存のクローン、またはクローン先
 pnpm plugin run echan fetch                 # E-chan モデル（assets.json で検証）
 pnpm plugin run echan voice on              # および/または avatar on
