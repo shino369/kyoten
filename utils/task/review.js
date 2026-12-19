@@ -966,7 +966,7 @@ function selectGitChanges({ repoDir, scope, runGit }) {
  *
  * @param {string} repoDir
  * @param {string} file
- * @returns {{ kind: 'secret' | 'unsafe' | 'missing' | 'other' } | { kind: 'symlink', full: string } | { kind: 'file', full: string, size: number }}
+ * @returns {{ kind: 'secret' | 'unsafe' | 'missing' | 'other' } | { kind: 'symlink', full: string } | { kind: 'file', full: string, stat: fs.Stats }}
  */
 function inspectWorkingFile(repoDir, file) {
   if (isSecretFile(file)) return { kind: 'secret' };
@@ -993,7 +993,7 @@ function inspectWorkingFile(repoDir, file) {
   } catch {
     return { kind: 'unsafe' };
   }
-  return { kind: 'file', full, size: st.size };
+  return { kind: 'file', full, stat: st };
 }
 
 /**
@@ -1396,7 +1396,7 @@ export function saveSnapshot({ repoDir, dir, files, scrub }) {
       continue;
     }
     if (entry.kind !== 'file') continue;
-    if (entry.size > SNAPSHOT_MAX_FILE_BYTES) {
+    if (entry.stat.size > SNAPSHOT_MAX_FILE_BYTES) {
       skipped.push(file);
       continue;
     }
@@ -1499,6 +1499,48 @@ function rewriteNoIndexHeaders(patch, file) {
 }
 
 /**
+ * Git also reports mode-only changes. Private snapshots use 0600, so compare
+ * executable bits, not general permissions. Keep Git as the fallback for
+ * Windows mode semantics, concurrent changes and incomplete reads.
+ *
+ * @param {{ full: string, stat: fs.Stats }} current
+ * @param {string} snapshotFile
+ * @param {Buffer} snapshot
+ */
+function matchesSnapshot({ full, stat }, snapshotFile, snapshot) {
+  if (
+    process.platform === 'win32' ||
+    stat.size !== snapshot.length ||
+    stat.size > SNAPSHOT_MAX_FILE_BYTES
+  )
+    return false;
+  try {
+    const saved = fs.lstatSync(snapshotFile);
+    if (!saved.isFile() || (stat.mode & 0o111) !== (saved.mode & 0o111))
+      return false;
+    const { O_RDONLY, O_NOFOLLOW, O_NONBLOCK } = fs.constants;
+    const fd = fs.openSync(full, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+    try {
+      const opened = fs.fstatSync(fd);
+      if (opened.dev !== stat.dev || opened.ino !== stat.ino) return false;
+      const bytes = Buffer.alloc(snapshot.length);
+      if (fs.readSync(fd, bytes) !== bytes.length || !snapshot.equals(bytes))
+        return false;
+      const after = fs.lstatSync(full);
+      return (
+        after.dev === stat.dev &&
+        after.ino === stat.ino &&
+        after.ctimeMs === stat.ctimeMs
+      );
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    return false;
+  }
+}
+
+/**
  * What changed since the previous round: the saved snapshot against the
  * current working tree, as a unified diff with repo-relative paths. `files`
  * should be the union of the current scope and `listSnapshotScope(snapshotDir)`,
@@ -1594,6 +1636,7 @@ export function generateIncrementalDiff({
     } else if (current.kind === 'missing') {
       text = deletedFileDiff(file, snapshot);
     } else if (current.kind === 'file' && snapshotFile !== null) {
+      if (matchesSnapshot(current, snapshotFile, snapshot)) continue;
       const result = runGitStatus(
         [
           '-c',
@@ -2120,7 +2163,7 @@ export function extractHunksForFile(text, file, line) {
  */
 export function readReviewText(repoDir, file) {
   const entry = inspectWorkingFile(repoDir, file);
-  if (entry.kind !== 'file' || entry.size > SNAPSHOT_MAX_FILE_BYTES)
+  if (entry.kind !== 'file' || entry.stat.size > SNAPSHOT_MAX_FILE_BYTES)
     return null;
   try {
     const bytes = fs.readFileSync(entry.full);

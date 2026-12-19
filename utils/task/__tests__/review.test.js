@@ -2725,6 +2725,82 @@ describe('generateIncrementalDiff', () => {
     expect(runGitStatus).not.toHaveBeenCalled();
   });
 
+  test.skipIf(process.platform === 'win32')(
+    'should launch Git only for changed review files',
+    () => {
+      const snapshotDir = path.join(root, '.snapshot-r1');
+      const files = Array.from({ length: 30 }, (_, i) => `note${i}.md`);
+      for (const file of files)
+        fs.writeFileSync(path.join(root, file), 'sample\n');
+      saveSnapshot({ repoDir: root, dir: snapshotDir, files });
+      const runGitStatus = vi.fn(defaultRunGitStatus);
+      const diff = () =>
+        generateIncrementalDiff({
+          repoDir: root,
+          snapshotDir,
+          files,
+          runGitStatus,
+        });
+
+      expect(diff()).toBeNull();
+      expect(runGitStatus).not.toHaveBeenCalled();
+
+      fs.writeFileSync(path.join(root, files[0]), 'SAMPLE\n');
+      fs.appendFileSync(path.join(root, files[1]), 'extra\n');
+      const patch = diff();
+      expect(runGitStatus).toHaveBeenCalledTimes(2);
+      expect(patch).toContain('-sample\n+SAMPLE');
+      expect(patch).toContain('+extra');
+    }
+  );
+
+  test.skipIf(process.platform === 'win32')(
+    'should preserve an executable-bit-only change',
+    () => {
+      const snapshotDir = path.join(root, '.snapshot-r1');
+      const files = ['run.sh'];
+      const file = path.join(root, files[0]);
+      fs.writeFileSync(file, 'echo hello\n');
+      saveSnapshot({ repoDir: root, dir: snapshotDir, files });
+      fs.chmodSync(file, 0o755);
+      const runGitStatus = vi.fn(defaultRunGitStatus);
+      const patch = generateIncrementalDiff({
+        repoDir: root,
+        snapshotDir,
+        files,
+        runGitStatus,
+      });
+      expect(runGitStatus).toHaveBeenCalledTimes(1);
+      expect(patch).toContain('old mode 100644\nnew mode 100755');
+    }
+  );
+
+  test('should defer to Git when the working copy cannot be compared', () => {
+    const snapshotDir = path.join(root, '.snapshot-r1');
+    const files = ['sample.txt'];
+    const file = path.join(root, files[0]);
+    fs.writeFileSync(file, 'before\n');
+    saveSnapshot({ repoDir: root, dir: snapshotDir, files });
+    fs.writeFileSync(file, 'edited\n');
+    const open = fs.openSync;
+    const spy = vi
+      .spyOn(fs, 'openSync')
+      .mockImplementation((name, flags, mode) => {
+        if (name === file) throw new Error('read failed');
+        return open(name, flags, mode);
+      });
+    try {
+      const patch = generateIncrementalDiff({
+        repoDir: root,
+        snapshotDir,
+        files,
+      });
+      expect(patch).toContain('-before\n+edited');
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   test('should skip unchanged files and failed diffs', () => {
     const snapshotDir = path.join(root, '.snapshot-r1');
     seal(snapshotDir, ['same.js', 'broken.js']);
