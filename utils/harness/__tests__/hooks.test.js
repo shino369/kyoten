@@ -503,6 +503,16 @@ describe('the Antigravity wiring', () => {
   });
 });
 
+describe('the approval wiring', () => {
+  test('should wire approval on Claude Code and Codex, on PermissionRequest', () => {
+    const spec = HOOKS.find((item) => item.id === 'plugins-approval');
+    expect(spec?.claude).toEqual([{ event: 'PermissionRequest' }]);
+    expect(spec?.codex).toEqual([{ event: 'PermissionRequest' }]);
+    expect(spec?.dsh ?? []).toEqual([]);
+    expect(spec?.agy ?? []).toEqual([]);
+  });
+});
+
 describe('the committed configs', () => {
   test('should match the manifest in .codex/hooks.json (run pnpm harness sync)', () => {
     expect(

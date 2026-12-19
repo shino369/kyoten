@@ -278,6 +278,17 @@
           }
         ]
       }
+    ],
+    "PermissionRequest": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$CLAUDE_PROJECT_DIR\"/utils/plugins/dispatch.js --event approval --harness claude",
+            "timeout": 10
+          }
+        ]
+      }
     ]
   }
 }

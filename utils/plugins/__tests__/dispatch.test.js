@@ -453,6 +453,66 @@ describe('dispatch', () => {
   });
 });
 
+describe('dispatch on an approval', () => {
+  const approvalInput = {
+    session_id: 's4',
+    cwd: '/work',
+    hook_event_name: 'PermissionRequest',
+    tool_name: 'Bash',
+    tool_input: { command: 'git push' },
+    permission_mode: 'default',
+  };
+
+  test('should run approval hooks on Claude Code and Codex and print nothing, even when a hook prints', async () => {
+    addHook('rec', {
+      hooks: [{ event: 'approval', script: recordScript }],
+    });
+    addHook('loud', {
+      hooks: [{ event: 'approval', script: denyScript('not a decision') }],
+    });
+    for (const harness of /** @type {const} */ (['claude', 'codex'])) {
+      expect(
+        await run({ event: 'approval', harness, input: approvalInput })
+      ).toBeNull();
+      expect(
+        JSON.parse(
+          fs.readFileSync(
+            path.join(root, 'plugins', 'hooks', 'rec', 'payload.json'),
+            'utf8'
+          )
+        )
+      ).toEqual({
+        event: 'approval',
+        harness,
+        session: 's4',
+        cwd: '/work',
+        root,
+        raw: approvalInput,
+      });
+    }
+    expect(logLines()).toEqual([]);
+  });
+
+  test('should not run approval hooks on harnesses without an approval event', async () => {
+    addHook('rec', {
+      hooks: [{ event: 'approval', script: recordScript }],
+    });
+    const file = path.join(root, 'plugins', 'hooks', 'rec', 'payload.json');
+    expect(
+      await run({ event: 'approval', harness: 'dsh', input: approvalInput })
+    ).toBeNull();
+    expect(fs.existsSync(file)).toBe(false);
+    expect(
+      await run({
+        event: 'approval',
+        harness: 'agy',
+        input: approvalInput,
+      })
+    ).toBe('{}');
+    expect(fs.existsSync(file)).toBe(false);
+  });
+});
+
 describe('dispatch on a prompt', () => {
   /** @param {unknown} answer */
   const say = (answer) =>
