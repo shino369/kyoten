@@ -207,7 +207,7 @@ commands it loads.
 
 Those steps change kyoten itself (tracked files, merged on update). For your own hooks and
 subagents use `pnpm plugin` instead ([plugins](plugins.md)): it keeps them in git-ignored
-`plugins/`, and the four `plugins-*` manifest entries, last in every event, run them through one
+`plugins/`, and the `plugins-*` manifest entries, last in every event, run them through one
 dispatcher (`utils/plugins/dispatch.js`). `roleFiles` skips the `plugin--*` agent files it writes,
 so `pnpm harness sync` and `check` leave them alone.
 

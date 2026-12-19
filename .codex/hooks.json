@@ -160,6 +160,17 @@
           }
         ]
       }
+    ],
+    "PermissionRequest": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$(git rev-parse --show-toplevel)/utils/plugins/dispatch.js\" --event approval --harness codex",
+            "timeout": 10
+          }
+        ]
+      }
     ]
   }
 }
