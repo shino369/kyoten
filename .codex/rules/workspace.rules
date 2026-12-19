@@ -992,6 +992,156 @@ prefix_rule(
 )
 
 prefix_rule(
+    pattern = ["git", "push", "-f"],
+    decision = "forbidden",
+    justification = "Not allowed in this workspace (.claude/settings.json permissions.deny; AGENTS.md §1).",
+)
+
+prefix_rule(
+    pattern = ["rtk", "git", "push", "-f"],
+    decision = "forbidden",
+    justification = "Not allowed in this workspace (.claude/settings.json permissions.deny; AGENTS.md §1).",
+)
+
+prefix_rule(
+    pattern = ["rtk", ["proxy", "bypass", "err", "test", "summary"], "git", "push", "-f"],
+    decision = "forbidden",
+    justification = "Not allowed in this workspace (.claude/settings.json permissions.deny; AGENTS.md §1).",
+)
+
+prefix_rule(
+    pattern = ["rtk", ["-v", "-vv", "-vvv", "--verbose", "--ultra-compact", "--skip-env"], "git", "push", "-f"],
+    decision = "forbidden",
+    justification = "Not allowed in this workspace (.claude/settings.json permissions.deny; AGENTS.md §1).",
+)
+
+prefix_rule(
+    pattern = ["rtk", ["-v", "-vv", "-vvv", "--verbose", "--ultra-compact", "--skip-env"], ["proxy", "bypass", "err", "test", "summary"], "git", "push", "-f"],
+    decision = "forbidden",
+    justification = "Not allowed in this workspace (.claude/settings.json permissions.deny; AGENTS.md §1).",
+)
+
+prefix_rule(
+    pattern = ["git", "push", "--force-with-lease"],
+    decision = "forbidden",
+    justification = "Not allowed in this workspace (.claude/settings.json permissions.deny; AGENTS.md §1).",
+)
+
+prefix_rule(
+    pattern = ["rtk", "git", "push", "--force-with-lease"],
+    decision = "forbidden",
+    justification = "Not allowed in this workspace (.claude/settings.json permissions.deny; AGENTS.md §1).",
+)
+
+prefix_rule(
+    pattern = ["rtk", ["proxy", "bypass", "err", "test", "summary"], "git", "push", "--force-with-lease"],
+    decision = "forbidden",
+    justification = "Not allowed in this workspace (.claude/settings.json permissions.deny; AGENTS.md §1).",
+)
+
+prefix_rule(
+    pattern = ["rtk", ["-v", "-vv", "-vvv", "--verbose", "--ultra-compact", "--skip-env"], "git", "push", "--force-with-lease"],
+    decision = "forbidden",
+    justification = "Not allowed in this workspace (.claude/settings.json permissions.deny; AGENTS.md §1).",
+)
+
+prefix_rule(
+    pattern = ["rtk", ["-v", "-vv", "-vvv", "--verbose", "--ultra-compact", "--skip-env"], ["proxy", "bypass", "err", "test", "summary"], "git", "push", "--force-with-lease"],
+    decision = "forbidden",
+    justification = "Not allowed in this workspace (.claude/settings.json permissions.deny; AGENTS.md §1).",
+)
+
+prefix_rule(
+    pattern = ["git", "push", "--mirror"],
+    decision = "forbidden",
+    justification = "Not allowed in this workspace (.claude/settings.json permissions.deny; AGENTS.md §1).",
+)
+
+prefix_rule(
+    pattern = ["rtk", "git", "push", "--mirror"],
+    decision = "forbidden",
+    justification = "Not allowed in this workspace (.claude/settings.json permissions.deny; AGENTS.md §1).",
+)
+
+prefix_rule(
+    pattern = ["rtk", ["proxy", "bypass", "err", "test", "summary"], "git", "push", "--mirror"],
+    decision = "forbidden",
+    justification = "Not allowed in this workspace (.claude/settings.json permissions.deny; AGENTS.md §1).",
+)
+
+prefix_rule(
+    pattern = ["rtk", ["-v", "-vv", "-vvv", "--verbose", "--ultra-compact", "--skip-env"], "git", "push", "--mirror"],
+    decision = "forbidden",
+    justification = "Not allowed in this workspace (.claude/settings.json permissions.deny; AGENTS.md §1).",
+)
+
+prefix_rule(
+    pattern = ["rtk", ["-v", "-vv", "-vvv", "--verbose", "--ultra-compact", "--skip-env"], ["proxy", "bypass", "err", "test", "summary"], "git", "push", "--mirror"],
+    decision = "forbidden",
+    justification = "Not allowed in this workspace (.claude/settings.json permissions.deny; AGENTS.md §1).",
+)
+
+prefix_rule(
+    pattern = ["git", "push", "--delete"],
+    decision = "forbidden",
+    justification = "Not allowed in this workspace (.claude/settings.json permissions.deny; AGENTS.md §1).",
+)
+
+prefix_rule(
+    pattern = ["rtk", "git", "push", "--delete"],
+    decision = "forbidden",
+    justification = "Not allowed in this workspace (.claude/settings.json permissions.deny; AGENTS.md §1).",
+)
+
+prefix_rule(
+    pattern = ["rtk", ["proxy", "bypass", "err", "test", "summary"], "git", "push", "--delete"],
+    decision = "forbidden",
+    justification = "Not allowed in this workspace (.claude/settings.json permissions.deny; AGENTS.md §1).",
+)
+
+prefix_rule(
+    pattern = ["rtk", ["-v", "-vv", "-vvv", "--verbose", "--ultra-compact", "--skip-env"], "git", "push", "--delete"],
+    decision = "forbidden",
+    justification = "Not allowed in this workspace (.claude/settings.json permissions.deny; AGENTS.md §1).",
+)
+
+prefix_rule(
+    pattern = ["rtk", ["-v", "-vv", "-vvv", "--verbose", "--ultra-compact", "--skip-env"], ["proxy", "bypass", "err", "test", "summary"], "git", "push", "--delete"],
+    decision = "forbidden",
+    justification = "Not allowed in this workspace (.claude/settings.json permissions.deny; AGENTS.md §1).",
+)
+
+prefix_rule(
+    pattern = ["git", "push", "-d"],
+    decision = "forbidden",
+    justification = "Not allowed in this workspace (.claude/settings.json permissions.deny; AGENTS.md §1).",
+)
+
+prefix_rule(
+    pattern = ["rtk", "git", "push", "-d"],
+    decision = "forbidden",
+    justification = "Not allowed in this workspace (.claude/settings.json permissions.deny; AGENTS.md §1).",
+)
+
+prefix_rule(
+    pattern = ["rtk", ["proxy", "bypass", "err", "test", "summary"], "git", "push", "-d"],
+    decision = "forbidden",
+    justification = "Not allowed in this workspace (.claude/settings.json permissions.deny; AGENTS.md §1).",
+)
+
+prefix_rule(
+    pattern = ["rtk", ["-v", "-vv", "-vvv", "--verbose", "--ultra-compact", "--skip-env"], "git", "push", "-d"],
+    decision = "forbidden",
+    justification = "Not allowed in this workspace (.claude/settings.json permissions.deny; AGENTS.md §1).",
+)
+
+prefix_rule(
+    pattern = ["rtk", ["-v", "-vv", "-vvv", "--verbose", "--ultra-compact", "--skip-env"], ["proxy", "bypass", "err", "test", "summary"], "git", "push", "-d"],
+    decision = "forbidden",
+    justification = "Not allowed in this workspace (.claude/settings.json permissions.deny; AGENTS.md §1).",
+)
+
+prefix_rule(
     pattern = ["git", "reset", "--hard"],
     decision = "forbidden",
     justification = "Not allowed in this workspace (.claude/settings.json permissions.deny; AGENTS.md §1).",
@@ -1227,36 +1377,6 @@ prefix_rule(
 
 prefix_rule(
     pattern = ["rtk", ["-v", "-vv", "-vvv", "--verbose", "--ultra-compact", "--skip-env"], ["proxy", "bypass", "err", "test", "summary"], "killall"],
-    decision = "prompt",
-    justification = "Ask the user first (.claude/settings.json permissions.ask; AGENTS.md §1).",
-)
-
-prefix_rule(
-    pattern = ["git", "push"],
-    decision = "prompt",
-    justification = "Ask the user first (.claude/settings.json permissions.ask; AGENTS.md §1).",
-)
-
-prefix_rule(
-    pattern = ["rtk", "git", "push"],
-    decision = "prompt",
-    justification = "Ask the user first (.claude/settings.json permissions.ask; AGENTS.md §1).",
-)
-
-prefix_rule(
-    pattern = ["rtk", ["proxy", "bypass", "err", "test", "summary"], "git", "push"],
-    decision = "prompt",
-    justification = "Ask the user first (.claude/settings.json permissions.ask; AGENTS.md §1).",
-)
-
-prefix_rule(
-    pattern = ["rtk", ["-v", "-vv", "-vvv", "--verbose", "--ultra-compact", "--skip-env"], "git", "push"],
-    decision = "prompt",
-    justification = "Ask the user first (.claude/settings.json permissions.ask; AGENTS.md §1).",
-)
-
-prefix_rule(
-    pattern = ["rtk", ["-v", "-vv", "-vvv", "--verbose", "--ultra-compact", "--skip-env"], ["proxy", "bypass", "err", "test", "summary"], "git", "push"],
     decision = "prompt",
     justification = "Ask the user first (.claude/settings.json permissions.ask; AGENTS.md §1).",
 )

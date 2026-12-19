@@ -93,8 +93,7 @@ const justification = (words) =>
 
 /**
  * `.codex/rules/workspace.rules`: one execpolicy prefix rule per command
- * rule. Codex applies the strictest match, so `git push --force` stays
- * forbidden although `git push` only prompts.
+ * rule. When several prefixes match, Codex applies the strictest decision.
  *
  * @param {Permissions} permissions
  * @returns {string}
