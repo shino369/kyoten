@@ -107,7 +107,7 @@ and `list` reports the clash.
 | `name`          | the folder name                                                                                                                                                                                                        |
 | `description`   | optional string                                                                                                                                                                                                        |
 | `harnesses`     | one or more of `claude`, `codex`, `dsh`, `agy` (`dscc` counts as `claude`)                                                                                                                                             |
-| `hooks[].event` | `pre_tool`, `post_tool`, `stop`, or `prompt`                                                                                                                                                                           |
+| `hooks[].event` | `pre_tool`, `post_tool`, `stop`, `prompt`, or `approval`                                                                                                                                                               |
 | `hooks[].tools` | tool events only: any of `shell`, `edit`, `read` (default: all three)                                                                                                                                                  |
 | `hooks[].run`   | argv, no shell, run with the hook folder as the working directory. `run[0]` is `node` (the Node running kyoten), a file in the hook folder, or a command on `PATH` (on Windows a `.cmd`/`.bat` runs through `cmd.exe`) |
 | `cli`           | optional argv for `kyoten plugin run <hook> [args…]` (same rules as `hooks[].run`, run from the caller's working directory; a `node <file>` script inside the hook folder is resolved automatically)                   |
@@ -123,9 +123,11 @@ Unknown keys are errors, so a typo is reported instead of silently doing nothing
 | `post_tool` | `PostToolUse`, same tools                                       | `PostToolUse` `Bash\|apply_patch` | `PostToolUse`, same tools                                                     | `PostToolUse` (shell, read, edit tools) |
 | `stop`      | `Stop`                                                          | `Stop`                            | `Stop`                                                                        | `Stop`                                  |
 | `prompt`    | `UserPromptSubmit`                                              | `UserPromptSubmit`                | `UserPromptSubmit`                                                            | a turn's first `PreInvocation`          |
+| `approval`  | `PermissionRequest`                                             | not yet                           | not yet                                                                       | not yet                                 |
 
 Codex reads files through the shell, so a `read` subscription never runs there. `list` shows every
-place a hook can never run.
+place a hook can never run. `approval` runs the moment Claude Code asks the user to allow a tool
+call; the hook's `raw` carries `tool_name`, `tool_input`, and `permission_mode`.
 
 ### Input and output
 
@@ -164,7 +166,9 @@ The notes of all prompt hooks are joined with newlines and passed as the CLI's e
 (`additionalContext` in Claude Code, Codex, and DSH; an injected system message in agy). Avoid
 echoing untrusted external text verbatim into `context`, because it enters the model's context
 without extra framing. That is the
-only way a plugin hook reaches the model: `post_tool` and `stop` hooks print nothing. The hooks of
+only way a plugin hook reaches the model: `post_tool`, `stop`, and `approval` hooks print nothing.
+An `approval` hook exits 0 silently to leave the normal permission prompt in place; printing a
+decision there is ignored. The hooks of
 one event run in parallel, each stopped after 5 seconds. A hook that exits non-zero or times out,
 or a `pre_tool` or `prompt` hook that prints something else, counts as no answer and is logged to
 `logs/<YYYYMMDD>/plugins.jsonl` (stderr redacted).
@@ -220,7 +224,7 @@ echo '{"event":"pre_tool","tool":{"kind":"shell","command":"psql prod"}}' \
 
 ## Notes per harness
 
-- **Codex** trusts hooks by their position. The four kyoten plugin entries come after every
+- **Codex** trusts hooks by their position. The kyoten plugin entries come after every
   built-in one, so run `/hooks` in Codex once after the release that adds them (and again after the
   one that added `prompt`); adding or changing plugins later needs no new trust.
 - **DSH** runs hooks through its Claude hooks bridge, as for kyoten's own hooks. A `post_tool`

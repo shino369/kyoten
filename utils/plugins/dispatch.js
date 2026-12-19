@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * The one hook entry for `kyoten plugin` hooks:
- * `node utils/plugins/dispatch.js --event pre_tool|post_tool|stop|prompt --harness <h>`.
+ * `node utils/plugins/dispatch.js --event pre_tool|post_tool|stop|prompt|approval --harness <h>`.
  * The manifest's `plugins-*` entries (utils/harness/hooks.js) start it; it
  * reads `.kyoten/plugins.json` and each added hook's hook.json at every event,
  * so an edit applies at once, and runs the matching hooks in parallel, each
@@ -13,7 +13,8 @@
  * joined. A `prompt` hook may answer `{ "context": "…" }` (at most
  * MAX_CONTEXT characters each); the contexts, joined, are the only text a
  * plugin adds to the model's context. agy runs prompt hooks on a turn's first
- * PreInvocation only.
+ * PreInvocation only. `approval` hooks (Claude Code `PermissionRequest`)
+ * print nothing: exiting 0 leaves the normal permission prompt in place.
  *
  * Fails open: an error prints nothing (agy: `{}`, as the audit hook does).
  * Headless runs and the reviewer/verifier roles run no plugin hook. A hook

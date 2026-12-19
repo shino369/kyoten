@@ -15,7 +15,13 @@ import { HOOKS } from '../harness/hooks.js';
 import { HARNESSES, checkName, isObject } from './state.js';
 
 export const HOOK_FILE = 'hook.json';
-export const HOOK_EVENTS = ['pre_tool', 'post_tool', 'stop', 'prompt'];
+export const HOOK_EVENTS = [
+  'pre_tool',
+  'post_tool',
+  'stop',
+  'prompt',
+  'approval',
+];
 export const TOOL_KINDS = ['shell', 'edit', 'read'];
 const TOOL_EVENTS = new Set(['pre_tool', 'post_tool']);
 const TOP_KEYS = new Set([
@@ -33,6 +39,7 @@ const SPEC_EVENTS = /** @type {Record<string, string>} */ ({
   'plugins-post-tool': 'post_tool',
   'plugins-stop': 'stop',
   'plugins-prompt': 'prompt',
+  'plugins-approval': 'approval',
 });
 
 /**
@@ -300,7 +307,7 @@ export function checkHook(
       const event = /** @type {string} */ (entry.event);
       if (!HOOK_EVENTS.includes(event)) {
         problems.push(
-          `${at}.event: must be pre_tool, post_tool, stop, or prompt`
+          `${at}.event: must be pre_tool, post_tool, stop, prompt, or approval`
         );
       }
       const isToolEvent = TOOL_EVENTS.has(event);

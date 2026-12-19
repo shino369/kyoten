@@ -65,6 +65,7 @@ describe('checkHook', () => {
       { event: 'post_tool', run: ['node', 'guard.js'] },
       { event: 'stop', run: ['notify-send', 'done'] },
       { event: 'prompt', run: ['node', 'guard.js'] },
+      { event: 'approval', run: ['node', 'guard.js'] },
     ];
     const { hook, problems } = checkHook(JSON.stringify(value), dir, {
       onPath,
@@ -78,6 +79,7 @@ describe('checkHook', () => {
       },
       { event: 'stop', run: ['notify-send', 'done'] },
       { event: 'prompt', run: ['node', 'guard.js'] },
+      { event: 'approval', run: ['node', 'guard.js'] },
     ]);
   });
 
@@ -156,7 +158,7 @@ describe('checkHook', () => {
     [
       'an unknown event',
       { event: 'session', run: ['node', 'guard.js'] },
-      'hooks[0].event: must be pre_tool, post_tool, stop, or prompt',
+      'hooks[0].event: must be pre_tool, post_tool, stop, prompt, or approval',
     ],
     [
       'tools on stop',
@@ -340,7 +342,14 @@ describe('checkHook cli and resolveCliCommand', () => {
 
 describe('wiredEvents', () => {
   test('should read the plugin events each harness wires', () => {
-    for (const harness of /** @type {const} */ (['claude', 'codex', 'dsh'])) {
+    expect([...wiredEvents('claude', PLUGIN_HOOKS)]).toEqual([
+      'pre_tool',
+      'post_tool',
+      'stop',
+      'prompt',
+      'approval',
+    ]);
+    for (const harness of /** @type {const} */ (['codex', 'dsh'])) {
       expect([...wiredEvents(harness, PLUGIN_HOOKS)]).toEqual([
         'pre_tool',
         'post_tool',
