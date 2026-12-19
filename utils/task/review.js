@@ -850,19 +850,25 @@ function resolveInside(baseDir, relPath) {
 }
 
 /**
- * Whether `full` resolves (through symlinks) to a regular file inside `root`.
+ * @typedef {{ full: string, stat: fs.Stats }} InspectedFile
+ */
+
+/**
+ * Inspect a regular file only if it resolves inside `root`.
  *
  * @param {string} root
  * @param {string} full
- * @returns {boolean}
+ * @returns {InspectedFile | null}
  */
 function realFileInside(root, full) {
   try {
-    if (!fs.lstatSync(full).isFile()) return false;
+    const stat = fs.lstatSync(full);
+    if (!stat.isFile()) return null;
     const rel = path.relative(fs.realpathSync(root), fs.realpathSync(full));
-    return Boolean(rel) && !isOutsideRel(rel) && !path.isAbsolute(rel);
+    if (!rel || isOutsideRel(rel) || path.isAbsolute(rel)) return null;
+    return { full, stat };
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -966,7 +972,7 @@ function selectGitChanges({ repoDir, scope, runGit }) {
  *
  * @param {string} repoDir
  * @param {string} file
- * @returns {{ kind: 'secret' | 'unsafe' | 'missing' | 'other' } | { kind: 'symlink', full: string } | { kind: 'file', full: string, stat: fs.Stats }}
+ * @returns {{ kind: 'secret' | 'unsafe' | 'missing' | 'other' } | { kind: 'symlink', full: string } | ({ kind: 'file' } & InspectedFile)}
  */
 function inspectWorkingFile(repoDir, file) {
   if (isSecretFile(file)) return { kind: 'secret' };
@@ -1341,11 +1347,11 @@ function snapshotLayout(dir) {
  *
  * @param {SnapshotLayout} layout
  * @param {string} file
- * @returns {string | null}
+ * @returns {InspectedFile | null}
  */
 function snapshotCopy(layout, file) {
   const full = resolveInside(layout.filesRoot, file);
-  return full !== null && realFileInside(layout.filesRoot, full) ? full : null;
+  return full === null ? null : realFileInside(layout.filesRoot, full);
 }
 
 /**
@@ -1498,39 +1504,47 @@ function rewriteNoIndexHeaders(patch, file) {
     .replace(/^\+\+\+ .*$/m, () => `+++ b/${file}`);
 }
 
+/** @param {fs.Stats} before @param {fs.Stats} after */
+function sameFileState(before, after) {
+  return (
+    before.dev === after.dev &&
+    before.ino === after.ino &&
+    before.size === after.size &&
+    before.mode === after.mode &&
+    before.ctimeMs === after.ctimeMs &&
+    before.mtimeMs === after.mtimeMs
+  );
+}
+
 /**
  * Git also reports mode-only changes. Private snapshots use 0600, so compare
  * executable bits, not general permissions. Keep Git as the fallback for
  * Windows mode semantics, concurrent changes and incomplete reads.
  *
- * @param {{ full: string, stat: fs.Stats }} current
- * @param {string} snapshotFile
+ * @param {InspectedFile} current
+ * @param {InspectedFile} saved
  * @param {Buffer} snapshot
  */
-function matchesSnapshot({ full, stat }, snapshotFile, snapshot) {
+function matchesSnapshot({ full, stat }, saved, snapshot) {
   if (
     process.platform === 'win32' ||
     stat.size !== snapshot.length ||
-    stat.size > SNAPSHOT_MAX_FILE_BYTES
+    saved.stat.size !== snapshot.length ||
+    stat.size > SNAPSHOT_MAX_FILE_BYTES ||
+    (stat.mode & 0o111) !== (saved.stat.mode & 0o111)
   )
     return false;
   try {
-    const saved = fs.lstatSync(snapshotFile);
-    if (!saved.isFile() || (stat.mode & 0o111) !== (saved.mode & 0o111))
-      return false;
     const { O_RDONLY, O_NOFOLLOW, O_NONBLOCK } = fs.constants;
     const fd = fs.openSync(full, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
     try {
-      const opened = fs.fstatSync(fd);
-      if (opened.dev !== stat.dev || opened.ino !== stat.ino) return false;
+      if (!sameFileState(stat, fs.fstatSync(fd))) return false;
       const bytes = Buffer.alloc(snapshot.length);
       if (fs.readSync(fd, bytes) !== bytes.length || !snapshot.equals(bytes))
         return false;
-      const after = fs.lstatSync(full);
       return (
-        after.dev === stat.dev &&
-        after.ino === stat.ino &&
-        after.ctimeMs === stat.ctimeMs
+        sameFileState(saved.stat, fs.lstatSync(saved.full)) &&
+        sameFileState(stat, fs.lstatSync(full))
       );
     } finally {
       fs.closeSync(fd);
@@ -1591,17 +1605,16 @@ export function generateIncrementalDiff({
       total += Buffer.byteLength(notice);
       continue;
     }
-    const snapshotPath = snapshotCopy(layout, file);
+    const saved = snapshotCopy(layout, file);
     /** @type {Buffer | null} */
     let snapshot = null;
-    if (snapshotPath !== null) {
+    if (saved !== null) {
       try {
-        snapshot = fs.readFileSync(snapshotPath);
+        snapshot = fs.readFileSync(saved.full);
       } catch {
         snapshot = null;
       }
     }
-    const snapshotFile = snapshot === null ? null : snapshotPath;
     const current = inspectWorkingFile(repoDir, file);
     /** @type {string | null} */
     let text = null;
@@ -1635,8 +1648,8 @@ export function generateIncrementalDiff({
       }
     } else if (current.kind === 'missing') {
       text = deletedFileDiff(file, snapshot);
-    } else if (current.kind === 'file' && snapshotFile !== null) {
-      if (matchesSnapshot(current, snapshotFile, snapshot)) continue;
+    } else if (current.kind === 'file' && saved !== null) {
+      if (matchesSnapshot(current, saved, snapshot)) continue;
       const result = runGitStatus(
         [
           '-c',
@@ -1648,7 +1661,7 @@ export function generateIncrementalDiff({
           '--no-textconv',
           '--no-color',
           '--',
-          snapshotFile,
+          saved.full,
           current.full,
         ],
         repoDir

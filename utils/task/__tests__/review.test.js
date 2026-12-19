@@ -2775,6 +2775,70 @@ describe('generateIncrementalDiff', () => {
     }
   );
 
+  test.skipIf(process.platform === 'win32')(
+    'should show an append within one filesystem timestamp tick',
+    () => {
+      const files = ['sample.txt'];
+      const file = path.join(root, files[0]);
+      const snapshotDir = path.join(root, '.snapshot-r1');
+      fs.writeFileSync(file, 'before\n');
+      saveSnapshot({ repoDir: root, dir: snapshotDir, files });
+      fs.appendFileSync(file, 'changed\n');
+      // The initial inspection saw the old size, but timestamps are identical.
+      const lstat = fs.lstatSync;
+      let first = true;
+      const spy = vi
+        .spyOn(fs, 'lstatSync')
+        .mockImplementation((name, options) => {
+          const stat = lstat(name, /** @type {any} */ (options));
+          if (name === file && first) {
+            first = false;
+            stat.size = 7;
+          }
+          return stat;
+        });
+      try {
+        const patch = generateIncrementalDiff({
+          repoDir: root,
+          snapshotDir,
+          files,
+        });
+        expect(patch).toContain('+changed');
+      } finally {
+        spy.mockRestore();
+      }
+    }
+  );
+
+  test('should defer to Git if the snapshot is replaced during comparison', () => {
+    const files = ['sample.txt'];
+    const snapshotDir = path.join(root, '.snapshot-r1');
+    const saved = path.join(snapshotDir, 'files', files[0]);
+    fs.writeFileSync(path.join(root, files[0]), 'before\n');
+    saveSnapshot({ repoDir: root, dir: snapshotDir, files });
+    const read = fs.readFileSync;
+    const spy = vi
+      .spyOn(fs, 'readFileSync')
+      .mockImplementation((name, options) => {
+        const content = read(name, options);
+        if (name === saved) {
+          fs.writeFileSync(saved + '.next', 'edited\n');
+          fs.renameSync(saved + '.next', saved);
+        }
+        return content;
+      });
+    try {
+      const patch = generateIncrementalDiff({
+        repoDir: root,
+        snapshotDir,
+        files,
+      });
+      expect(patch).toContain('-edited\n+before');
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   test('should defer to Git when the working copy cannot be compared', () => {
     const snapshotDir = path.join(root, '.snapshot-r1');
     const files = ['sample.txt'];
