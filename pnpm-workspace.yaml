@@ -5,7 +5,7 @@ catalogs:
   dev:
     '@playwright/test': ^1.65.2
     '@types/chrome': ^0.3.10
-    '@types/node': ^24.19.4
+    '@types/node': ^24.19.5
     '@vitest/coverage-v8': ^5.1.2
     '@vitest/ui': ^5.1.2
     agent-browser: ^0.45.0
