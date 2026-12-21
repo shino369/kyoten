@@ -207,6 +207,8 @@ pnpm memory export                  # checksummed .tar.gz backup; restore via im
 
 ## 🧩 技能（Skills）
 
+執行 `pnpm plugin list --skill` 即可查看哪些技能是內建的、哪些是你自行新增的，以及各項技能的來源。在 kyoten 據點中，請將 `pnpm plugin` 換成 `kyoten plugin`。
+
 ### 🏠 專案自建技能
 
 | 技能              | 功能說明                                                      |
@@ -215,9 +217,9 @@ pnpm memory export                  # checksummed .tar.gz backup; restore via im
 | `context-manager` | 搭配脈絡監控器，預防脈絡品質退化並協助恢復。                  |
 | `web-browsing`    | 網頁互動、真實瀏覽器工作階段與 e2e 測試的工具選擇與工作流程。 |
 
-### 📦 外部技能（`skills-lock.json`）
+### 📦 外部技能
 
-外部技能不會提交至 Git。執行 `pnpm plugin sync` 即可安裝推薦組合；每項技能皆會安裝至本機且由 Git 忽略的 `.agents/skills/` 目錄。來源與雜湊值皆鎖定於 `skills-lock.json`，各上游儲存庫均適用其各自的授權條款。
+`pnpm plugin sync` 會安裝 `skills-lock.json`（工作區預設技能）與 `skills-lock.local.json`（你自行新增的技能）中尚未安裝的技能。`agent-browser` 技能由 pnpm 相依套件提供。各上游專案均有各自的授權條款。
 
 #### ✨ Kyoten Skills（[shino369/kyoten-skills](https://github.com/shino369/kyoten-skills)，MIT）
 
@@ -234,24 +236,28 @@ pnpm memory export                  # checksummed .tar.gz backup; restore via im
 
 `engineering` 技能是為 kyoten 撰寫，構想來自 [pstack](https://github.com/cursor/plugins/tree/main/pstack)（MIT，Lauren Tan）、[mattpocock/skills](https://github.com/mattpocock/skills)（MIT，Matt Pocock），以及 [google-gemini/demolab](https://github.com/google-gemini/demolab) 的 `deep-research`（Apache-2.0）。
 
-選用（`creative/*`，不包含在 `skills-lock.json` 中——有需要時執行 `pnpm plugin add --url shino369/kyoten-skills --skill <name>` 在本機安裝，不會更動 `skills-lock.json`）：
+以下創作技能可依需要選用，執行 `pnpm plugin add --url shino369/kyoten-skills --skill <name>` 即可安裝。
 
 | 技能                     | 分類       | 功能說明                                                                                                                                                                                                     |
 | ------------------------ | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `transparent-background` | `creative` | 將純色背景圖片轉為邊緣乾淨的透明 PNG，並支援清理殘留雜點與局部換色。                                                                                                                                         |
 | `game-image-extraction`  | `creative` | 擷取、轉換並驗證 Unity（`*_Data`／Addressables）與吉里吉里 2/Z（`.xp3`）遊戲圖片素材（支援純中繼資料檢查）。                                                                                                 |
 | `psd-flats-cleanup`      | `creative` | 整理分層 8-bit RGB PSD 中的草稿平塗（底色），使其貼合線稿並輸出可編輯 PSD 複本與檢視用 PNG。作者：[staryume](https://github.com/staryume)（[Coloring Helper](https://github.com/staryume/ColoringHelper)）。 |
-| `japanese-tts`           | `creative` | 於 `speech.cpp` 上執行的本機日語 TTS，支援 Drama-3-Japanese（富表現力動漫語音與耳語 ASMR）及 Irodori-TTS（輕量快速、MIT 授權）。                                                                             |
+| `japanese-tts`           | `creative` | 透過 `speech.cpp` 或 `irodori-cpu` 執行 Drama-3-Japanese 或 Irodori-TTS（v5 或 v4.1），合成一般日語語音或耳語台詞。                                                                                          |
+
+#### 🎧 日語語音合成與 ASMR（[shino369/japanese-tts-asmr](https://github.com/shino369/japanese-tts-asmr)）
+
+若要製作 WAV 成品，請安裝 `japanese-tts-asmr`。內含四個 Node.js 工具，可建立語音檔、批次合成台詞、檢查各段音訊是否削波或遭截斷，並混製成 48 kHz 母帶。[試聽示範音檔](https://shino369.github.io/japanese-tts-asmr/)。
+
+```bash
+pnpm plugin add --url shino369/japanese-tts-asmr --skill japanese-tts-asmr
+```
+
+這套工具可獨立於 E-chan 運作。若要在即時朗讀時同步觸發角色動作，請使用下方介紹的 E-chan `asmr` 技能。
 
 #### 🎭 Live2D From Image（[shino369/live2d-from-image](https://github.com/shino369/live2d-from-image)，MIT）
 
-已從 `kyoten-skills` 獨立為專屬儲存庫，並提供[線上示範](https://shino369.github.io/live2d-from-image/)。
-
-| 技能                | 分類       | 功能說明                                                                                                                  |
-| ------------------- | ---------- | ------------------------------------------------------------------------------------------------------------------------- |
-| `live2d-from-image` | `creative` | 透過 See-through 與 PSD2Live，將單張角色插畫或分件立繪轉換為 Live2D Cubism v5 模型（`.moc3`、VTube Studio、WebGL、GIF）。 |
-
-若要在不更動 `skills-lock.json` 的情況下於本機安裝：
+從插畫、分件 PNG 或分層 PSD 建立 Live2D Cubism 5 模型（`.moc3`）。你可以匯出 VTube Studio 套件，或在 WebGL 檢視器中測試模型的綁定效果，並視需要啟用攝影機追蹤。[試用線上示範](https://shino369.github.io/live2d-from-image/)。
 
 ```bash
 pnpm plugin add --url shino369/live2d-from-image --skill live2d-from-image
@@ -263,12 +269,12 @@ pnpm plugin add --url shino369/live2d-from-image --skill live2d-from-image
 
 ```bash
 pnpm plugin add --url shino369/echan --hook echan --skill echan asmr
-pnpm plugin run echan setup --clone <dir>   # 既有的 clone，或要 clone 的位置
-pnpm plugin run echan fetch                 # E-chan 模型（以 assets.json 驗證）
-pnpm plugin run echan voice on              # 及／或 avatar on
+pnpm plugin run echan setup --clone <dir>   # an existing clone, or where to clone it
+pnpm plugin run echan fetch                 # the E-chan model (verified against assets.json)
+pnpm plugin run echan voice on              # and/or avatar on
 ```
 
-程式碼採 MIT 授權；E-chan 的模型與美術素材僅限個人非商業使用。詳見 [echan 的 README](https://github.com/shino369/echan#kyoten-hook-與技能)。
+程式碼採 MIT 授權；E-chan 的模型與美術素材僅限個人非商業使用。詳見 [echan 的 README](https://github.com/shino369/echan#kyoten-hook-and-skill)。
 
 #### 🌐 瀏覽器與網頁
 
@@ -286,15 +292,13 @@ pnpm plugin run echan voice on              # 及／或 avatar on
 | --------------- | ---------------------------------- | --------------------------------------------------------- | ---------- |
 | `skill-creator` | 建立、編輯、評測並最佳化代理技能。 | [anthropics/skills](https://github.com/anthropics/skills) | Anthropic  |
 
-個人或選用技能（例如 `i-have-adhd`）不包含在推薦鎖定清單中，可使用 `pnpm dlx skills add ayghri/i-have-adhd --skill i-have-adhd --copy --agent claude-code` 個別安裝。
-
-> 所有第三方技能皆維持其各自的上游授權條款。除了 `skill-creator` 在 `.agents/skills/skill-creator/LICENSE.txt` 隨附 `LICENSE.txt` 之外，其餘已安裝的複本均不含授權檔案；請參閱上述來源儲存庫以確認授權內容。
+使用 `pnpm plugin add --url <owner/repo> --skill <name>` 安裝個人技能，這些技能就會記錄在本機鎖定檔中。
 
 ### ⚙️ 管理技能
 
 專案自建技能存放於 `.agents/skills/` 並提交至本儲存庫。若要新增自建技能，請參閱 `.agents/skills/workspace-setup/SKILL.md` 中的「Adding a project-owned skill」章節。
 
-外部技能**不會提交至 Git**。請使用 Vercel 的 [`skills` CLI](https://github.com/vercel-labs/skills)（[skills.sh](https://skills.sh) 生態系）從 `skills-lock.json` 安裝推薦組合：
+在 clone 中，請使用 `pnpm plugin` 管理技能、子代理與 Hook。安裝路徑與權限詳見[外掛指南](docs/plugins.md)。
 
 ```bash
 pnpm plugin sync                                        # install everything in both skills locks, link skills, re-write plugin agents
@@ -303,33 +307,29 @@ pnpm plugin add --dir <folder> --agent <name> --hook <name>  # your own subagent
 pnpm plugin list                                        # skills, agents, and hooks, and where each reaches
 pnpm plugin remove --skill <name>                       # uninstall (moved to tasks/.trash/ for 7 days)
 pnpm plugin run <hook> [args…]                          # run a hook plugin's own CLI (its "cli" in hook.json)
-pnpm skills:install --only <name>                       # install only the named skills (comma-separated)
-pnpm skills:update                                      # update installed skills
-pnpm skills:check                                       # verify lock entries are installed
+pnpm plugin list --skill                                # show skills and their sources
 ```
 
-安裝作業採用 skills.sh 搭配 `--agent claude-code codex` 的預設配置：實際檔案會安裝至 `.agents/skills/<name>/`（由 Codex 與 Antigravity 原生讀取），並在 `.claude/skills/<name>` 建立指向該處的相對符號連結。`pnpm plugin sync`（原 `skills:link`）會為專案自建技能建立相同的連結、遷移舊版複製安裝的檔案、清除過時連結，並在 Windows 上自動改用目錄連接點（Directory Junction）。外部安裝的技能會保持未追蹤狀態；僅在刻意變更預設技能組合時才提交 `skills-lock.json`。`skills:check` 會驗證 `skills-lock.json`（以及若存在，由 Git 忽略的 `skills-lock.local.json`）中的每個項目是否皆已安裝，且 frontmatter 名稱相符。
-
-鎖定檔中的雜湊值是來源快照雜湊值，無法從本機安裝的複本重現，因此請透過 `git diff` 檢視內容變更。在 Windows 上，`skills:update` 可能會在成功更新後因上游工具異常中斷而回傳結束碼 127——判定失敗前請先確認檔案是否已更新。
-
-若想在本機安裝選用技能而不更動受追蹤的 `skills-lock.json`，請執行 `pnpm plugin add --url <owner/repo> --skill <name>`。該指令會將項目記錄至由 Git 忽略的 `skills-lock.local.json`、還原 `skills-lock.json`，並為技能建立連結。自訂的子代理與 Hook 同樣透過 `pnpm plugin` 新增，`kyoten update` 後仍會保留（詳見 [docs/plugins.md](docs/plugins.md)）。`pnpm skills:add`、`skills:install` 與 `skills:link` 在此版本仍可使用，並會顯示取代它們的 `pnpm plugin` 指令（若想保留在 `skills-lock.json` 中，請使用 `skills:add --tracked`）。
+`pnpm plugin sync` 會在 `.claude/skills/` 中建立指向 `.agents/skills/` 各項技能的連結，在 Windows 上也可使用目錄連接點。執行 `kyoten update` 後，本機新增的項目仍會保留。只有在變更工作區預設技能時，才需要提交 `skills-lock.json`。
 
 ### 🔧 技能執行環境需求
 
 多數技能僅包含操作指引，以下技能則需要本機執行環境：
 
-| 技能                               | 執行環境                                                                                                  | 檢查／安裝方式                                                                                                                                       |
-| ---------------------------------- | --------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `agent-browser`                    | `agent-browser` CLI                                                                                       | `pnpm exec agent-browser --version`；先執行一次 `pnpm exec agent-browser install`，之後使用 `pnpm exec agent-browser ...`（開發相依套件）            |
-| `browser-use`                      | `browser-use` CLI                                                                                         | `browser-use --version`；透過 `uv tool install --python 3.12 browser-use` 安裝                                                                       |
-| `playwright-cli`                   | 本機 Playwright                                                                                           | `pnpm exec playwright --version`；執行 `pnpm exec playwright cli ...`                                                                                |
-| `skill-creator`                    | Python 3.12 + PyYAML                                                                                      | 於技能目錄內執行 `uv run --with pyyaml --python 3.12 python ...`                                                                                     |
-| `transparent-background`（_選用_） | `uv` >= 0.9.17（Python 3.12 + Pillow、NumPy、SciPy）                                                      | 於受信任的資料夾使用 `.agents/skills/transparent-background/SKILL.md` 中鎖定版本的 `ia` 輔助指令（`ia --help`）                                      |
-| `game-image-extraction`（_選用_）  | `uv` >= 0.9.17（Python 3.12 + Pillow、選用 `UnityPy`）                                                    | 於受信任的資料夾使用 `.agents/skills/game-image-extraction/SKILL.md` 中鎖定版本的 `ge`／`geu` 輔助指令（`ge --help`）                                |
-| `psd-flats-cleanup`（_選用_）      | `uv` >= 0.9.17（Python 3.12 + `psd-tools`、Pillow、NumPy、SciPy）                                         | 於受信任的資料夾使用 `.agents/skills/psd-flats-cleanup/SKILL.md` 中鎖定版本的 `pfc` 輔助指令（`pfc --help`）                                         |
-| `live2d-from-image`（_選用_）      | `uv` >= 0.9.17（Python 3.12 + Pillow、NumPy、SciPy、`psd-tools`）、See-through、PSD2Live 3.8.4+、Node 24+ | 於受信任的資料夾使用 `.agents/skills/live2d-from-image/SKILL.md` 中鎖定版本的 `l2d` 輔助指令（`l2d --help`）；設定 `PSD2LIVE_DIR` 或傳入 `--p2l-dir` |
-| `dependency-update`                | `gh` CLI                                                                                                  | `gh --version`；請至 <https://cli.github.com/> 安裝（亦用於 PR 附件處理）                                                                            |
-| Playwright e2e                     | Chromium                                                                                                  | `pnpm exec playwright install chromium`                                                                                                              |
+| 技能                                          | 執行環境                                                                        | 檢查／安裝方式                                                                                                                                 |
+| --------------------------------------------- | ------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `agent-browser`                               | `agent-browser` CLI                                                             | `pnpm exec agent-browser --version`；先執行一次 `pnpm exec agent-browser install`，之後使用 `pnpm exec agent-browser ...`（開發相依套件）      |
+| `browser-use`                                 | `browser-use` CLI                                                               | `browser-use --version`；透過 `uv tool install --python 3.12 browser-use` 安裝                                                                 |
+| `playwright-cli`                              | 本機 Playwright                                                                 | `pnpm exec playwright --version`；執行 `pnpm exec playwright cli ...`                                                                          |
+| `skill-creator`                               | Python 3.12 + PyYAML                                                            | 於技能目錄內執行 `uv run --with pyyaml --python 3.12 python ...`                                                                               |
+| `transparent-background`（_選用_）            | `uv` >= 0.9.17（Python 3.12 + Pillow、NumPy、SciPy）                            | 於受信任的資料夾使用 `.agents/skills/transparent-background/SKILL.md` 中鎖定版本的 `ia` 輔助指令（`ia --help`）                                |
+| `game-image-extraction`（_選用_）             | `uv` >= 0.9.17（Python 3.12 + Pillow、選用 `UnityPy`）                          | 於受信任的資料夾使用 `.agents/skills/game-image-extraction/SKILL.md` 中鎖定版本的 `ge`／`geu` 輔助指令（`ge --help`）                          |
+| `psd-flats-cleanup`（_選用_）                 | `uv` >= 0.9.17（Python 3.12 + `psd-tools`、Pillow、NumPy、SciPy）               | 於受信任的資料夾使用 `.agents/skills/psd-flats-cleanup/SKILL.md` 中鎖定版本的 `pfc` 輔助指令（`pfc --help`）                                   |
+| `japanese-tts`／`japanese-tts-asmr`（_選用_） | `speech.cpp` 或 `irodori-cpu` 搭配相容的語音模型。ASMR 工具組另需 Node.js 24+。 | 執行 `speech --version` 或 `irodori-cpu options MODEL --json`，並執行 `node --version`。                                                       |
+| `live2d-from-image`（_選用_）                 | `uv` >= 0.9.17、Python 3.12、PSD2Live 3.8.4+、Node.js 24+                       | 在本機處理插畫時還會用到 See-through。詳見[設定與匯出選項](https://github.com/shino369/live2d-from-image#take-one-path-through-the-pipeline)。 |
+| `echan`／`asmr`（_選用_）                     | 支援本機語音或桌面角色的 E-chan                                                 | 執行 `pnpm plugin run echan setup --clone <dir>` 檢查安裝狀態。                                                                                |
+| `dependency-update`                           | `gh` CLI                                                                        | `gh --version`；請至 <https://cli.github.com/> 安裝（亦用於 PR 附件處理）                                                                      |
+| Playwright e2e                                | Chromium                                                                        | `pnpm exec playwright install chromium`                                                                                                        |
 
 本工作區已封鎖 `npm` 指令。單次執行的 CLI 請使用 `pnpm dlx`，專案本機執行檔請使用 `pnpm add -D` 搭配 `pnpm exec`，Python CLI 則使用 `uv tool`／`uvx`。請避免使用 `pnpm add -g`：全域安裝會繞過工作區的鎖定檔與供應鏈安全設定。
 

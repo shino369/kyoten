@@ -99,10 +99,33 @@ not `--repo .`, which resolves to the home and starts a task with no repository.
 ```bash
 kyoten run task status
 kyoten run memory recall "deploy"
-kyoten plugin add --url shino369/kyoten-skills --skill transparent-background
-kyoten plugin run kyoten-voice on   # a hook plugin's own CLI, run from where you are
 kyoten run install          # pnpm install in the home
 ```
+
+## Skills and hooks
+
+Run `kyoten plugin list --skill` to see installed skills and their sources. Choose the
+command for the workflow you want. Each example is optional.
+
+```bash
+# Create a transparent PNG or synthesise individual Japanese lines
+kyoten plugin add --url shino369/kyoten-skills --skill transparent-background
+kyoten plugin add --url shino369/kyoten-skills --skill japanese-tts
+
+# Generate, check and assemble WAV takes into a finished track
+kyoten plugin add --url shino369/japanese-tts-asmr --skill japanese-tts-asmr
+
+# Build a Live2D model from character artwork
+kyoten plugin add --url shino369/live2d-from-image --skill live2d-from-image
+
+# Read replies and scripts aloud with E-chan's desktop avatar
+kyoten plugin add --url shino369/echan --hook echan --skill echan asmr
+kyoten plugin run echan setup --clone <dir>
+```
+
+The [skills guide](https://github.com/shino369/kyoten#-skills) covers runtime requirements
+and demos. Skills added by URL go in `skills-lock.local.json` and survive `kyoten update`.
+In a repository clone, use `pnpm plugin` in place of `kyoten plugin`.
 
 ## The home
 

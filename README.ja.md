@@ -207,6 +207,8 @@ pnpm memory export                  # checksummed .tar.gz backup; restore via im
 
 ## 🧩 スキル
 
+`pnpm plugin list --skill` を実行すると、組み込みのスキルと自分で追加したスキルの一覧や、それぞれの取得元を確認できます。kyoten ホームでは `pnpm plugin` の代わりに `kyoten plugin` を使ってください。
+
 ### 🏠 プロジェクト固有スキル
 
 | スキル            | 概要                                                                           |
@@ -215,9 +217,9 @@ pnpm memory export                  # checksummed .tar.gz backup; restore via im
 | `context-manager` | コンテキストモニターと連携したコンテキスト劣化の防止・回復。                   |
 | `web-browsing`    | Web 操作、実ブラウザセッション、E2E テストにおけるツール選定とワークフロー。   |
 
-### 📦 外部スキル (`skills-lock.json`)
+### 📦 外部スキル
 
-外部スキルはコミットされません。`pnpm plugin sync` で推奨セットをインストールすると、各スキルは git 管理外の `.agents/skills/` にローカル配置されます。取得元とハッシュは `skills-lock.json` に固定されており、各リポジトリ独自のライセンスが適用されます。
+`pnpm plugin sync` は、`skills-lock.json`（ワークスペースのデフォルト）と `skills-lock.local.json`（自分で追加したスキル）に記載されたスキルのうち、未インストールのものをインストールします。`agent-browser` スキルは pnpm の依存パッケージに含まれています。各スキルには提供元のプロジェクトのライセンスが適用されます。
 
 #### ✨ Kyoten Skills ([shino369/kyoten-skills](https://github.com/shino369/kyoten-skills), MIT)
 
@@ -234,24 +236,28 @@ pnpm memory export                  # checksummed .tar.gz backup; restore via im
 
 `engineering` スキルは、[pstack](https://github.com/cursor/plugins/tree/main/pstack) (MIT, Lauren Tan)、[mattpocock/skills](https://github.com/mattpocock/skills) (MIT, Matt Pocock)、[google-gemini/demolab](https://github.com/google-gemini/demolab) の `deep-research` (Apache-2.0) のアイデアをもとに、kyoten 向けに書かれています。
 
-オプトイン (`creative/*`、`skills-lock.json` には含まれません — `skills-lock.json` を変更せずにローカル導入するには `pnpm plugin add --url shino369/kyoten-skills --skill <name>` を実行):
+以下のクリエイティブ系スキルは、必要に応じて `pnpm plugin add --url shino369/kyoten-skills --skill <name>` で個別にインストールできます。
 
 | スキル                   | カテゴリ   | 概要                                                                                                                                                                                                                           |
 | ------------------------ | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `transparent-background` | `creative` | 単色背景画像をきれいなエッジの透過 PNG に変換（残存ピクセル除去・再着色にも対応）。                                                                                                                                            |
 | `game-image-extraction`  | `creative` | Unity (`*_Data`/Addressables) および吉里吉里 2/Z (`.xp3`) ゲーム画像の抽出・変換・メタデータ検証。                                                                                                                             |
 | `psd-flats-cleanup`      | `creative` | レイヤー付き 8-bit RGB PSD の下塗り（ベタ塗り）を線画に沿って整形し、編集可能な PSD コピーとレビュー PNG を出力。作：[staryume](https://github.com/staryume) ([Coloring Helper](https://github.com/staryume/ColoringHelper))。 |
-| `japanese-tts`           | `creative` | `speech.cpp` 上でのローカル日本語 TTS（表現力重視の Drama-3-Japanese / 高速・軽量・MIT の Irodori-TTS に対応、ささやき ASMR や音声クローンも網羅）。                                                                           |
+| `japanese-tts`           | `creative` | `speech.cpp` または `irodori-cpu` で Drama-3-Japanese または Irodori-TTS（v5 または v4.1）を使い、日本語の音声やささやき声を生成。                                                                                             |
+
+#### 🎧 日本語 TTS・ASMR（[shino369/japanese-tts-asmr](https://github.com/shino369/japanese-tts-asmr)）
+
+音声を WAV ファイルに仕上げるには、`japanese-tts-asmr` をインストールしてください。付属の 4 つの Node.js ツールで、ボイスファイルの作成、セリフの一括合成、各テイクの音割れや音声の途切れのチェック、48 kHz のマスター音源の作成ができます。[デモ音声を聴く](https://shino369.github.io/japanese-tts-asmr/)。
+
+```bash
+pnpm plugin add --url shino369/japanese-tts-asmr --skill japanese-tts-asmr
+```
+
+このツールキットは E-chan がなくても動作します。リアルタイムの朗読にアバターの動きを同期させるには、後述の E-chan の `asmr` スキルを使ってください。
 
 #### 🎭 Live2D From Image（[shino369/live2d-from-image](https://github.com/shino369/live2d-from-image)、MIT）
 
-`kyoten-skills` から独立したリポジトリに移りました。[ライブデモ](https://shino369.github.io/live2d-from-image/) も公開しています。
-
-| スキル              | カテゴリ   | 概要                                                                                                                                                 |
-| ------------------- | ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `live2d-from-image` | `creative` | 1 枚のキャラクターイラストやパーツ分割スプライトから、See-through + PSD2Live で Live2D Cubism v5 モデル (`.moc3`、VTube Studio、WebGL、GIF) を生成。 |
-
-`skills-lock.json` を変更せずにローカル導入するには:
+イラスト、パーツごとに分けた PNG、レイヤー付き PSD から Live2D Cubism 5 モデル（`.moc3`）を作成します。VTube Studio 用のパッケージを書き出したり、WebGL ビューアーでモデルの動きを確認したりできます。ビューアーではカメラによるトラッキングも有効にできます。[ライブデモを試す](https://shino369.github.io/live2d-from-image/)。
 
 ```bash
 pnpm plugin add --url shino369/live2d-from-image --skill live2d-from-image
@@ -263,12 +269,12 @@ pnpm plugin add --url shino369/live2d-from-image --skill live2d-from-image
 
 ```bash
 pnpm plugin add --url shino369/echan --hook echan --skill echan asmr
-pnpm plugin run echan setup --clone <dir>   # 既存のクローン、またはクローン先
-pnpm plugin run echan fetch                 # E-chan モデル（assets.json で検証）
-pnpm plugin run echan voice on              # および/または avatar on
+pnpm plugin run echan setup --clone <dir>   # an existing clone, or where to clone it
+pnpm plugin run echan fetch                 # the E-chan model (verified against assets.json)
+pnpm plugin run echan voice on              # and/or avatar on
 ```
 
-コードは MIT ライセンスです。E-chan のモデルとアートワークは個人・非商用利用のみです。詳細は [echan の README](https://github.com/shino369/echan#kyoten-のフックとスキル) を参照してください。
+コードは MIT ライセンスです。E-chan のモデルとアートワークは個人・非商用利用のみです。詳細は [echan の README](https://github.com/shino369/echan#kyoten-hook-and-skill) を参照してください。
 
 #### 🌐 ブラウザ・Web
 
@@ -286,15 +292,13 @@ pnpm plugin run echan voice on              # および/または avatar on
 | --------------- | ------------------------------------------------------ | --------------------------------------------------------- | ---------- |
 | `skill-creator` | エージェントスキルの作成、編集、ベンチマーク、最適化。 | [anthropics/skills](https://github.com/anthropics/skills) | Anthropic  |
 
-個人的または任意で使うスキル（例：`i-have-adhd`）は推奨ロックファイルには含まれていません。必要な場合は `pnpm dlx skills add ayghri/i-have-adhd --skill i-have-adhd --copy --agent claude-code` で個別にインストールしてください。
-
-> サードパーティ製スキルはすべて元のアップストリームライセンスに従います。インストールされたコピーにはライセンスファイルが含まれません（例外として `skill-creator` には `.agents/skills/skill-creator/LICENSE.txt` が同梱されます）。その他のスキルについては上記の取得元リポジトリをご確認ください。
+個人用のスキルは `pnpm plugin add --url <owner/repo> --skill <name>` でインストールすると、ローカルのロックファイルに記録されます。
 
 ### ⚙️ スキルの管理
 
 プロジェクト固有スキルは `.agents/skills/` に配置され、このリポジトリにコミットされます。新しく追加する場合は、`.agents/skills/workspace-setup/SKILL.md` の「Adding a project-owned skill」の手順に従ってください。
 
-外部スキルは**コミットされません**。Vercel の [`skills` CLI](https://github.com/vercel-labs/skills)（[skills.sh](https://skills.sh) エコシステム）を使って、`skills-lock.json` から推奨セットをインストールします：
+クローン内のスキル、サブエージェント、フックは `pnpm plugin` で管理します。インストール先と権限については[プラグインガイド](docs/plugins.md)を参照してください。
 
 ```bash
 pnpm plugin sync                                        # install everything in both skills locks, link skills, re-write plugin agents
@@ -303,33 +307,29 @@ pnpm plugin add --dir <folder> --agent <name> --hook <name>  # your own subagent
 pnpm plugin list                                        # skills, agents, and hooks, and where each reaches
 pnpm plugin remove --skill <name>                       # uninstall (moved to tasks/.trash/ for 7 days)
 pnpm plugin run <hook> [args…]                          # run a hook plugin's own CLI (its "cli" in hook.json)
-pnpm skills:install --only <name>                       # install only the named skills (comma-separated)
-pnpm skills:update                                      # update installed skills
-pnpm skills:check                                       # verify lock entries are installed
+pnpm plugin list --skill                                # show skills and their sources
 ```
 
-インストールには skills.sh のデフォルトレイアウト (`--agent claude-code codex`) を使用します。実ファイルは `.agents/skills/<name>/`（Codex と Antigravity がネイティブに参照）に配置され、`.claude/skills/<name>` にはそこへの相対シンボリックリンクが作成されます。`pnpm plugin sync`（旧 `skills:link`）はプロジェクト固有スキルにも同様のリンクを作成し、旧来のコピー方式からの移行、不要リンクの削除を行い、Windows ではディレクトリジャンクションへフォールバックします。外部スキルは git の追跡対象外のままにし、デフォルトスキルを変更した場合のみ `skills-lock.json` をコミットしてください。`skills:check` は、`skills-lock.json`（および存在する場合は git 管理外の `skills-lock.local.json`）内のすべてのエントリがインストールされており、それぞれのフロントマター名と一致しているかを検証します。
-
-ロックファイル内のハッシュは取得元スナップショットのハッシュであり、インストール済みコピーからは再現できないため、内容の変更は `git diff` で確認してください。Windows では、アップストリームのクラッシュにより `skills:update` が更新成功後に終了コード 127 で終了する場合があります。失敗と判断する前にファイルが更新されているか確認してください。
-
-追跡中の `skills-lock.json` を変更せずにオプトインスキルをローカル追加するには、`pnpm plugin add --url <owner/repo> --skill <name>` を実行します。追加エントリは git 管理外の `skills-lock.local.json` に記録され、`skills-lock.json` は元の状態に戻されたうえでスキルがリンクされます。自作のサブエージェントやフックも `pnpm plugin` で追加でき、`kyoten update` 後も保持されます（[docs/plugins.md](docs/plugins.md) を参照）。`pnpm skills:add`、`skills:install`、`skills:link` はこのリリースではまだ使え、代わりとなる `pnpm plugin` コマンドを表示します（`skills-lock.json` に残したい場合は `skills:add --tracked`）。
+`pnpm plugin sync` は `.agents/skills/` の各スキルを `.claude/skills/` にリンクします。Windows ではディレクトリジャンクションも使えます。ローカルで追加したスキルは `kyoten update` 後も残ります。ワークスペースの既定のスキルを変更するときだけ `skills-lock.json` をコミットしてください。
 
 ### 🔧 スキルのランタイム要件
 
 ほとんどのスキルは指示ファイルのみで構成されますが、以下のスキルにはローカルランタイムが必要です：
 
-| スキル                              | ランタイム                                                                                               | 確認・インストール方法                                                                                                                                                  |
-| ----------------------------------- | -------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `agent-browser`                     | `agent-browser` CLI                                                                                      | `pnpm exec agent-browser --version`。初回に `pnpm exec agent-browser install` を実行後、`pnpm exec agent-browser ...` を使用 (devDependency)                            |
-| `browser-use`                       | `browser-use` CLI                                                                                        | `browser-use --version`。`uv tool install --python 3.12 browser-use` でインストール                                                                                     |
-| `playwright-cli`                    | ローカル Playwright                                                                                      | `pnpm exec playwright --version`。`pnpm exec playwright cli ...` で実行                                                                                                 |
-| `skill-creator`                     | Python 3.12 + PyYAML                                                                                     | スキルディレクトリから `uv run --with pyyaml --python 3.12 python ...` を実行                                                                                           |
-| `transparent-background` _（任意）_ | `uv` >= 0.9.17 (Python 3.12 + Pillow, NumPy, SciPy)                                                      | 信頼できるフォルダから `.agents/skills/transparent-background/SKILL.md` のバージョン固定済み `ia` ヘルパーを実行 (`ia --help`)                                          |
-| `game-image-extraction` _（任意）_  | `uv` >= 0.9.17 (Python 3.12 + Pillow、任意で `UnityPy`)                                                  | 信頼できるフォルダから `.agents/skills/game-image-extraction/SKILL.md` のバージョン固定済み `ge` / `geu` ヘルパーを実行 (`ge --help`)                                   |
-| `psd-flats-cleanup` _（任意）_      | `uv` >= 0.9.17 (Python 3.12 + `psd-tools`, Pillow, NumPy, SciPy)                                         | 信頼できるフォルダから `.agents/skills/psd-flats-cleanup/SKILL.md` のバージョン固定済み `pfc` ヘルパーを実行 (`pfc --help`)                                             |
-| `live2d-from-image` _（任意）_      | `uv` >= 0.9.17 (Python 3.12 + Pillow, NumPy, SciPy, `psd-tools`)、See-through、PSD2Live 3.8.4+、Node 24+ | 信頼できるフォルダから `.agents/skills/live2d-from-image/SKILL.md` のバージョン固定済み `l2d` ヘルパーを実行 (`l2d --help`)。`PSD2LIVE_DIR` 設定または `--p2l-dir` 指定 |
-| `dependency-update`                 | `gh` CLI                                                                                                 | `gh --version`。<https://cli.github.com/> からインストール（PR への添付にも使用）                                                                                       |
-| Playwright E2E                      | Chromium                                                                                                 | `pnpm exec playwright install chromium`                                                                                                                                 |
+| スキル                                          | ランタイム                                                                                          | 確認・インストール方法                                                                                                                                                                              |
+| ----------------------------------------------- | --------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `agent-browser`                                 | `agent-browser` CLI                                                                                 | `pnpm exec agent-browser --version`。初回に `pnpm exec agent-browser install` を実行後、`pnpm exec agent-browser ...` を使用 (devDependency)                                                        |
+| `browser-use`                                   | `browser-use` CLI                                                                                   | `browser-use --version`。`uv tool install --python 3.12 browser-use` でインストール                                                                                                                 |
+| `playwright-cli`                                | ローカル Playwright                                                                                 | `pnpm exec playwright --version`。`pnpm exec playwright cli ...` で実行                                                                                                                             |
+| `skill-creator`                                 | Python 3.12 + PyYAML                                                                                | スキルディレクトリから `uv run --with pyyaml --python 3.12 python ...` を実行                                                                                                                       |
+| `transparent-background` _（任意）_             | `uv` >= 0.9.17 (Python 3.12 + Pillow, NumPy, SciPy)                                                 | 信頼できるフォルダから `.agents/skills/transparent-background/SKILL.md` のバージョン固定済み `ia` ヘルパーを実行 (`ia --help`)                                                                      |
+| `game-image-extraction` _（任意）_              | `uv` >= 0.9.17 (Python 3.12 + Pillow、任意で `UnityPy`)                                             | 信頼できるフォルダから `.agents/skills/game-image-extraction/SKILL.md` のバージョン固定済み `ge` / `geu` ヘルパーを実行 (`ge --help`)                                                               |
+| `psd-flats-cleanup` _（任意）_                  | `uv` >= 0.9.17 (Python 3.12 + `psd-tools`, Pillow, NumPy, SciPy)                                    | 信頼できるフォルダから `.agents/skills/psd-flats-cleanup/SKILL.md` のバージョン固定済み `pfc` ヘルパーを実行 (`pfc --help`)                                                                         |
+| `japanese-tts` / `japanese-tts-asmr` _（任意）_ | `speech.cpp` または `irodori-cpu` と対応する音声モデル。ASMR ツールには Node.js 24 以上も必要です。 | `speech --version` または `irodori-cpu options MODEL --json` と、`node --version` で確認します。                                                                                                    |
+| `live2d-from-image` _（任意）_                  | `uv` >= 0.9.17、Python 3.12、PSD2Live 3.8.4+、Node.js 24+                                           | イラストをローカルでパーツに分ける場合は See-through も使います。[セットアップと書き出し方法](https://github.com/shino369/live2d-from-image#take-one-path-through-the-pipeline)を参照してください。 |
+| `echan` / `asmr` _（任意）_                     | ローカル音声またはアバターを使える E-chan                                                           | `pnpm plugin run echan setup --clone <dir>` でインストール状況を確認します。                                                                                                                        |
+| `dependency-update`                             | `gh` CLI                                                                                            | `gh --version`。<https://cli.github.com/> からインストール（PR への添付にも使用）                                                                                                                   |
+| Playwright E2E                                  | Chromium                                                                                            | `pnpm exec playwright install chromium`                                                                                                                                                             |
 
 このワークスペースでは `npm` コマンドがブロックされています。単発の CLI には `pnpm dlx`、プロジェクトローカルのバイナリには `pnpm add -D` と `pnpm exec`、Python CLI には `uv tool` または `uvx` を使用してください。グローバルインストールはワークスペースのロックファイルとサプライチェーン設定をバイパスしてしまうため、`pnpm add -g` は使用しないでください。
 

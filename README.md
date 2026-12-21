@@ -218,6 +218,8 @@ See `AGENTS.md` §13, [docs/harness.md](docs/harness.md), and [docs/sync.md](doc
 
 ## 🧩 Skills
 
+Run `pnpm plugin list --skill` to see which skills are built in, which you added, and where they came from. In a kyoten home, use `kyoten plugin` in place of `pnpm plugin`.
+
 ### 🏠 Project-owned skills
 
 | Skill             | What it does                                                                  |
@@ -226,9 +228,9 @@ See `AGENTS.md` §13, [docs/harness.md](docs/harness.md), and [docs/sync.md](doc
 | `context-manager` | Context-degradation prevention and recovery alongside the context monitor.    |
 | `web-browsing`    | Tool selection and workflows for web interaction, real-browser sessions, e2e. |
 
-### 📦 External skills (`skills-lock.json`)
+### 📦 External skills
 
-External skills are not committed. Install the recommended set with `pnpm plugin sync`; each skill is installed locally into the git-ignored `.agents/skills/`. Sources and hashes are pinned in `skills-lock.json`; each upstream repository ships its own license.
+`pnpm plugin sync` installs missing skills from `skills-lock.json` (workspace defaults) and `skills-lock.local.json` (your additions). The `agent-browser` skill comes from the pnpm dependency. Each upstream project maintains its own license.
 
 #### ✨ Kyoten Skills ([shino369/kyoten-skills](https://github.com/shino369/kyoten-skills), MIT)
 
@@ -245,24 +247,28 @@ Included by default (`skills-lock.json`):
 
 The `engineering` skills are written for kyoten from ideas in [pstack](https://github.com/cursor/plugins/tree/main/pstack) (MIT, Lauren Tan), [mattpocock/skills](https://github.com/mattpocock/skills) (MIT, Matt Pocock), and [google-gemini/demolab](https://github.com/google-gemini/demolab) `deep-research` (Apache-2.0).
 
-Opt-in (`creative/*`, not included in `skills-lock.json` — install locally without modifying `skills-lock.json` using `pnpm plugin add --url shino369/kyoten-skills --skill <name>`):
+Install any of these optional creative skills with `pnpm plugin add --url shino369/kyoten-skills --skill <name>`.
 
 | Skill                    | Category   | What it does                                                                                                                                                                                                    |
 | ------------------------ | ---------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `transparent-background` | `creative` | Flat-background image → transparent PNG with clean edges; specks and recolour.                                                                                                                                  |
 | `game-image-extraction`  | `creative` | Extract, convert, and verify Unity (`*_Data`/Addressables) and KiriKiri2/Z (`.xp3`) art.                                                                                                                        |
 | `psd-flats-cleanup`      | `creative` | Clean up rough flats in a layered 8-bit RGB PSD to follow lineart (editable PSD copy + review PNG). By [staryume](https://github.com/staryume) ([Coloring Helper](https://github.com/staryume/ColoringHelper)). |
-| `japanese-tts`           | `creative` | Local Japanese TTS on `speech.cpp` with Drama-3-Japanese (expressive anime voices, whispered ASMR) or Irodori-TTS (fast, small, MIT).                                                                           |
+| `japanese-tts`           | `creative` | Generate Japanese speech or whispered lines with Drama-3-Japanese or Irodori-TTS (v5 or v4.1) using `speech.cpp` or `irodori-cpu`.                                                                              |
+
+#### 🎧 Japanese TTS & ASMR ([shino369/japanese-tts-asmr](https://github.com/shino369/japanese-tts-asmr))
+
+For a finished WAV, install `japanese-tts-asmr`. It includes four Node.js tools to create voice files, synthesise lines in batches, check takes for clipping or cut-offs, and assemble a 48 kHz master. [Listen to the demo](https://shino369.github.io/japanese-tts-asmr/).
+
+```bash
+pnpm plugin add --url shino369/japanese-tts-asmr --skill japanese-tts-asmr
+```
+
+This toolkit runs independently of E-chan. For live readings with synchronised avatar cues, use E-chan’s `asmr` skill below.
 
 #### 🎭 Live2D From Image ([shino369/live2d-from-image](https://github.com/shino369/live2d-from-image), MIT)
 
-Moved out of `kyoten-skills` into its own repository. Try the [live demo](https://shino369.github.io/live2d-from-image/).
-
-| Skill               | Category   | What it does                                                                                                                              |
-| ------------------- | ---------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| `live2d-from-image` | `creative` | Turn character illustrations or sprite parts into Live2D Cubism v5 models (`.moc3`, VTube Studio, WebGL, GIF) via See-through + PSD2Live. |
-
-Install locally without modifying `skills-lock.json`:
+Build a Live2D Cubism 5 model (`.moc3`) from an illustration, separated PNGs, or a layered PSD. Export a VTube Studio package or test the rig in a WebGL viewer with optional camera tracking. [Try the live demo](https://shino369.github.io/live2d-from-image/).
 
 ```bash
 pnpm plugin add --url shino369/live2d-from-image --skill live2d-from-image
@@ -297,15 +303,13 @@ The code is MIT licensed; the E-chan model and artwork are for personal, non-com
 | --------------- | --------------------------------------------------- | --------------------------------------------------------- | --------- |
 | `skill-creator` | Create, edit, benchmark, and optimise agent skills. | [anthropics/skills](https://github.com/anthropics/skills) | Anthropic |
 
-Personal or optional skills (for example `i-have-adhd`) are not in the recommended lock. Install them individually with `pnpm dlx skills add ayghri/i-have-adhd --skill i-have-adhd --copy --agent claude-code`.
-
-> All third-party skills remain under their upstream licenses. Installed copies do not include license files except `skill-creator`, which ships `LICENSE.txt` at `.agents/skills/skill-creator/LICENSE.txt`; check the source repositories above for the others.
+Install personal skills with `pnpm plugin add --url <owner/repo> --skill <name>` to keep them in your local lockfile.
 
 ### ⚙️ Managing skills
 
 Project-owned skills live in `.agents/skills/` and are committed to this repository. To add one, follow "Adding a project-owned skill" in `.agents/skills/workspace-setup/SKILL.md`.
 
-External skills are **not committed**. Install the recommended set from `skills-lock.json` with Vercel's [`skills` CLI](https://github.com/vercel-labs/skills) (the [skills.sh](https://skills.sh) ecosystem):
+Use `pnpm plugin` to manage skills, subagents, and hooks in a clone. See [the plugin guide](docs/plugins.md) for installation paths and permissions.
 
 ```bash
 pnpm plugin sync                                        # install everything in both skills locks, link skills, re-write plugin agents
@@ -314,33 +318,29 @@ pnpm plugin add --dir <folder> --agent <name> --hook <name>  # your own subagent
 pnpm plugin list                                        # skills, agents, and hooks, and where each reaches
 pnpm plugin remove --skill <name>                       # uninstall (moved to tasks/.trash/ for 7 days)
 pnpm plugin run <hook> [args…]                          # run a hook plugin's own CLI (its "cli" in hook.json)
-pnpm skills:install --only <name>                       # install only the named skills (comma-separated)
-pnpm skills:update                                      # update installed skills
-pnpm skills:check                                       # verify lock entries are installed
+pnpm plugin list --skill                                # show skills and their sources
 ```
 
-Installation uses skills.sh's default layout with `--agent claude-code codex`: the real files land in `.agents/skills/<name>/` (read natively by Codex and Antigravity) and `.claude/skills/<name>` is a relative symlink to them. `pnpm plugin sync` (formerly `skills:link`) creates the same links for project-owned skills, migrates old copied installs, prunes stale links, and falls back to directory junctions on Windows. External installs remain untracked; commit `skills-lock.json` whenever you intentionally change default workspace skills. `skills:check` verifies every entry in `skills-lock.json` (and git-ignored `skills-lock.local.json` if present) is installed with a matching frontmatter name.
-
-The lock's hash is a source snapshot hash, not reproducible from the installed copy, so review content changes via `git diff`. On Windows, `skills:update` may exit 127 after a successful update due to an upstream crash — verify the files changed before treating it as a failure.
-
-To install an opt-in skill locally without dirtying tracked `skills-lock.json`, run `pnpm plugin add --url <owner/repo> --skill <name>`. It records the entry in git-ignored `skills-lock.local.json`, restores `skills-lock.json`, and links the skill. Your own subagents and hooks go through `pnpm plugin` too, so `kyoten update` keeps them; see [docs/plugins.md](docs/plugins.md). `pnpm skills:add`, `skills:install`, and `skills:link` still work for this release and print the `pnpm plugin` command that replaces them (`skills:add --tracked` keeps an entry in `skills-lock.json`).
+`pnpm plugin sync` links `.agents/skills/` entries into `.claude/skills/` and can use directory junctions on Windows. Local additions survive `kyoten update`. Only commit `skills-lock.json` when changing the workspace defaults.
 
 ### 🔧 Skill runtime prerequisites
 
 Most skills are instructions only. These require a local runtime:
 
-| Skill                               | Runtime                                                                                                  | Check / install                                                                                                                                         |
-| ----------------------------------- | -------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `agent-browser`                     | `agent-browser` CLI                                                                                      | `pnpm exec agent-browser --version`; run `pnpm exec agent-browser install` once, then `pnpm exec agent-browser ...` (devDependency)                     |
-| `browser-use`                       | `browser-use` CLI                                                                                        | `browser-use --version`; install with `uv tool install --python 3.12 browser-use`                                                                       |
-| `playwright-cli`                    | local Playwright                                                                                         | `pnpm exec playwright --version`; run `pnpm exec playwright cli ...`                                                                                    |
-| `skill-creator`                     | Python 3.12 + PyYAML                                                                                     | `uv run --with pyyaml --python 3.12 python ...` from the skill directory                                                                                |
-| `transparent-background` _(opt-in)_ | `uv` >= 0.9.17 (Python 3.12 + Pillow, NumPy, SciPy)                                                      | Use the pinned `ia` helper in `.agents/skills/transparent-background/SKILL.md` (`ia --help`) from a trusted folder                                      |
-| `game-image-extraction` _(opt-in)_  | `uv` >= 0.9.17 (Python 3.12 + Pillow, optional `UnityPy`)                                                | Use the pinned `ge` / `geu` helpers in `.agents/skills/game-image-extraction/SKILL.md` (`ge --help`) from a trusted folder                              |
-| `psd-flats-cleanup` _(opt-in)_      | `uv` >= 0.9.17 (Python 3.12 + `psd-tools`, Pillow, NumPy, SciPy)                                         | Use the pinned `pfc` helper in `.agents/skills/psd-flats-cleanup/SKILL.md` (`pfc --help`) from a trusted folder                                         |
-| `live2d-from-image` _(opt-in)_      | `uv` >= 0.9.17 (Python 3.12 + Pillow, NumPy, SciPy, `psd-tools`), See-through, PSD2Live 3.8.4+, Node 24+ | Use the pinned `l2d` helper in `.agents/skills/live2d-from-image/SKILL.md` (`l2d --help`) from a trusted folder; set `PSD2LIVE_DIR` or pass `--p2l-dir` |
-| `dependency-update`                 | `gh` CLI                                                                                                 | `gh --version`; install from <https://cli.github.com/> (also used for PR attachments)                                                                   |
-| Playwright e2e                      | Chromium                                                                                                 | `pnpm exec playwright install chromium`                                                                                                                 |
+| Skill                                           | Runtime                                                                                       | Check / install                                                                                                                                                          |
+| ----------------------------------------------- | --------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `agent-browser`                                 | `agent-browser` CLI                                                                           | `pnpm exec agent-browser --version`; run `pnpm exec agent-browser install` once, then `pnpm exec agent-browser ...` (devDependency)                                      |
+| `browser-use`                                   | `browser-use` CLI                                                                             | `browser-use --version`; install with `uv tool install --python 3.12 browser-use`                                                                                        |
+| `playwright-cli`                                | local Playwright                                                                              | `pnpm exec playwright --version`; run `pnpm exec playwright cli ...`                                                                                                     |
+| `skill-creator`                                 | Python 3.12 + PyYAML                                                                          | `uv run --with pyyaml --python 3.12 python ...` from the skill directory                                                                                                 |
+| `transparent-background` _(opt-in)_             | `uv` >= 0.9.17 (Python 3.12 + Pillow, NumPy, SciPy)                                           | Use the pinned `ia` helper in `.agents/skills/transparent-background/SKILL.md` (`ia --help`) from a trusted folder                                                       |
+| `game-image-extraction` _(opt-in)_              | `uv` >= 0.9.17 (Python 3.12 + Pillow, optional `UnityPy`)                                     | Use the pinned `ge` / `geu` helpers in `.agents/skills/game-image-extraction/SKILL.md` (`ge --help`) from a trusted folder                                               |
+| `psd-flats-cleanup` _(opt-in)_                  | `uv` >= 0.9.17 (Python 3.12 + `psd-tools`, Pillow, NumPy, SciPy)                              | Use the pinned `pfc` helper in `.agents/skills/psd-flats-cleanup/SKILL.md` (`pfc --help`) from a trusted folder                                                          |
+| `japanese-tts` / `japanese-tts-asmr` _(opt-in)_ | `speech.cpp` or `irodori-cpu` and a compatible voice model. Node.js 24+ for the ASMR toolkit. | Check `speech --version` or `irodori-cpu options MODEL --json` and `node --version`.                                                                                     |
+| `live2d-from-image` _(opt-in)_                  | `uv` >= 0.9.17, Python 3.12, PSD2Live 3.8.4+, Node.js 24+                                     | The local illustration workflow also uses See-through. See [setup and export options](https://github.com/shino369/live2d-from-image#take-one-path-through-the-pipeline). |
+| `echan` / `asmr` _(opt-in)_                     | E-chan with local speech or avatar support                                                    | Run `pnpm plugin run echan setup --clone <dir>` to check the installation.                                                                                               |
+| `dependency-update`                             | `gh` CLI                                                                                      | `gh --version`; install from <https://cli.github.com/> (also used for PR attachments)                                                                                    |
+| Playwright e2e                                  | Chromium                                                                                      | `pnpm exec playwright install chromium`                                                                                                                                  |
 
 `npm` commands are blocked in this workspace. Use `pnpm dlx` for one-off CLIs, `pnpm add -D` + `pnpm exec` for project-local binaries, and `uv tool` / `uvx` for Python CLIs. Avoid `pnpm add -g`: global installs bypass the workspace lockfile and supply-chain settings.
 
