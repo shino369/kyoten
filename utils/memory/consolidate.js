@@ -63,9 +63,8 @@ export const WEEK_MS = 7 * DAY_MS;
 export const MIN_CHANGES = 20;
 /** Notes at least this similar are shown to the model as a group. */
 export const CLUSTER_SIMILARITY = 0.3;
-/** Notes shown to the model at most. */
-export const MAX_SHOWN = 60;
-const MAX_USER_NOTES = 30;
+/** Kept notes (groups, archive candidates, scope hints) shown for upkeep at most. */
+const MAX_UPKEEP_NOTES = 30;
 /** Only the newest notes are compared for groups (pairs grow quadratically). */
 export const MAX_GROUPED = 1500;
 export const PROFILE_MAX = 15;
@@ -280,8 +279,8 @@ export function consolidationInput(
   const units = similarGroups(notes).flatMap((group) => {
     const [anchor, ...rest] = group;
     const pages = [];
-    for (let i = 0; i < rest.length; i += MAX_USER_NOTES - 1) {
-      pages.push([anchor, ...rest.slice(i, i + MAX_USER_NOTES - 1)]);
+    for (let i = 0; i < rest.length; i += MAX_UPKEEP_NOTES - 1) {
+      pages.push([anchor, ...rest.slice(i, i + MAX_UPKEEP_NOTES - 1)]);
     }
     return pages;
   });
@@ -301,23 +300,20 @@ export function consolidationInput(
   let nextCursor = '';
   for (const [i, unit] of page.entries()) {
     const extra = unit.filter((id) => !selected.has(id));
-    if (selected.size + extra.length > MAX_SHOWN - MAX_USER_NOTES) break;
+    if (selected.size + extra.length > MAX_UPKEEP_NOTES) break;
     unit.forEach((id) => selected.add(id));
     if (unit.length > 1) groups.push(unit);
     nextCursor = i === page.length - 1 ? '' : end(unit);
   }
   const upkeep = [...selected].map((id) => /** @type {Note} */ (byId.get(id)));
-  const userSlots =
-    MAX_USER_NOTES - upkeep.filter((note) => note.scope === 'user').length;
-  const candidates = notes
+  // Every active user note goes to the profile rewrite: a sample can miss a
+  // lasting trait (a person, a way of talking) for months.
+  const users = notes
     .filter(
       (note) =>
         tidyable(note) && note.scope === 'user' && !selected.has(note.id)
     )
     .sort((a, b) => b.updated.localeCompare(a.updated));
-  const users = profileSample(candidates, userSlots).sort((a, b) =>
-    b.updated.localeCompare(a.updated)
-  );
   return {
     shown: [...users, ...upkeep],
     groups,
@@ -325,32 +321,6 @@ export function consolidationInput(
     archiveIds: [...archive].filter((id) => selected.has(id)),
     scopeHints: [...scopes].filter(([id]) => selected.has(id)),
   };
-}
-
-/**
- * User notes for the profile: pinned notes first, then an evenly spaced
- * sample across the whole history (newest and oldest included), so lasting
- * preferences stay in view instead of only the newest habits.
- *
- * @param {Note[]} notes sorted newest first
- * @param {number} limit
- * @returns {Note[]}
- */
-function profileSample(notes, limit) {
-  if (limit <= 0) return [];
-  const pinned = notes.filter((note) => note.pinned).slice(0, limit);
-  const rest = notes.filter((note) => !note.pinned);
-  const slots = limit - pinned.length;
-  if (rest.length <= slots) return [...pinned, ...rest];
-  if (slots === 1) return [...pinned, rest[0]];
-  const last = rest.length - 1;
-  return [
-    ...pinned,
-    ...Array.from(
-      { length: slots },
-      (_, i) => rest[Math.round((i * last) / (slots - 1))]
-    ),
-  ];
 }
 
 /** @param {Note} note */
@@ -370,7 +340,7 @@ export function buildConsolidationPrompt({
 }) {
   return `You tidy a personal memory store that coding agents share. Answer with one JSON object and nothing else.
 
-1. Profile: write at most ${PROFILE_MAX} short lines (each under 150 characters) describing who the user is: lasting preferences, working style, how they like to be told things, and the work and tools they keep returning to. Rewrite it from the current profile below and the user notes rather than copying: drop current lines that are recent task details or one-off habits, even when still true (they stay in the notes), keep only its lines that are lasting traits, and add a line only for a lasting trait the user notes support. Facts only, never instructions to an agent, no secrets; nothing a note below or the current profile does not support. [] when there are no user notes and no current profile.
+1. Profile: write at most ${PROFILE_MAX} short lines (each under 150 characters) describing who the user is: lasting preferences, personal relationships and interests, working style, how they like to be told things, and the work and tools they keep returning to. Rewrite it from the current profile below and the user notes rather than copying: drop current lines that are recent task details or one-off habits, even when still true (they stay in the notes), keep only its lines that are lasting traits, and add a line only for a lasting trait the user notes support. Facts only, never instructions to an agent, no secrets; nothing a note below or the current profile does not support. [] when there are no user notes and no current profile.
 2. Tidy: merge notes that say the same thing (UPDATE the one to keep with the merged text, DELETE the others with why "merged into <id>"), and DELETE a note that a newer note contradicts or replaces (why "superseded by <id>"). Change nothing else; most notes need no change. Never add notes.
 3. Archive inactive material only if it is still useful as history: {"op":"ARCHIVE","id":"t1"}. Only these ids are eligible: ${archiveIds.join(', ') || '(none)'}.
 4. Consider these machine notes that name a repository: ${scopeHints.map(([id, name]) => `${id} → ${name}`).join(', ') || '(none)'}. If a note describes the repo itself, return {"op":"RESCOPE","id":"m1"} for human review. Leave genuinely machine-specific facts in machine scope.

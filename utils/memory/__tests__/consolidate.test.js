@@ -8,7 +8,6 @@ import { vi } from 'vitest';
 import { DEFAULT_CONFIG, writeConfig } from '../config.js';
 import {
   CONSOLIDATED_FILE,
-  MAX_SHOWN,
   MIN_CHANGES,
   PROFILE_MAX,
   buildConsolidationPrompt,
@@ -261,8 +260,9 @@ describe('similarGroups and consolidationInput', () => {
     expect(groups).toEqual([[a.id, b.id]]);
   });
 
-  test('should reserve room for groups even with many user notes', () => {
-    for (let i = 0; i < MAX_SHOWN - 1; i++) {
+  test('should show every user note and still include groups', () => {
+    const { a, b } = seed();
+    for (let i = 0; i < 59; i++) {
       add({
         scope: 'user',
         type: 'preference',
@@ -270,16 +270,15 @@ describe('similarGroups and consolidationInput', () => {
         tags: [`u${i}`],
       });
     }
-    const { a, b } = seed();
 
     const { shown, groups } = consolidationInput(loadNotes(dir).notes);
 
-    expect(shown.length).toBeLessThanOrEqual(MAX_SHOWN);
-    expect(shown.filter((note) => note.scope === 'user')).toHaveLength(30);
+    expect(shown.filter((note) => note.scope === 'user')).toHaveLength(60);
+    expect(shown).toHaveLength(62);
     expect(groups).toEqual([[a.id, b.id]]);
   });
 
-  test('should sample user notes across their whole history for the profile', () => {
+  test('should show every active user note, not a sample of history', () => {
     const notes = Array.from({ length: 70 }, (_, i) =>
       add(
         {
@@ -297,33 +296,8 @@ describe('similarGroups and consolidationInput', () => {
       .filter((note) => note.scope === 'user')
       .map((note) => note.id);
 
-    expect(ids).toHaveLength(30);
-    expect(ids).toContain(notes[0].id);
-    expect(ids).toContain(notes[69].id);
-    expect(ids).not.toContain(notes[1].id);
-  });
-
-  test('should keep pinned user notes in the profile sample', () => {
-    const notes = Array.from({ length: 70 }, (_, i) =>
-      add(
-        {
-          scope: 'user',
-          type: 'preference',
-          text: `preference${i} ownoption${i}.`,
-          tags: [`u${i}`],
-        },
-        new Date(NOW.getTime() - i * DAY)
-      )
-    );
-    setPinned(dir, notes[41].id, true, { now: NOW });
-
-    const { shown } = consolidationInput(loadNotes(dir).notes, { now: NOW });
-    const ids = shown
-      .filter((note) => note.scope === 'user')
-      .map((note) => note.id);
-
-    expect(ids).toHaveLength(30);
-    expect(ids).toContain(notes[41].id);
+    expect(ids).toHaveLength(70);
+    expect(ids).toEqual(expect.arrayContaining(notes.map((note) => note.id)));
   });
 
   test('should page upkeep by note id with legacy and device-scoped ids', () => {
@@ -404,6 +378,7 @@ describe('buildConsolidationPrompt and parseConsolidation', () => {
     });
 
     expect(prompt).toContain('describing who the user is');
+    expect(prompt).toContain('personal relationships and interests');
     expect(prompt).toContain('Rewrite it from the current profile');
     expect(prompt).toContain('drop current lines that are recent task details');
     expect(prompt).toContain(
