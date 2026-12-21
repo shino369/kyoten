@@ -17,7 +17,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  fs.rmSync(root, { recursive: true, force: true });
+  // Windows can keep a timed-out hook's working directory locked briefly.
+  fs.rmSync(root, { recursive: true, force: true, maxRetries: 3 });
 });
 
 /**
