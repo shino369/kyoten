@@ -9,7 +9,7 @@
  * written since the last run, or daily while the core block is over its
  * budget; a failed attempt waits a day. The model sees the user notes and
  * groups of similar notes (token-set Jaccard ≥ CLUSTER_SIMILARITY, within
- * one scope and repo), and may only UPDATE or DELETE those; the ops go
+ * one scope and repo), and may only edit the current upkeep page. The ops go
  * through the same checks as extraction (extract.js validateOps). Before
  * writing, it takes a snapshot, so `pnpm memory undo` reverts it.
  */
@@ -245,7 +245,8 @@ export function similarGroups(notes) {
 }
 
 /**
- * Reserve half the prompt for upkeep. The cursor is the last reviewed unit's
+ * Page upkeep independently of the user notes shown for the profile.
+ * The cursor is the last reviewed unit's
  * id (ordered by `compareNoteIds`, so legacy and device-scoped ids both
  * work), and archiving or merging a note cannot shift the next page.
  *
@@ -316,6 +317,7 @@ export function consolidationInput(
     .sort((a, b) => b.updated.localeCompare(a.updated));
   return {
     shown: [...users, ...upkeep],
+    upkeep,
     groups,
     cursor: nextCursor,
     archiveIds: [...archive].filter((id) => selected.has(id)),
@@ -328,11 +330,12 @@ const noteLine = (note) =>
   `- ${note.id} (${kindLabel(note)}${note.pinned ? ', pinned' : ''}, ${note.updated}): ${note.text}${note.tags.length > 0 ? ` [${note.tags.join(', ')}]` : ''}`;
 
 /**
- * @param {{ shown: Note[], groups: string[][], archiveIds?: string[], scopeHints?: [string, string][], profile?: string[] }} input
+ * @param {{ shown: Note[], upkeep: Note[], groups: string[][], archiveIds?: string[], scopeHints?: [string, string][], profile?: string[] }} input
  * @returns {string}
  */
 export function buildConsolidationPrompt({
   shown,
+  upkeep,
   groups,
   archiveIds = [],
   scopeHints = [],
@@ -344,6 +347,9 @@ export function buildConsolidationPrompt({
 2. Tidy: merge notes that say the same thing (UPDATE the one to keep with the merged text, DELETE the others with why "merged into <id>"), and DELETE a note that a newer note contradicts or replaces (why "superseded by <id>"). Change nothing else; most notes need no change. Never add notes.
 3. Archive inactive material only if it is still useful as history: {"op":"ARCHIVE","id":"t1"}. Only these ids are eligible: ${archiveIds.join(', ') || '(none)'}.
 4. Consider these machine notes that name a repository: ${scopeHints.map(([id, name]) => `${id} → ${name}`).join(', ') || '(none)'}. If a note describes the repo itself, return {"op":"RESCOPE","id":"m1"} for human review. Leave genuinely machine-specific facts in machine scope.
+
+Only these ids may be changed or used as replacements: ${upkeep.map((note) => note.id).join(', ') || '(none)'}.
+Use all user notes for the profile, including those outside this list.
 
 Answer format:
 {"profile": ["…"], "ops": [{"op": "UPDATE", "id": "m3", "text": "…"}, {"op": "DELETE", "id": "m7", "why": "merged into m3"}]}
@@ -701,7 +707,7 @@ export function consolidate(deps) {
   });
   const source = { via: 'consolidate' };
   const checked = validateOps(ops, {
-    related: shown,
+    related: input.upkeep,
     repo: null,
     source,
     archiveIds,

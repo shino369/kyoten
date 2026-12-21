@@ -354,6 +354,7 @@ describe('buildConsolidationPrompt and parseConsolidation', () => {
 
     const prompt = buildConsolidationPrompt({
       shown: [user, a, b],
+      upkeep: [a, b],
       groups: [[a.id, b.id]],
     });
 
@@ -363,9 +364,9 @@ describe('buildConsolidationPrompt and parseConsolidation', () => {
     expect(prompt).toContain(
       `Groups of similar notes to check: [${a.id}, ${b.id}]`
     );
-    expect(buildConsolidationPrompt({ shown: [user], groups: [] })).toContain(
-      'Groups of similar notes to check: (none)'
-    );
+    expect(
+      buildConsolidationPrompt({ shown: [user], upkeep: [], groups: [] })
+    ).toContain('Groups of similar notes to check: (none)');
   });
 
   test('should ask for a who-is-the-user profile that keeps the current lines', () => {
@@ -373,6 +374,7 @@ describe('buildConsolidationPrompt and parseConsolidation', () => {
 
     const prompt = buildConsolidationPrompt({
       shown: [user],
+      upkeep: [],
       groups: [],
       profile: ['Writes in Japanese.', 'Expects a proper code review.'],
     });
@@ -384,9 +386,9 @@ describe('buildConsolidationPrompt and parseConsolidation', () => {
     expect(prompt).toContain(
       'Current profile:\n- Writes in Japanese.\n- Expects a proper code review.\n'
     );
-    expect(buildConsolidationPrompt({ shown: [user], groups: [] })).toContain(
-      'Current profile:\n(none)'
-    );
+    expect(
+      buildConsolidationPrompt({ shown: [user], upkeep: [], groups: [] })
+    ).toContain('Current profile:\n(none)');
   });
 
   test('should mark pinned notes and leave out empty tags', () => {
@@ -395,6 +397,7 @@ describe('buildConsolidationPrompt and parseConsolidation', () => {
     expect(
       buildConsolidationPrompt({
         shown: [{ ...note, pinned: true }],
+        upkeep: [],
         groups: [],
       })
     ).toContain(
@@ -478,14 +481,16 @@ describe('consolidate', () => {
         { now: NOW, deviceId: 'a3f19999' }
       ).note;
     const keeper = addOn('The office proxy blocks GitHub GraphQL requests.');
-    const source = addOn('Staging deploys go through web-stage on Fridays.');
+    const source = addOn(
+      'The office proxy blocks GitHub GraphQL on web-stage.'
+    );
     expect(keeper.id).toBe('m-a3f1-1');
     const runAgent = agentReturning({
       ops: [
         {
           op: 'UPDATE',
           id: keeper.id,
-          text: 'The office proxy blocks GitHub GraphQL; staging uses web-stage.',
+          text: 'The office proxy blocks GitHub GraphQL requests on web-stage.',
         },
         { op: 'DELETE', id: source.id, why: `merged into ${keeper.id}` },
       ],
@@ -552,6 +557,53 @@ describe('consolidate', () => {
       expect.objectContaining({ status: 'active' }),
     ]);
     expect(listSnapshots(root)[0].reason).toBe('consolidate');
+  });
+
+  test('should only allow edits and replacements on the current upkeep page', () => {
+    const notes = Array.from(
+      { length: 32 },
+      (_, i) =>
+        addNote(
+          dir,
+          {
+            scope: 'user',
+            type: 'preference',
+            text: `The user prefers short answers about topic ${i}.`,
+          },
+          { now: NOW, merge: false }
+        ).note
+    );
+    const update = {
+      op: 'UPDATE',
+      id: notes[30].id,
+      text: 'The user prefers concise examples.',
+    };
+    const runAgent = agentReturning({
+      ops: [
+        update,
+        { op: 'DELETE', id: notes[31].id, why: `superseded by ${notes[0].id}` },
+        { op: 'DELETE', id: notes[1].id, why: `superseded by ${notes[30].id}` },
+      ],
+    });
+
+    const preview = consolidate(deps({ dryRun: true }));
+    const first = consolidate(deps({ runAgent }));
+
+    expect(first.changes).toEqual([]);
+    expect(first.invalid).toHaveLength(3);
+    expect(preview.prompt).toContain(notes[31].text);
+    expect(preview.prompt).toContain(
+      `Only these ids may be changed or used as replacements: ${notes
+        .slice(0, 30)
+        .map((note) => note.id)
+        .join(', ')}.\n`
+    );
+    const second = consolidate(
+      deps({ runAgent: agentReturning({ ops: [update] }) })
+    );
+    expect(second.changes).toEqual([
+      expect.objectContaining({ action: 'updated', id: update.id }),
+    ]);
   });
 
   test('should rotate through groups even with over thirty user notes', () => {
@@ -1192,7 +1244,7 @@ describe('consolidation policy and sides', () => {
     const unknown = add({
       scope: 'user',
       type: 'preference',
-      text: 'The user wants summaries to include examples.',
+      text: 'The user prefers short summaries with examples.',
     });
     const env = { ANTIGRAVITY_CONVERSATION_ID: 'agy-1' };
     const merge = agentReturning({
