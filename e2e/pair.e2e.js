@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { renderUnicodeCompact } from 'uqr';
 import { once } from 'node:events';
 import { createServer } from 'node:net';
 import { spawnSync } from 'node:child_process';
@@ -61,10 +62,13 @@ test('phone passkey authorizes the scanned PC with only Git access', async ({
   });
   pushSync(home);
   let setupCode = '';
+  let terminalQR = '';
   const service = await startOwner(home, {
     origin,
     setup: true,
+    terminal: true,
     out(line) {
+      if (line.includes('█')) terminalQR = line;
       if (line.startsWith('Setup code'))
         setupCode = line.split(' ').at(-1) ?? '';
     },
@@ -77,7 +81,31 @@ test('phone passkey authorizes the scanned PC with only Git access', async ({
   const joining = [];
   try {
     await page.goto(origin);
-    await page.locator('#setup-code').fill(setupCode);
+    await expect(page.locator('#setup-code')).toBeVisible();
+    const setupURL = origin + '/#setup=' + setupCode;
+    expect(
+      terminalQR === renderUnicodeCompact(setupURL, { border: 4, ecc: 'M' })
+    ).toBe(true);
+    await page.goto(origin + '/#setup=invalid');
+    await expect.poll(() => new URL(page.url()).hash).toBe('');
+    await expect(page.locator('#setup-code')).toBeVisible();
+    // The fallback must still send exactly what the user typed.
+    const manual = page.waitForRequest('**/api/register');
+    await page.locator('#setup-code').fill('invalid-manual-code');
+    await page.locator('#create').click();
+    expect((await manual).postDataJSON()).toEqual({
+      code: 'invalid-manual-code',
+    });
+    await expect(page.locator('#notice')).toContainText('unavailable');
+    await page.goto('about:blank');
+    await page.goto(setupURL);
+    await expect(page.locator('#create')).toBeVisible();
+    await expect(page.locator('#setup-code')).toBeHidden();
+    expect(page.url() === origin + '/').toBe(true);
+    await expect(page.locator('#setup-code')).toHaveValue('');
+    expect((await page.locator('body').innerText()).includes(setupCode)).toBe(
+      false
+    );
     await page.locator('#create').click();
     await expect(page.locator('#scan')).toBeVisible();
     await expect(page.locator('#vault')).toContainText(init.rootFingerprint);

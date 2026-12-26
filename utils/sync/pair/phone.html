@@ -245,12 +245,16 @@
         <section id="setup" hidden>
           <h2>Owner setup</h2>
           <h1>Register your passkey</h1>
-          <p>
+          <p id="setup-manual">
             Enter the setup code shown on your main PC. Your phone will ask you
             to verify your identity.
           </p>
+          <p id="setup-scanned" hidden>
+            Setup QR scanned. Create your passkey, then compare the confirmation
+            on your main PC.
+          </p>
           <form id="enroll">
-            <label for="setup-code">One-time setup code</label>
+            <label id="setup-label" for="setup-code">One-time setup code</label>
             <input
               id="setup-code"
               required
@@ -353,6 +357,26 @@
     <script nonce="NONCE_VALUE">
       'use strict';
       const el = (id) => document.getElementById(id);
+      // The fragment stays out of HTTP requests. Clear it before any API
+      // call and never copy the scanned code into the DOM or storage.
+      let scannedCode;
+      function readSetupLink() {
+        const fragment = location.hash;
+        if (!fragment.startsWith('#setup=')) return;
+        history.replaceState(null, '', location.pathname);
+        scannedCode = /^#setup=([A-F0-9]{20})$/.exec(fragment)?.[1];
+        setupForm();
+      }
+      function setupForm() {
+        const scanned = Boolean(scannedCode);
+        el('setup-manual').hidden = scanned;
+        el('setup-scanned').hidden = !scanned;
+        el('setup-label').hidden = scanned;
+        el('setup-code').hidden = scanned;
+        el('setup-code').required = !scanned;
+      }
+      readSetupLink();
+      window.addEventListener('hashchange', readSetupLink);
       const show = (id) => {
         for (const section of document.querySelectorAll('section'))
           section.hidden = section.id !== id;
@@ -420,14 +444,22 @@
           );
         el('vault').textContent = data.vault;
         el('primary').textContent = 'Owner ' + data.ownerId;
+        if (!data.setup) scannedCode = undefined;
         show(data.setup ? 'setup' : 'home');
       }
       el('enroll').onsubmit = (e) => {
         e.preventDefault();
         run(async () => {
-          const code = el('setup-code').value;
-          const options = await api('register', { code });
+          const code = scannedCode ?? el('setup-code').value;
+          scannedCode = undefined;
           el('setup-code').value = '';
+          let options;
+          try {
+            options = await api('register', { code });
+          } catch (error) {
+            setupForm();
+            throw error;
+          }
           let key;
           try {
             key = await navigator.credentials.create({

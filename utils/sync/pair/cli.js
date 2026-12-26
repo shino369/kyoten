@@ -3,7 +3,7 @@ import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { pathToFileURL } from 'node:url';
 import { createInterface } from 'node:readline/promises';
-import { renderSVG } from 'uqr';
+import { renderSVG, renderUnicodeCompact } from 'uqr';
 import { writePrivate } from '../../kyoten/dscc.js';
 import { syncDir, reserveDevice } from '../vault.js';
 import { createController } from './controller.js';
@@ -34,10 +34,10 @@ async function ask(prompt, signal) {
 }
 
 /** @param {string} rootDir
- * @param {{origin:string,port?:number,setup?:boolean,out:Out,confirm?:(label:string,signal:AbortSignal)=>Promise<boolean>}} options */
+ * @param {{origin:string,port?:number,setup?:boolean,terminal?:boolean,out:Out,confirm?:(label:string,signal:AbortSignal)=>Promise<boolean>}} options */
 export async function startOwner(
   rootDir,
-  { origin, port, setup = false, out, confirm }
+  { origin, port, setup = false, terminal = process.stdout.isTTY, out, confirm }
 ) {
   origin = approvalOrigin(origin);
   const url = new URL(origin);
@@ -88,9 +88,19 @@ export async function startOwner(
   out('Approval page ' + origin + '   (listener 127.0.0.1:' + bind + ')');
   if (setupCode) {
     out(
-      'Enter this code on your own phone within five minutes. Do not share or log it.'
+      terminal
+        ? 'Scan with your phone camera within five minutes. Keep this QR and code private.'
+        : 'Enter this code on your own phone within five minutes. Do not share or log it.'
     );
     out('Setup code ' + setupCode);
+    if (terminal) {
+      out(
+        renderUnicodeCompact(origin + '/#setup=' + setupCode, {
+          border: 4,
+          ecc: 'M',
+        })
+      );
+    }
   }
   async function close() {
     stopped.abort();

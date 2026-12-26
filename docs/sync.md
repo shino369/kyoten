@@ -126,12 +126,15 @@ tailscale serve --bg --https=9443 http://127.0.0.1:8734
 pnpm sync pair serve --origin https://main.example.ts.net:9443 --setup
 ```
 
-3. Open that exact address on your phone and bookmark it. Enter the single-use setup code
-   from the main PC. Create a passkey and compare the credential suffix shown on your
-   phone with the one on the main PC. Type `YES` on the PC only if they match. Complete
-   all three steps within five minutes of starting setup. If the phone disconnects,
-   check the main PC for `Passkey registered.` before starting over.
-4. Keep the owner command running while pairing devices. On subsequent starts use the same
+3. Scan the **setup QR** in the main PC's terminal with the phone's camera. Verify the
+   HTTPS address before opening it. The QR carries the single-use setup code in a URL
+   fragment. The page removes the fragment and waits for you to tap **Create passkey**.
+   Keep the QR and code private. If the terminal cannot display the QR, open the same
+   address manually and enter the setup code. Bookmark only the address without the code.
+4. Compare the credential suffix on the phone and main PC. Type `YES` on the PC only
+   if they match. Complete setup within five minutes. If the phone disconnects, check
+   the main PC for `Passkey registered.` before starting over.
+5. Keep the owner command running while pairing devices. On subsequent starts use the same
    command without `--setup`. The listener binds to `127.0.0.1` on port 8734 by default.
    Use `--port` to change that internal port and adjust the proxy target. HTTP localhost
    origins are only for testing on one computer. Never use Funnel or publish the service
@@ -139,7 +142,7 @@ pnpm sync pair serve --origin https://main.example.ts.net:9443 --setup
 
 ### Pair a new PC without Tailscale
 
-Open the saved page on the phone. On the new PC run the following command with a Git URL
+Use **Scan QR code** inside the saved phone page for this second QR. On the new PC run the following command with a Git URL
 you independently trust. Keep credentials in the Git credential manager.
 
 ```bash
