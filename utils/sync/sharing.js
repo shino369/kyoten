@@ -1,6 +1,21 @@
 /** Shared note projection and publication boundaries. */
 import { isTaskDigest, normalizeInput } from '../memory/store.js';
 
+/** Publication is a historical fact, independent of today's repo allowlist.
+ * @param {import('../memory/store.js').Op} op Already pushed or received. */
+export function publishedNoteId(op) {
+  if (
+    op.op === 'add' &&
+    (op.note?.scope !== 'machine' || isTaskDigest(op.note))
+  )
+    return typeof op.note?.id === 'string' ? op.note.id : undefined;
+  if (
+    op.op === 'update' &&
+    (op.republished || op.set?.scope === 'user' || op.set?.scope === 'repo')
+  )
+    return op.id;
+}
+
 /**
  * A note may alternate between private and shared many times. Check the
  * scope at the time of each edit, even when a single push covers all of them.

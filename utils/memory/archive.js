@@ -859,6 +859,7 @@ export function applyImport(
           fs.rmSync(path.join(dir, CACHE_DIR), {
             recursive: true,
             force: true,
+            maxRetries: 3,
           });
           writeFileAtomic(path.join(dir, LOG_FILE), replacement);
           return saved;

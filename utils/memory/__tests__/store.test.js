@@ -754,7 +754,7 @@ describe('memory store', () => {
     });
 
     test.each([
-      ['of the previous replay version', JSON.stringify({ version: 1 })],
+      ['of the previous replay version', JSON.stringify({ version: 2 })],
       ['that is corrupt', '{not json'],
     ])('should rebuild from a cache %s', (_label, content) => {
       addNote(dir, input());
@@ -764,7 +764,7 @@ describe('memory store', () => {
       const { notes } = loadNotes(dir);
 
       expect(notes.map((note) => note.id)).toEqual(['m1']);
-      expect(JSON.parse(fs.readFileSync(cacheFile(), 'utf-8')).version).toBe(2);
+      expect(JSON.parse(fs.readFileSync(cacheFile(), 'utf-8')).version).toBe(3);
     });
 
     test('should not cache a log that grew while it was read', () => {
@@ -1727,6 +1727,30 @@ describe('memory store', () => {
       expect(() =>
         setPinned(dir, normal.id, true, { source: agentSrc })
       ).toThrow(/cannot pin/);
+    });
+
+    test('an older delete cannot mark the next edit in the same pull as skipped', () => {
+      const id = 'm-aaaa-1';
+      const op = (/** @type {number} */ day) => ({
+        opId: 'aaaa-' + day,
+        at: new Date(Date.UTC(2025, 0, day)).toISOString(),
+      });
+      mergeSyncedOps(dir, [
+        {
+          op: 'add',
+          ...op(3),
+          seedStamps: {
+            undeleted: formatHlc(Date.parse(op(3).at), 0, 'aaaa') + '\0aaaa-3',
+          },
+          note: { id, scope: 'user', type: 'fact', text: 'Restored.' },
+        },
+      ]);
+      const result = mergeSyncedOps(dir, [
+        { op: 'delete', id, ...op(2), why: 'Obsolete.' },
+        { op: 'update', id, ...op(4), set: { text: 'Edited.' } },
+      ]);
+      expect(loadNotes(dir).notes[0].text).toBe('Edited.');
+      expect(result).toMatchObject({ applied: 2, skipped: 0 });
     });
 
     test('should allow compensating restore(undelete: true) to revive deleted notes in replay and mergeSyncedOps while keeping deletes winning over normal edits', () => {

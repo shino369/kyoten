@@ -6,6 +6,7 @@ import {
   deleteNote,
   loadNotes,
   memoryDir,
+  readLog,
   setPinned,
   updateNote,
 } from '../../memory/store.js';
@@ -15,13 +16,19 @@ import {
   readPersonalization,
 } from '../../memory/personalize.js';
 import { runCli } from '../cli.js';
-import { decryptBatch } from '../crypto.js';
+import {
+  GENESIS_HASH,
+  decryptBatch,
+  encryptBatch,
+  signObject,
+} from '../crypto.js';
 import {
   enrollDevice,
   initSync,
   pullSync,
   pushSync,
   revokeDevice,
+  seedDevice,
   syncDir,
   syncStatus,
 } from '../vault.js';
@@ -65,6 +72,192 @@ function setup() {
 }
 
 describe('device bootstrap', { timeout: TIMEOUT }, () => {
+  test('seeding before initialization leaves no lock or sync directory', () => {
+    const root = makeWorkspace('unused');
+    expect(() => seedDevice(root, 'abcd1234')).toThrow(/not initialized/);
+    expect(fs.existsSync(syncDir(root))).toBe(false);
+  });
+
+  test.each(['dirty', 'ahead'])(
+    'a vault with pending changes (%s) blocks publication before advancing enrollment',
+    (state) => {
+      const { home, owner, join } = setup();
+      const late = join('late');
+      const live = path.join(syncDir(home), 'vault');
+      const git = (/** @type {string} */ cwd, /** @type {string[]} */ args) => {
+        const result = spawnSync('git', ['-C', cwd, ...args], {
+          encoding: 'utf8',
+          windowsHide: true,
+        });
+        expect(result.status, result.stderr).toBe(0);
+        return result.stdout;
+      };
+      const before = git(owner.config.vault, ['rev-parse', 'HEAD']);
+      const cursors = syncStatus(home).cursors;
+      if (state === 'dirty')
+        fs.writeFileSync(path.join(live, 'pending'), 'unfinished');
+      else
+        git(live, [
+          '-c',
+          'user.name=test',
+          '-c',
+          'user.email=test@example.test',
+          'commit',
+          '--no-gpg-sign',
+          '--allow-empty',
+          '-m',
+          'Pending vault change',
+        ]);
+      expect(() =>
+        enrollDevice(home, { pubkey: late.publicDevice, withCurrent: true })
+      ).toThrow(/pending vault/i);
+      expect(git(owner.config.vault, ['rev-parse', 'HEAD'])).toBe(before);
+      expect(syncStatus(home).cursors).toEqual(cursors);
+    }
+  );
+
+  test('a different authenticated batch cannot replace the pinned enrollment snapshot', () => {
+    const { home, join, dir, owner } = setup();
+    addNote(dir, { scope: 'user', type: 'fact', text: 'Published.' });
+    pushSync(home);
+    const late = join('late');
+    enrollDevice(home, { pubkey: late.publicDevice, withCurrent: true });
+    mutateBareVault(owner.config.vault, (clone) => {
+      const stream = path.join(clone, 'ops', owner.config.deviceId);
+      fs.copyFileSync(
+        path.join(stream, '000001.enc.json'),
+        path.join(stream, '000002.enc.json')
+      );
+    });
+    expect(() => pullSync(late.root)).toThrow(
+      /snapshot does not match enrollment/
+    );
+    expect(loadNotes(memoryDir(late.root)).notes).toEqual([]);
+  });
+
+  test.each([
+    ['peer signature', /owner authorization/],
+    ['wrong target', /owner authorization/],
+    ['wrong header', /owner authorization/],
+    ['non-add', /snapshot/],
+    ['future date', /snapshot/],
+    ['null payload', /snapshot/],
+    ['missing ops', /snapshot/],
+    ['invalid stamps', /snapshot/],
+    ['reserved field', /snapshot/],
+    ['invalid guards', /snapshot/],
+    ['invalid guard entry', /snapshot/],
+    ['ordinary batch', null],
+  ])(
+    'checks snapshot boundaries for %s before storing notes',
+    (kind, error) => {
+      const { home, owner, join } = setup();
+      const late = join('late');
+      enrollDevice(home, { pubkey: late.publicDevice });
+      const author = join('writer', 'full');
+      enrollDevice(home, { pubkey: author.publicDevice, mode: 'full' });
+      // Ephemeral identities from this test's isolated vault.
+      const identity = (/** @type {string} */ root) =>
+        JSON.parse(
+          fs.readFileSync(path.join(syncDir(root), 'identity.json'), 'utf8')
+        );
+      const writerKey = identity(author.root).ed25519PrivateKey;
+      const device = author.config.deviceId;
+      const at = '2025-01-01T00:00:00.000Z';
+      const header = {
+        version: 1,
+        deviceId: device,
+        epoch: 3,
+        seq: 1,
+        prevHash: GENESIS_HASH,
+        createdAt: at,
+      };
+      const add = {
+        op: 'add',
+        device,
+        at,
+        opId: device + '-1',
+        note: {
+          id: 'm-' + device.slice(0, 4) + '-1',
+          scope: 'user',
+          type: 'fact',
+          text: 'Example fact.',
+        },
+      };
+      const day = at.slice(0, 10);
+      const seedDates = { created: day, updated: day, checked: null };
+      /** @type {Record<string, unknown>} */
+      const op = {
+        ...add,
+        seedDates,
+        ...(kind === 'non-add' && { op: 'update' }),
+        ...(kind === 'future date' && {
+          seedDates: { ...seedDates, checked: '2999-01-01' },
+        }),
+        ...(kind === 'invalid stamps' && { seedStamps: { pinned: 123 } }),
+        ...(kind === 'reserved field' && {
+          seedStamps: { constructor: '001735689600000-0000-aaaa\0aaaa-1' },
+        }),
+        ...(kind === 'invalid guards' && { seedGuards: {} }),
+        ...(kind === 'invalid guard entry' && { seedGuards: [{ before: 1 }] }),
+      };
+      const seed = {
+        kind: 'kyoten-current-v1',
+        header: kind === 'wrong header' ? { ...header, seq: 2 } : header,
+        target: kind === 'wrong target' ? device : late.config.deviceId,
+        data:
+          kind === 'null payload'
+            ? null
+            : kind === 'missing ops'
+              ? {}
+              : { ops: [op] },
+      };
+      const payload =
+        kind === 'ordinary batch'
+          ? {
+              ops: [{ seedDates }, { seedStamps: {} }, { seedGuards: [] }].map(
+                (fields, i) => ({
+                  ...add,
+                  ...fields,
+                  opId: device + '-' + (i + 1),
+                  note: {
+                    ...add.note,
+                    id: 'm-' + device.slice(0, 4) + '-' + (i + 1),
+                  },
+                })
+              ),
+            }
+          : {
+              seed,
+              signature: signObject(
+                seed,
+                kind === 'peer signature'
+                  ? writerKey
+                  : identity(home).rootPrivateKey
+              ),
+            };
+      const envelope = encryptBatch({
+        header,
+        payload,
+        recipients: [late.publicDevice],
+        authorPrivateKey: writerKey,
+      });
+      mutateBareVault(owner.config.vault, (clone) => {
+        const stream = path.join(clone, 'ops', device);
+        fs.mkdirSync(stream, { recursive: true });
+        fs.writeFileSync(
+          path.join(stream, '000001.enc.json'),
+          JSON.stringify(envelope)
+        );
+      });
+      if (error) {
+        expect(() => pullSync(late.root)).toThrow(error);
+        expect(syncStatus(late.root).cursors?.pulled[device]).toBeUndefined();
+      } else expect(pullSync(late.root).refused).toBe(3);
+      expect(readLog(memoryDir(late.root)).ops).toEqual([]);
+    }
+  );
+
   test('a replacement inherits accepted notes but never unpulled writes from a retired author', () => {
     const { home, join } = setup();
     const old = join('retired', 'full');

@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   addNote,
+  checkNote,
   updateNote,
   deleteNote,
   setPinned,
@@ -20,6 +21,8 @@ import {
 } from '../../memory/personalize.js';
 import {
   initSync,
+  addSyncRepo,
+  removeSyncRepo,
   pushSync,
   pullSync,
   enrollDevice,
@@ -71,6 +74,114 @@ function fixture() {
 }
 
 describe('review regressions', { timeout: TIMEOUT }, () => {
+  test('removing repository access does not erase a previous publication', () => {
+    const { owner, dir, join, add } = fixture();
+    const early = join('early', 'receive', false);
+    addSyncRepo(owner, 'proj-a');
+    const id = add('Local draft.', 'machine');
+    updateNote(dir, id, { scope: 'repo', repo: 'proj-a', text: 'Shared v1.' });
+    pushSync(owner);
+    pullSync(early);
+    expect(notes(early)[0].text).toBe('Shared v1.');
+    removeSyncRepo(owner, 'proj-a');
+    updateNote(dir, id, { scope: 'user', repo: null, text: 'Shared v2.' });
+    pushSync(owner);
+    pullSync(early);
+    expect(notes(early)[0]).toMatchObject({
+      id,
+      scope: 'user',
+      text: 'Shared v2.',
+    });
+  });
+
+  test('republishing reconciles offline pins and deletes on existing and seeded devices', () => {
+    const { owner, dir, join, add } = fixture();
+    const writer = join('writer', 'full', false);
+    for (const root of [owner, writer]) addSyncRepo(root, 'shared');
+    const shared = addNote(
+      dir,
+      {
+        text: 'Team fact.',
+        scope: 'repo',
+        repo: 'shared',
+        type: 'fact',
+      },
+      { now: at(1) }
+    ).note.id;
+    const hidden = add('Unavailable repository.');
+    const local = add('Private interval.');
+    pushSync(owner);
+    pullSync(writer);
+    updateNote(
+      dir,
+      hidden,
+      { scope: 'repo', repo: 'internal' },
+      { now: at(2) }
+    );
+    updateNote(dir, local, { scope: 'machine' }, { now: at(2) });
+    for (const id of [shared, hidden]) {
+      setPinned(memoryDir(writer), id, true, { now: at(3) });
+    }
+    deleteNote(memoryDir(writer), local, 'Offline removal.', { now: at(3) });
+    for (const id of [shared, hidden, local]) {
+      updateNote(
+        dir,
+        id,
+        { scope: 'user', repo: null, text: 'Published ' + id },
+        { now: at(4) }
+      );
+    }
+    pushSync(owner);
+    const late = join('late');
+    pullSync(late);
+    pushSync(writer);
+    for (const root of [owner, writer, late]) {
+      pullSync(root);
+      for (const id of [shared, hidden, local]) {
+        expect.soft(notes(root).find((n) => n.id === id)).toMatchObject({
+          id,
+          status: 'active',
+          pinned: false,
+          text: 'Published ' + id,
+        });
+      }
+    }
+  });
+
+  test('an offline edit invalidates guarded rewrites but preserves independent metadata and checks', () => {
+    const { owner, dir, join, add } = fixture();
+    const writer = join('writer', 'full', false);
+    const tagged = add('Tagged entry.');
+    const checked = add('Checked entry.');
+    pushSync(owner);
+    pullSync(writer);
+    const source = { via: 'consolidate' };
+    for (const id of [tagged, checked]) {
+      updateNote(
+        memoryDir(writer),
+        id,
+        { text: 'Correction.' },
+        { now: at(24) }
+      );
+      updateNote(dir, id, { text: 'First merge.' }, { now: at(48), source });
+      if (id === tagged)
+        updateNote(dir, id, { tags: ['kept'] }, { now: at(72) });
+      else checkNote(dir, id, { now: at(72) });
+      updateNote(dir, id, { text: 'Final merge.' }, { now: at(96), source });
+    }
+    pushSync(owner);
+    const late = join('late');
+    pullSync(late);
+    pushSync(writer);
+    pullSync(owner);
+    pullSync(late);
+    expect(notes(owner)).toMatchObject([
+      { text: 'Correction.', updated: '2025-01-04', checked: '2025-01-04' },
+      { text: 'Correction.', updated: '2025-01-02', checked: '2025-01-04' },
+    ]);
+    expect(notes(late)).toEqual(notes(owner));
+  });
+
   test('a late peer cannot expose unpublished local edits through a scope change', () => {
     const { owner, dir, join, add } = fixture();
     const writer = join('writer', 'full', false);
@@ -99,15 +210,18 @@ describe('review regressions', { timeout: TIMEOUT }, () => {
       'Never published.'
     );
   });
-  test('a late archive between a seed pin and unpin, and a delete before undo, stay superseded', () => {
+  test('archives before or during a seed pin, and deletes before undo, stay superseded', () => {
     const { owner, dir, join, add } = fixture();
     const writer = join('writer', 'full', false);
     const first = add('First.');
     const second = add('Second.');
+    const third = add('Pin after archival.');
     pushSync(owner);
     pullSync(writer);
     setPinned(dir, first, true, { now: at(24) });
     setPinned(dir, first, false, { now: new Date('2025-08-02') });
+    setPinned(dir, third, true, { now: new Date('2025-08-02') });
+    setPinned(dir, third, false, { now: new Date('2025-08-03') });
     takeSnapshot(owner, { reason: 'extract', now: new Date('2025-09-01') });
     deleteNote(dir, second, 'Removed.', {
       now: new Date('2025-09-01'),
@@ -119,13 +233,18 @@ describe('review regressions', { timeout: TIMEOUT }, () => {
     const late = join('late');
     pullSync(late);
     archiveNote(memoryDir(writer), first, new Date('2025-08-01'));
+    archiveNote(memoryDir(writer), third, new Date('2025-08-01'));
     deleteNote(memoryDir(writer), second, 'Earlier removal.', {
       now: new Date('2025-09-02'),
     });
     pushSync(writer);
     pullSync(owner);
     pullSync(late);
-    expect(notes(owner).map((n) => n.status)).toEqual(['active', 'active']);
+    expect(notes(owner).map((n) => n.status)).toEqual([
+      'active',
+      'active',
+      'active',
+    ]);
     expect(notes(late)).toEqual(notes(owner));
   });
   test('a disallowed repository interval never leaves the sender', () => {

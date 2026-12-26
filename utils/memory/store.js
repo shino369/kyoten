@@ -56,7 +56,7 @@ export const DUPLICATE_SIMILARITY = 0.8;
 /** Days after which an unchecked fact or how-to counts as stale. */
 export const STALE_DAYS = 90;
 
-const CACHE_VERSION = 2;
+const CACHE_VERSION = 3;
 const DAY_MS = 86_400_000;
 export const ID_RE = /^[mt](?:[1-9]\d*|-[0-9a-f]{4,8}-[1-9]\d*)$/;
 const LEGACY_ID_RE = /^([mt])([1-9]\d*)$/;
@@ -166,6 +166,7 @@ export function isTaskDigest(note) {
  * @property {{created: string, updated: string, checked: string | null}} [seedDates] validated dates from a signed current-state add
  * @property {Record<string, string>} [seedStamps] per-field replay clocks from a signed current-state add
  * @property {boolean} [republished] request a missing base from the original author
+ * @property {{ pinned:boolean, archived?:string }} [publication] local state at the time of sharing
  * @property {MergeGuard[]} [seedGuards] conditional text updates, no earlier bodies
  * @property {Record<string, unknown>} [note] add
  * @property {Record<string, unknown>} [set] update
@@ -179,7 +180,7 @@ export function isTaskDigest(note) {
  * @property {Source} [source] update, delete
  *
  * @typedef {{ hits: number, lastHit: string }} Usage
- * @typedef {{ before:string, until:string, baseHash:string, updated:string, checked:string }} MergeGuard
+ * @typedef {{ before:string, until:string, baseHash:string, updated:string, updatedStamp?:string, checked:string, checkedDay?:string|null }} MergeGuard
  */
 
 export class MemoryError extends Error {
@@ -757,9 +758,10 @@ function applyOp(notes, op, lww, guards) {
         status: fields.archived === undefined ? 'active' : 'archived',
       });
       if (lww) {
-        if (op.seedGuards) guards?.set(id, [...op.seedGuards]);
+        if (Array.isArray(op.seedGuards)) guards?.set(id, [...op.seedGuards]);
         lww.set(id, {
           ...Object.fromEntries(LWW_FIELDS.map((field) => [field, stamp])),
+          updated: stamp,
           ...op.seedStamps,
         });
       }
@@ -775,7 +777,11 @@ function applyOp(notes, op, lww, guards) {
       !noteStamps ||
       !noteStamps[field] ||
       asciiCompare(stamp, noteStamps[field]) >= 0;
-    if (note.status === 'deleted') {
+    // A local publication expands to an explicit undelete and field updates
+    // on the wire. A delayed delete must not suppress the local transition.
+    const publication =
+      op.op === 'update' && !op.syncedAt ? op.publication : undefined;
+    if (note.status === 'deleted' && !publication) {
       if (op.op === 'restore' && op.undelete === true) {
         if (newer('status')) {
           note.status = 'active';
@@ -829,13 +835,21 @@ function applyOp(notes, op, lww, guards) {
         typeof candidateChanges.text === 'string' &&
         textHash(String(candidateChanges.text)) !== interval.baseHash
       ) {
-        const latest = history[history.length - 1];
-        if (noteStamps.checked === noteStamps.text)
-          noteStamps.checked = interval.checked;
-        if (noteStamps.updated === latest.until)
-          note.updated = interval.updated;
+        // Unwind each date only while the discarded merge owns its clock.
+        // An independent check or metadata edit survives earlier rewrites.
+        for (const guard of history
+          .splice(history.indexOf(interval))
+          .reverse()) {
+          if (noteStamps.checked === guard.until) {
+            noteStamps.checked = guard.checked;
+            if (guard.checkedDay !== undefined) note.checked = guard.checkedDay;
+          }
+          if (noteStamps.updated === guard.until) {
+            note.updated = guard.updated;
+            noteStamps.updated = guard.updatedStamp ?? guard.before;
+          }
+        }
         noteStamps.text = interval.before;
-        history.splice(history.indexOf(interval));
       }
       /** @type {Record<string, unknown>} */
       const filtered = {};
@@ -867,18 +881,32 @@ function applyOp(notes, op, lww, guards) {
               until: stamp,
               baseHash: op.baseTextHash,
               updated: note.updated,
+              updatedStamp: noteStamps.updated,
               checked: noteStamps.checked,
+              checkedDay: note.checked,
             });
             guards?.set(note.id, history);
           } else guards?.delete(note.id);
         }
-        // Publishing a private note commits its complete state at this clock,
-        // matching the replacement delivered to existing and new readers.
+        if (publication) {
+          note.pinned = publication.pinned;
+          note.status = publication.archived ? 'archived' : 'active';
+          if (publication.archived) note.archived = publication.archived;
+          else delete note.archived;
+          delete note.deleted;
+          delete note.why;
+          if (noteStamps) {
+            noteStamps.undeleted = stamp;
+            delete noteStamps.pendingArchive;
+          }
+        }
         if (
           noteStamps &&
           ((note.scope === 'machine' && scope !== 'machine') || op.republished)
         ) {
-          for (const key of LWW_FIELDS) noteStamps[key] = stamp;
+          for (const key of publication ? LWW_FIELDS : EDITABLE) {
+            if (newer(key)) noteStamps[key] = stamp;
+          }
           guards?.delete(note.id);
         }
         Object.assign(note, {
@@ -947,10 +975,10 @@ function applyOp(notes, op, lww, guards) {
       if (noteStamps) noteStamps.status = stamp;
     } else if (op.op === 'pin') {
       if (newer('pinned')) {
-        // Keep only clock boundaries. A delayed archive can fall inside
-        // a pin interval even if the snapshot was taken after the unpin.
+        // Pinning reactivates earlier archives. Unpinning never brings
+        // them back, including archives that predate the pin itself.
         if (noteStamps && note.pinned && !op.pinned)
-          noteStamps['pinUntil:' + noteStamps.pinned] = stamp;
+          noteStamps.pinUntil = stamp;
         note.pinned = op.pinned === true;
         // Keep a later seeded archive pending until the pin state at its
         // clock is known. A pin and unpin both before it cancel each other.
@@ -976,13 +1004,11 @@ function applyOp(notes, op, lww, guards) {
       if (newer('status')) {
         if (
           noteStamps &&
-          !newer('pinned') &&
-          Object.entries(noteStamps).some(
-            ([key, end]) =>
-              key.startsWith('pinUntil:') &&
-              key.slice('pinUntil:'.length) < stamp &&
-              stamp < end
-          )
+          (!newer('pinUntil') ||
+            // Snapshots from earlier builds stored one key per interval.
+            Object.entries(noteStamps).some(
+              ([key, end]) => key.startsWith('pinUntil:') && stamp < end
+            ))
         )
           return null;
         if (!note.pinned) {
@@ -1617,6 +1643,9 @@ export function mergeSyncedOps(
     /** @type {string[]} */
     const problems = [];
 
+    // Rebuild lazily only when a later op targets a possibly shadowed
+    // delete. A bulk pull of independent deletes needs no extra replays.
+    const pendingDeletes = new Set();
     for (const raw of ordered) {
       if (
         !isObject(raw) ||
@@ -1677,6 +1706,7 @@ export function mergeSyncedOps(
             /** @type {string} */ (raw.id),
             localDeviceTags
           );
+          if (pendingDeletes.has(resolvedTargetId)) refresh();
           const note = notes.get(resolvedTargetId);
           if (!note) {
             problems.push(`${raw.opId}: target note missing`);
@@ -1749,21 +1779,24 @@ export function mergeSyncedOps(
         syncedAt,
       };
       commit(dir, notes, opToCommit);
+      if (opToCommit.op === 'delete') pendingDeletes.add(resolvedTargetId);
       if (opToCommit.source?.via === 'consolidate') {
         needsReplayRefresh = true;
       }
-      if (needsReplayRefresh) {
-        notes.clear();
-        for (const rebuilt of replay(readLog(dir).ops).notes) {
-          notes.set(rebuilt.id, rebuilt);
-        }
-      }
+      if (needsReplayRefresh) refresh();
       seenOpIds.add(raw.opId);
       if (targetDeletedNoop) skipped += 1;
       else applied += 1;
     }
 
     return { applied, skipped, missing, refused, problems };
+
+    function refresh() {
+      pendingDeletes.clear();
+      notes.clear();
+      for (const rebuilt of replay(readLog(dir).ops).notes)
+        notes.set(rebuilt.id, rebuilt);
+    }
   });
 }
 
@@ -1817,17 +1850,20 @@ export function updateNote(
       }
     }
     if (Object.keys(diff).length === 0) return note;
-    // Capture the explicitly approved fields when moving out of a repo.
+    // Capture the explicitly approved fields when leaving a private scope.
     // A remote edit ordered inside an earlier private interval must not
     // replace this local selection when a later pull replays the log.
     const republished =
-      note.scope === 'repo' &&
+      (note.scope === 'repo' || note.scope === 'machine') &&
       next.scope !== 'machine' &&
       (next.scope !== note.scope ||
         next.repo !== note.repo ||
         next.repoHash !== note.repoHash);
     if (republished) {
       Object.assign(diff, {
+        scope: next.scope,
+        repo: next.repo,
+        repoHash: next.repoHash ?? null,
         text: next.text,
         tags: next.tags,
         cues: next.cues ?? [],
@@ -1848,7 +1884,12 @@ export function updateNote(
       ...(device ? { opId: makeOpId(device, now.getTime()), device } : {}),
       ...(resolvedHlc ? { hlc: resolvedHlc } : {}),
       ...(baseTextHash ? { baseTextHash } : {}),
-      ...(republished ? { republished: true } : {}),
+      ...(republished
+        ? {
+            republished: true,
+            publication: { pinned: note.pinned, archived: note.archived },
+          }
+        : {}),
       set: diff,
       source: by,
     });

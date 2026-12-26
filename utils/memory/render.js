@@ -60,8 +60,10 @@ export function writeLocalProfile(dir, lines) {
 export function readLocalProfile(dir) {
   const raw = readIfExists(path.join(dir, PROFILE_FILE));
   if (raw === null || !raw.startsWith('<!-- kyoten-device ')) return raw;
-  const marker = `<!-- kyoten-device ${localSyncDeviceId(dir)} -->\n`;
-  return raw.startsWith(marker) ? raw.slice(marker.length) : null;
+  const marker = /^<!-- kyoten-device ([a-f0-9]+) -->\r?\n/.exec(raw);
+  return marker && marker[1] === localSyncDeviceId(dir)
+    ? raw.slice(marker[0].length)
+    : null;
 }
 /** The user's own instructions for every agent (memory/instructions.md). */
 export const INSTRUCTIONS_FILE = 'instructions.md';

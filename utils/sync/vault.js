@@ -28,6 +28,7 @@ import { repoIdentity } from '../memory/repo.js';
 import { takeSnapshot } from '../memory/snapshot.js';
 import {
   CACHE_DIR,
+  EDITABLE,
   LOG_FILE,
   MEMORY_DIR,
   MemoryError,
@@ -47,7 +48,12 @@ import {
   replay,
 } from '../memory/store.js';
 import { findSecrets } from '../redact.js';
-import { sharedFields, republishedFields, sharingHistory } from './sharing.js';
+import {
+  sharedFields,
+  republishedFields,
+  sharingHistory,
+  publishedNoteId,
+} from './sharing.js';
 import { crossSpawn } from '../spawn.js';
 import { readIfExists, withLock, writeFileAtomic } from '../task/store.js';
 import {
@@ -1176,18 +1182,8 @@ function rehomeNotesForRekey(
           const seen =
             oldPushedSet.has(oldOpIds[idx]) || typeof op.syncedAt === 'string';
           if (!seen) return;
-          if (op.op === 'add' && typeof op.note?.id === 'string') {
-            const scope = String(op.note.scope ?? 'machine');
-            if (scope !== 'machine' || isTaskDigest(op.note)) {
-              exportedBeforeRekey.add(op.note.id);
-            }
-          } else if (
-            op.op === 'update' &&
-            typeof op.id === 'string' &&
-            (op.set?.scope === 'user' || op.set?.scope === 'repo')
-          ) {
-            exportedBeforeRekey.add(op.id);
-          }
+          const id = publishedNoteId(op);
+          if (id) exportedBeforeRekey.add(id);
         });
       }
 
@@ -1990,6 +1986,14 @@ function withSeedCheckout(rootDir, run, publish) {
   if (config.mode !== 'full' || !readIdentity(rootDir).rootPrivateKey)
     throw new SyncError('Only a full vault owner can seed devices.');
   const live = vaultDir(rootDir);
+  const pending = () =>
+    new SyncError(
+      'Resolve pending vault changes before publishing a snapshot.',
+      'Check the local vault checkout for unfinished changes or a failed push, then retry.'
+    );
+  if (git(run, ['-C', live, 'status', '--porcelain']).stdout.trim())
+    throw pending();
+  const head = git(run, ['-C', live, 'rev-parse', 'HEAD']).stdout.trim();
   const tmp = fs.mkdtempSync(path.join(syncDir(rootDir), 'seed-'));
   try {
     git(run, [
@@ -2001,6 +2005,14 @@ function withSeedCheckout(rootDir, run, publish) {
       config.vault,
       tmp,
     ]);
+    // A failed previous push can leave live one epoch or sequence ahead.
+    // Publishing from origin is safe only if live can fast-forward to it.
+    if (
+      git(run, ['-C', tmp, 'merge-base', '--is-ancestor', head, 'HEAD'], {
+        allowFail: true,
+      }).status !== 0
+    )
+      throw pending();
     const result = publish(tmp);
     gitPullIfReady(run, live);
     return result;
@@ -2182,6 +2194,7 @@ export function seedDevice(
   deviceId,
   { dryRun = false, now = new Date(), run = crossSpawn() } = {}
 ) {
+  readSyncConfig(rootDir);
   return withVaultLock(rootDir, () =>
     withSeedCheckout(rootDir, run, (vDir) => {
       const config = readSyncConfig(rootDir);
@@ -2687,13 +2700,9 @@ function collectOutgoing(
   } = sharingHistory(ops, repoAllowedFor(config, rootDir));
   for (const [i, op] of ops.entries()) {
     if (!pushedSet.has(opIds[i]) && !op.syncedAt) continue;
-    if (
-      op.op === 'add' &&
-      typeof op.note?.id === 'string' &&
-      (op.note.scope !== 'machine' || isTaskDigest(op.note))
-    )
-      exportedIds.add(op.note.id);
-    if (op.id && promotions.has(op)) exportedIds.add(op.id);
+    const id = publishedNoteId(op);
+    if (id) exportedIds.add(id);
+    else if (op.id && promotions.has(op)) exportedIds.add(op.id);
   }
   // Decide eligibility and project contents from exactly the same log.
   const activeNoteById = new Map(
@@ -2805,7 +2814,7 @@ function collectOutgoing(
       return;
     }
 
-    const promoted = promotions.has(op);
+    const promoted = promotions.has(op) || op.republished === true;
     const restored = op.op === 'restore' && op.undelete === true;
     const published = exportedIds.has(rawId);
     if (!published || promoted || restored || recovery) {
@@ -2839,14 +2848,21 @@ function collectOutgoing(
         }
         if (recovery) return;
         if (promoted) {
-          // Existing copies skip duplicate adds, so refresh them as well.
+          // Existing copies skip duplicate adds. Restore first, even after
+          // a concurrent deletion. The unsuffixed id sorts before all
+          // other ops at this HLC, including an optional final archive.
+          const state = op.publication ?? note;
+          pushOutgoingOp(
+            { ...meta, op: 'restore', undelete: true, id: mappedId, opId },
+            opId
+          );
           pushOutgoingOp(
             {
               ...meta,
               op: 'update',
               id: mappedId,
-              opId,
-              set: republishedFields(note),
+              opId: opId + '-set',
+              set: op.publication ? op.set : republishedFields(note),
               republished: true,
             },
             opId
@@ -2857,22 +2873,21 @@ function collectOutgoing(
               op: 'pin',
               id: mappedId,
               opId: `${opId}-pin`,
-              pinned: note.pinned,
+              pinned: state.pinned,
             },
             opId
           );
-          pushOutgoingOp(
-            {
-              ...meta,
-              op: note.archived ? 'archive' : 'restore',
-              ...(note.archived
-                ? { at: note.archived + 'T00:00:00.000Z' }
-                : {}),
-              id: mappedId,
-              opId: opId + '-status',
-            },
-            opId
-          );
+          if (state.archived)
+            pushOutgoingOp(
+              {
+                ...meta,
+                op: 'archive',
+                at: state.archived + 'T00:00:00.000Z',
+                id: mappedId,
+                opId: opId + '-status',
+              },
+              opId
+            );
           return;
         }
       } else if (!published) return;
@@ -3261,6 +3276,15 @@ function pushSyncUnlocked(
   };
 }
 
+/** @param {unknown} value @returns {value is Record<string, unknown>} */
+function isSnapshotRecord(value) {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    Object.getPrototypeOf(value) === Object.prototype
+  );
+}
+
 /** @param {unknown} day @param {Date} now */
 function validSeedDay(day, now) {
   if (typeof day !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(day)) return false;
@@ -3268,6 +3292,68 @@ function validSeedDay(day, now) {
   return (
     ms <= now.getTime() + MAX_HLC_SKEW_MS &&
     new Date(ms).toISOString().slice(0, 10) === day
+  );
+}
+
+const SNAPSHOT_CLOCKS = new Set([
+  ...EDITABLE,
+  'pinned',
+  'checked',
+  'updated',
+  'status',
+  'undeleted',
+  'pinUntil',
+]);
+
+/** Validate replay metadata before any part of the batch reaches the log.
+ * @param {unknown} op @param {Date} now */
+function validSnapshotOp(op, now) {
+  if (!isSnapshotRecord(op) || op.op !== 'add' || !isSnapshotRecord(op.note))
+    return false;
+  const { seedDates: dates, seedStamps: stamps, seedGuards: guards } = op;
+  if (
+    !isSnapshotRecord(dates) ||
+    !validSeedDay(dates.created, now) ||
+    !validSeedDay(dates.updated, now) ||
+    (dates.checked !== null && !validSeedDay(dates.checked, now))
+  )
+    return false;
+  const validClock = (/** @type {unknown} */ value) => {
+    if (typeof value !== 'string' || !value.includes('\0')) return false;
+    const clock = parseHlc(value.slice(0, value.indexOf('\0')));
+    return clock !== null && clock.ms <= now.getTime() + MAX_HLC_SKEW_MS;
+  };
+  if (stamps !== undefined) {
+    if (!isSnapshotRecord(stamps)) return false;
+    for (const [key, value] of Object.entries(stamps)) {
+      if (key === 'pendingArchive') {
+        if (!validSeedDay(value, now)) return false;
+        continue;
+      }
+      const legacyPin =
+        key.startsWith('pinUntil:') &&
+        validClock(key.slice('pinUntil:'.length));
+      if ((!SNAPSHOT_CLOCKS.has(key) && !legacyPin) || !validClock(value))
+        return false;
+    }
+  }
+  return (
+    guards === undefined ||
+    (Array.isArray(guards) &&
+      guards.every(
+        (g) =>
+          isSnapshotRecord(g) &&
+          validClock(g.before) &&
+          validClock(g.until) &&
+          typeof g.baseHash === 'string' &&
+          /^[a-f0-9]{16}$/.test(g.baseHash) &&
+          validSeedDay(g.updated, now) &&
+          validClock(g.checked) &&
+          (g.updatedStamp === undefined || validClock(g.updatedStamp)) &&
+          (g.checkedDay === undefined ||
+            g.checkedDay === null ||
+            validSeedDay(g.checkedDay, now))
+      ))
   );
 }
 
@@ -3561,23 +3647,19 @@ function pullSyncUnlocked(
         );
       }
       const payload = seed ? seed.data : wire;
+      if (seed && (!isSnapshotRecord(payload) || !Array.isArray(payload.ops)))
+        throw new SyncError('Invalid memory snapshot payload.');
       for (const rawOp of Array.isArray(payload.ops) ? payload.ops : []) {
+        if (seed && !validSnapshotOp(rawOp, now))
+          throw new SyncError(
+            'Invalid note or replay metadata in memory snapshot.'
+          );
         if (!rawOp || typeof rawOp !== 'object') continue;
-        if (seed) {
-          const dates = rawOp.seedDates;
-          if (
-            rawOp.op !== 'add' ||
-            !dates ||
-            !validSeedDay(dates.created, now) ||
-            !validSeedDay(dates.updated, now) ||
-            (dates.checked !== null && !validSeedDay(dates.checked, now))
-          ) {
-            throw new SyncError('Invalid note dates in memory snapshot.');
-          }
-        } else if (
-          rawOp.seedDates !== undefined ||
-          rawOp.seedStamps !== undefined ||
-          rawOp.seedGuards !== undefined
+        if (
+          !seed &&
+          (rawOp.seedDates !== undefined ||
+            rawOp.seedStamps !== undefined ||
+            rawOp.seedGuards !== undefined)
         ) {
           refused += 1;
           continue;

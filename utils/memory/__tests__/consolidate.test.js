@@ -26,6 +26,7 @@ import { PROFILE_FILE, initLocal, renderStored } from '../render.js';
 import { listSnapshots } from '../snapshot.js';
 import {
   addNote,
+  deleteNote,
   loadNotes,
   mergeSyncedOps,
   memoryDir,
@@ -136,6 +137,12 @@ describe('countOps and readConsolidated', () => {
     const runAgent = agentReturning({ profile: ['Uses the local compiler.'] });
     consolidate(deps({ runAgent }));
     expect(renderStored(root).block).toContain('Uses the local compiler.');
+    const profile = path.join(dir, PROFILE_FILE);
+    fs.writeFileSync(
+      profile,
+      fs.readFileSync(profile, 'utf8').replace(/\r?\n/g, '\r\n')
+    );
+    expect(renderStored(root).block).toContain('Uses the local compiler.');
     expect(consolidate(deps({ dryRun: true })).prompt).not.toContain(
       'kyoten-device'
     );
@@ -152,6 +159,43 @@ describe('countOps and readConsolidated', () => {
     };
     expect(consolidate(deps({ runAgent: flip })).status).toBe('profile-only');
     expect(fs.readFileSync(path.join(dir, PROFILE_FILE), 'utf8')).toBe(before);
+  });
+
+  test('receive refuses a merge before copying metadata into a local keeper', () => {
+    const sync = path.join(dir, 'sync');
+    fs.mkdirSync(sync, { recursive: true });
+    fs.writeFileSync(
+      path.join(sync, 'config.json'),
+      JSON.stringify({ deviceId: 'aaaa1111', mode: 'receive' })
+    );
+    const keeper = add({ scope: 'user', text: 'Local keeper.' });
+    const id = 'm-bbbb-1';
+    const sourceText = 'Received note.';
+    expect(
+      mergeSyncedOps(dir, [
+        {
+          op: 'add',
+          device: 'bbbb2222',
+          opId: 'bbbb2222-a',
+          at: NOW.toISOString(),
+          note: {
+            id,
+            scope: 'user',
+            type: 'fact',
+            text: sourceText,
+            tags: ['unique'],
+          },
+        },
+      ]).applied
+    ).toBe(1);
+    const before = loadNotes(dir).notes;
+    expect(() =>
+      deleteNote(dir, id, 'Merged.', {
+        source: { via: 'consolidate' },
+        merge: { keeper, sourceText },
+      })
+    ).toThrow(/receive-only/);
+    expect(loadNotes(dir).notes).toEqual(before);
   });
 
   test('receive renders active user facts without sending a mixed profile or editing remote notes', () => {
