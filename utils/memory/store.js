@@ -179,7 +179,7 @@ export function isTaskDigest(note) {
  * @property {Source} [source] update, delete
  *
  * @typedef {{ hits: number, lastHit: string }} Usage
- * @typedef {{ before:string, until:string, baseHash:string, updated:string, checked:string, day:string }} MergeGuard
+ * @typedef {{ before:string, until:string, baseHash:string, updated:string, checked:string }} MergeGuard
  */
 
 export class MemoryError extends Error {
@@ -783,7 +783,11 @@ function applyOp(notes, op, lww, guards) {
           delete note.why;
           delete note.archived;
           if (day > note.updated) note.updated = day;
-          if (noteStamps) noteStamps.status = stamp;
+          if (noteStamps) {
+            noteStamps.status = stamp;
+            noteStamps.undeleted = stamp;
+            noteStamps.updated = stamp;
+          }
         }
         if (newer('checked')) {
           note.checked = day;
@@ -809,18 +813,27 @@ function applyOp(notes, op, lww, guards) {
         typeof op.set?.text === 'string' && !newer('text')
           ? history.find((g) => g.before < stamp && stamp < g.until)
           : undefined;
-      const expected = interval?.baseHash ?? textHash(note.text);
-      if (guarded && expected !== op.baseTextHash) return null;
       const candidateChanges = normalizeChanges(op.set);
+      // The precondition governs text alone. Metadata is independently
+      // ordered even in legacy operations that combined these changes.
+      if (
+        guarded &&
+        (interval?.baseHash ?? textHash(note.text)) !== op.baseTextHash
+      ) {
+        delete candidateChanges.text;
+        if (!Object.keys(candidateChanges).length) return null;
+      }
       if (
         interval &&
         noteStamps &&
+        typeof candidateChanges.text === 'string' &&
         textHash(String(candidateChanges.text)) !== interval.baseHash
       ) {
         const latest = history[history.length - 1];
         if (noteStamps.checked === noteStamps.text)
           noteStamps.checked = interval.checked;
-        if (note.updated === latest.day) note.updated = interval.updated;
+        if (noteStamps.updated === latest.until)
+          note.updated = interval.updated;
         noteStamps.text = interval.before;
         history.splice(history.indexOf(interval));
       }
@@ -855,14 +868,16 @@ function applyOp(notes, op, lww, guards) {
               baseHash: op.baseTextHash,
               updated: note.updated,
               checked: noteStamps.checked,
-              day,
             });
             guards?.set(note.id, history);
           } else guards?.delete(note.id);
         }
         // Publishing a private note commits its complete state at this clock,
         // matching the replacement delivered to existing and new readers.
-        if (noteStamps && note.scope === 'machine' && scope !== 'machine') {
+        if (
+          noteStamps &&
+          ((note.scope === 'machine' && scope !== 'machine') || op.republished)
+        ) {
           for (const key of LWW_FIELDS) noteStamps[key] = stamp;
           guards?.delete(note.id);
         }
@@ -881,13 +896,25 @@ function applyOp(notes, op, lww, guards) {
         if (noteStamps) {
           for (const key of Object.keys(filtered)) noteStamps[key] = stamp;
         }
-        if (day > note.updated) note.updated = day;
+        if (day >= note.updated) {
+          note.updated = day;
+          if (noteStamps)
+            noteStamps.updated =
+              guarded && Object.keys(filtered).length > 1
+                ? stamp + '-metadata'
+                : stamp;
+        }
       }
       if (newer('checked')) {
         note.checked = day;
-        if (noteStamps) noteStamps.checked = stamp;
+        if (noteStamps)
+          noteStamps.checked =
+            guarded && Object.keys(filtered).length > 1
+              ? stamp + '-metadata'
+              : stamp;
       }
     } else if (op.op === 'delete') {
+      if (!newer('undeleted')) return null;
       if (op.source?.via === 'consolidate') {
         if (
           typeof op.baseTextHash === 'string' &&
@@ -920,6 +947,10 @@ function applyOp(notes, op, lww, guards) {
       if (noteStamps) noteStamps.status = stamp;
     } else if (op.op === 'pin') {
       if (newer('pinned')) {
+        // Keep only clock boundaries. A delayed archive can fall inside
+        // a pin interval even if the snapshot was taken after the unpin.
+        if (noteStamps && note.pinned && !op.pinned)
+          noteStamps['pinUntil:' + noteStamps.pinned] = stamp;
         note.pinned = op.pinned === true;
         // Keep a later seeded archive pending until the pin state at its
         // clock is known. A pin and unpin both before it cancel each other.
@@ -943,6 +974,17 @@ function applyOp(notes, op, lww, guards) {
       }
     } else if (op.op === 'archive') {
       if (newer('status')) {
+        if (
+          noteStamps &&
+          !newer('pinned') &&
+          Object.entries(noteStamps).some(
+            ([key, end]) =>
+              key.startsWith('pinUntil:') &&
+              key.slice('pinUntil:'.length) < stamp &&
+              stamp < end
+          )
+        )
+          return null;
         if (!note.pinned) {
           note.status = 'archived';
           note.archived = day;
@@ -955,7 +997,11 @@ function applyOp(notes, op, lww, guards) {
         note.status = 'active';
         delete note.archived;
         if (day > note.updated) note.updated = day;
-        if (noteStamps) noteStamps.status = stamp;
+        if (noteStamps) {
+          noteStamps.status = stamp;
+          noteStamps.updated = stamp;
+          if (op.undelete) noteStamps.undeleted = stamp;
+        }
       }
       if (newer('checked')) {
         note.checked = day;
@@ -1771,6 +1817,25 @@ export function updateNote(
       }
     }
     if (Object.keys(diff).length === 0) return note;
+    // Capture the explicitly approved fields when moving out of a repo.
+    // A remote edit ordered inside an earlier private interval must not
+    // replace this local selection when a later pull replays the log.
+    const republished =
+      note.scope === 'repo' &&
+      next.scope !== 'machine' &&
+      (next.scope !== note.scope ||
+        next.repo !== note.repo ||
+        next.repoHash !== note.repoHash);
+    if (republished) {
+      Object.assign(diff, {
+        text: next.text,
+        tags: next.tags,
+        cues: next.cues ?? [],
+        triggers: next.triggers,
+        triggerMode: next.triggerMode ?? 'inject',
+        type: next.type,
+      });
+    }
     const baseTextHash =
       by.via === 'consolidate' && Object.hasOwn(diff, 'text')
         ? textHash(note.text)
@@ -1783,6 +1848,7 @@ export function updateNote(
       ...(device ? { opId: makeOpId(device, now.getTime()), device } : {}),
       ...(resolvedHlc ? { hlc: resolvedHlc } : {}),
       ...(baseTextHash ? { baseTextHash } : {}),
+      ...(republished ? { republished: true } : {}),
       set: diff,
       source: by,
     });

@@ -8,6 +8,7 @@ import {
   archiveNote,
   restoreNote,
   loadNotes,
+  compareNoteIds,
   readLog,
   memoryDir,
 } from '../../memory/store.js';
@@ -33,7 +34,10 @@ import {
 
 useVaultTmp();
 const at = (/** @type {number} */ hour) => new Date(Date.UTC(2025, 0, 1, hour));
-const notes = (/** @type {string} */ root) => loadNotes(memoryDir(root)).notes;
+// Seed adds are ordered by their latest clock. Compare complete records by
+// ID, since the original creation order is not part of the replica contract.
+const notes = (/** @type {string} */ root) =>
+  loadNotes(memoryDir(root)).notes.sort((a, b) => compareNoteIds(a.id, b.id));
 
 function fixture() {
   const vault = makeBareVault();
@@ -67,6 +71,63 @@ function fixture() {
 }
 
 describe('review regressions', { timeout: TIMEOUT }, () => {
+  test('a late peer cannot expose unpublished local edits through a scope change', () => {
+    const { owner, dir, join, add } = fixture();
+    const writer = join('writer', 'full', false);
+    const id = add('Shared fact.');
+    pushSync(owner);
+    pullSync(writer);
+    updateNote(dir, id, { scope: 'repo', repo: 'internal' }, { now: at(2) });
+    updateNote(dir, id, { text: 'Never published.' }, { now: at(4) });
+    updateNote(
+      memoryDir(writer),
+      id,
+      { scope: 'repo', repo: 'other' },
+      { now: at(2) }
+    );
+    updateNote(
+      memoryDir(writer),
+      id,
+      { scope: 'user', repo: null },
+      { now: at(3) }
+    );
+    pushSync(writer);
+    pullSync(owner);
+    const late = join('late');
+    pullSync(late);
+    expect(JSON.stringify(readLog(memoryDir(late)).ops)).not.toContain(
+      'Never published.'
+    );
+  });
+  test('a late archive between a seed pin and unpin, and a delete before undo, stay superseded', () => {
+    const { owner, dir, join, add } = fixture();
+    const writer = join('writer', 'full', false);
+    const first = add('First.');
+    const second = add('Second.');
+    pushSync(owner);
+    pullSync(writer);
+    setPinned(dir, first, true, { now: at(24) });
+    setPinned(dir, first, false, { now: new Date('2025-08-02') });
+    takeSnapshot(owner, { reason: 'extract', now: new Date('2025-09-01') });
+    deleteNote(dir, second, 'Removed.', {
+      now: new Date('2025-09-01'),
+      source: { via: 'extract' },
+    });
+    pushSync(owner);
+    undoLast(owner, { now: new Date('2025-09-03') });
+    pushSync(owner);
+    const late = join('late');
+    pullSync(late);
+    archiveNote(memoryDir(writer), first, new Date('2025-08-01'));
+    deleteNote(memoryDir(writer), second, 'Earlier removal.', {
+      now: new Date('2025-09-02'),
+    });
+    pushSync(writer);
+    pullSync(owner);
+    pullSync(late);
+    expect(notes(owner).map((n) => n.status)).toEqual(['active', 'active']);
+    expect(notes(late)).toEqual(notes(owner));
+  });
   test('a disallowed repository interval never leaves the sender', () => {
     const { owner, dir, join, add } = fixture();
     const early = join('early', 'receive', false);
@@ -82,30 +143,38 @@ describe('review regressions', { timeout: TIMEOUT }, () => {
       'Embargoed'
     );
   });
-  test('all writers agree on the publication clock after offline edits', () => {
-    const { owner, dir, join, add } = fixture();
-    const writer = join('writer', 'full', false);
-    const id = add('Original fact.');
-    pushSync(owner);
-    pullSync(writer);
-    updateNote(dir, id, { scope: 'machine' }, { now: at(2) });
-    updateNote(dir, id, { text: 'Published value.' }, { now: at(3) });
-    updateNote(
-      memoryDir(writer),
-      id,
-      { text: 'Edited while offline.' },
-      { now: at(4) }
-    );
-    updateNote(dir, id, { scope: 'user' }, { now: at(5) });
-    pushSync(owner);
-    const late = join('late');
-    pullSync(late);
-    pushSync(writer);
-    for (const root of [owner, writer, late]) {
-      pullSync(root);
-      expect(notes(root)[0].text).toBe('Published value.');
+  test.each(['machine', 'repo'])(
+    'all writers agree on the %s publication clock after offline edits',
+    (scope) => {
+      const { owner, dir, join, add } = fixture();
+      const writer = join('writer', 'full', false);
+      const id = add('Original fact.');
+      pushSync(owner);
+      pullSync(writer);
+      updateNote(
+        dir,
+        id,
+        { scope, repo: scope === 'repo' ? 'internal' : null },
+        { now: at(2) }
+      );
+      updateNote(dir, id, { text: 'Published value.' }, { now: at(3) });
+      updateNote(
+        memoryDir(writer),
+        id,
+        { text: 'Edited while offline.' },
+        { now: at(4) }
+      );
+      updateNote(dir, id, { scope: 'user', repo: null }, { now: at(5) });
+      pushSync(owner);
+      const late = join('late');
+      pullSync(late);
+      pushSync(writer);
+      for (const root of [owner, writer, late]) {
+        pullSync(root);
+        expect(notes(root)[0].text).toBe('Published value.');
+      }
     }
-  });
+  );
   test('an offline pin and unpin before archival preserve the archive', () => {
     const { owner, dir, join, add } = fixture();
     const writer = join('writer', 'full', false);
@@ -143,34 +212,47 @@ describe('review regressions', { timeout: TIMEOUT }, () => {
     expect(notes(early)[0].status).toBe('active');
   });
 
-  test('the original writer repairs missing bases for a peer republication', () => {
-    const { owner, dir, join } = fixture();
-    const writer = join('writer', 'full', false);
-    const note = addNote(memoryDir(writer), {
-      scope: 'user',
-      type: 'fact',
-      text: 'Peer original.',
-    }).note;
-    pushSync(writer);
-    pullSync(owner);
-    updateNote(dir, note.id, { scope: 'machine' });
-    const late = join('late');
-    pullSync(late);
-    expect(notes(late)).toHaveLength(0);
-    updateNote(dir, note.id, { text: 'Sharing again.', scope: 'user' });
-    pushSync(owner);
-    pullSync(writer);
-    pushSync(writer);
-    pullSync(late);
-    expect(notes(late)).toMatchObject([
-      { id: note.id, text: 'Sharing again.' },
-    ]);
-  });
+  test.each([false, true])(
+    'the original writer repairs missing bases for a peer republication (archived=%s)',
+    (archived) => {
+      const { owner, dir, join } = fixture();
+      const writer = join('writer', 'full', false);
+      const note = addNote(
+        memoryDir(writer),
+        {
+          scope: 'user',
+          type: 'fact',
+          text: 'Peer original.',
+        },
+        { now: at(1) }
+      ).note;
+      pushSync(writer);
+      pullSync(owner);
+      updateNote(dir, note.id, { scope: 'machine' }, { now: at(2) });
+      if (archived) archiveNote(dir, note.id, new Date('2025-08-01'));
+      const late = join('late');
+      pullSync(late);
+      expect(notes(late)).toHaveLength(0);
+      updateNote(dir, note.id, { text: 'Sharing again.', scope: 'user' });
+      pushSync(owner);
+      pullSync(writer);
+      pushSync(writer);
+      pullSync(late);
+      expect(notes(late)).toMatchObject([
+        {
+          id: note.id,
+          text: 'Sharing again.',
+          status: archived ? 'archived' : 'active',
+        },
+      ]);
+    }
+  );
 
   test('an offline consolidation can supersede the second guard in a chain', () => {
     const { owner, dir, join, add } = fixture();
     const writer = join('writer', 'full', false);
     const id = add('First draft.');
+    const mixed = add('Metadata before merge.');
     const source = { via: 'consolidate' };
     updateNote(dir, id, { text: 'First merge.' }, { now: at(2), source });
     pushSync(owner);
@@ -182,12 +264,24 @@ describe('review regressions', { timeout: TIMEOUT }, () => {
       { now: at(3), source }
     );
     updateNote(
+      memoryDir(writer),
+      mixed,
+      { text: 'Independent correction.' },
+      { now: at(3) }
+    );
+    updateNote(
+      dir,
+      mixed,
+      { text: 'Guarded rewrite.', tags: ['independent'] },
+      { now: at(48), source }
+    );
+    updateNote(
       dir,
       id,
       { text: 'Another second merge.' },
-      { now: at(4), source }
+      { now: at(48), source }
     );
-    updateNote(dir, id, { tags: ['independent'] }, { now: at(72) });
+    updateNote(dir, id, { tags: ['independent'] }, { now: at(49) });
     pushSync(owner);
     const late = join('late');
     pullSync(late);
@@ -198,6 +292,10 @@ describe('review regressions', { timeout: TIMEOUT }, () => {
     pullSync(owner);
     pullSync(late);
     expect(notes(owner)[0].text).toBe('Offline second merge.');
+    expect(notes(owner)[1]).toMatchObject({
+      text: 'Independent correction.',
+      tags: ['independent'],
+    });
     expect(notes(late)).toEqual(notes(owner));
   });
   test('every return to machine scope hides private edits and republishes the latest public state', () => {

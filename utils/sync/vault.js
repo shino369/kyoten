@@ -2320,7 +2320,7 @@ function stageSeed(
         cursors.pushedOpIds ?? ids.slice(0, cursors.pushedLogOps)
       );
       const pendingIds = new Set();
-      const { hidden: privateOps } = sharingHistory(
+      const { hidden: privateOps, privateIds } = sharingHistory(
         log.ops,
         repoAllowedFor(config, rootDir)
       );
@@ -2342,7 +2342,13 @@ function stageSeed(
       const repo = repoIdentity(rootDir);
       payload.ops = [];
       for (const note of notes) {
-        if (note.status === 'deleted' || pendingIds.has(note.id)) continue;
+        // A late peer scope edit cannot authorize our unpublished draft.
+        if (
+          note.status === 'deleted' ||
+          privateIds.has(note.id) ||
+          pendingIds.has(note.id)
+        )
+          continue;
         const digest = isTaskDigest(note);
         if (note.scope === 'machine' && !digest) continue;
         const name = digest
@@ -2675,6 +2681,7 @@ function collectOutgoing(
   const nextPushedOpIds = new Set(pushedSet);
   const {
     hidden: privateOps,
+    privateIds,
     promotions,
     recoveries,
   } = sharingHistory(ops, repoAllowedFor(config, rootDir));
@@ -2722,7 +2729,7 @@ function collectOutgoing(
       op.id &&
       recoveries.get(op.id) === op &&
       (op.syncedAt || pushedSet.has(opIds[idx])) &&
-      activeNoteById.get(op.id)?.status === 'active';
+      activeNoteById.get(op.id)?.status !== 'deleted';
     const opId = recovery ? `${opIds[idx]}-recovered` : opIds[idx];
     if (pushedSet.has(opId)) return;
     if (privateOps.has(op)) return;
@@ -2732,7 +2739,7 @@ function collectOutgoing(
       return;
     }
     const rawId = op.op === 'add' ? /** @type {string} */ (op.note?.id) : op.id;
-    if (typeof rawId !== 'string') return;
+    if (typeof rawId !== 'string' || privateIds.has(rawId)) return;
     const current = activeNoteById.get(rawId);
     if (!current) return;
     const { scope, repo } = current;

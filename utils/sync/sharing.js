@@ -50,7 +50,7 @@ export function sharingHistory(ops, allowed) {
         recoveries.set(id, op);
     }
   }
-  return { hidden, promotions, recoveries };
+  return { hidden, promotions, recoveries, privateIds };
 }
 
 /**
