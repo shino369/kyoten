@@ -63,17 +63,19 @@ test('phone passkey authorizes the scanned PC with only Git access', async ({
   pushSync(home);
   let setupCode = '';
   let terminalQR = '';
-  const service = await startOwner(home, {
-    origin,
-    setup: true,
-    terminal: true,
-    out(line) {
-      if (line.includes('█')) terminalQR = line;
-      if (line.startsWith('Setup code'))
-        setupCode = line.split(' ').at(-1) ?? '';
-    },
-    confirm: async () => true,
-  });
+  const setup = () =>
+    startOwner(home, {
+      origin,
+      setup: true,
+      terminal: true,
+      out(line) {
+        if (line.includes('█')) terminalQR = line;
+        if (line.startsWith('Setup code'))
+          setupCode = line.split(' ').at(-1) ?? '';
+      },
+      confirm: async () => true,
+    });
+  let service = await setup();
   /** @type {Promise<number>|undefined} */
   let result;
   const cancel = new AbortController();
@@ -247,6 +249,22 @@ test('phone passkey authorizes the scanned PC with only Git access', async ({
     expect(await denied).toContain('denied');
     expect(syncStatus(home).devices).toHaveLength(2);
     expect(syncStatus(second).config?.mode).toBe('off');
+
+    // A phone can reuse the open approval tab when scanning a replacement
+    // setup QR. The listener has changed but the origin is the same.
+    await page.locator('#back').click();
+    await expect(page.locator('#scan')).toBeVisible();
+    await service.close();
+    await runPair(['reset', '--yes'], { rootDir: home, out: () => {} });
+    service = await setup();
+    await page.goto(origin + '/#setup=' + setupCode);
+    await expect(page.locator('#setup-scanned')).toBeVisible();
+    expect(page.url() === origin + '/').toBe(true);
+    // A reload loses the scanned code. Manual fallback still works.
+    await page.reload();
+    await page.locator('#setup-code').fill(setupCode);
+    await page.locator('#create').click();
+    await expect(page.locator('#scan')).toBeVisible();
   } finally {
     cancel.abort();
     await Promise.allSettled(joining);

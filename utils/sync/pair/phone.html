@@ -376,7 +376,11 @@
         el('setup-code').required = !scanned;
       }
       readSetupLink();
-      window.addEventListener('hashchange', readSetupLink);
+      // An existing tab may still show a previous listener's approval
+      // screen. Reopen at the same origin and recheck setup from scratch.
+      window.addEventListener('hashchange', () => {
+        if (location.hash.startsWith('#setup=')) location.reload();
+      });
       const show = (id) => {
         for (const section of document.querySelectorAll('section'))
           section.hidden = section.id !== id;
