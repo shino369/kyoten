@@ -40,6 +40,7 @@ import {
   deleteNote,
   loadNotes,
   memoryDir,
+  mergeSyncedOps,
   restoreNote,
 } from '../store.js';
 import { recall } from '../recall.js';
@@ -931,6 +932,42 @@ describe('planImport and applyImport', () => {
     );
     expect(kept).toContain('My own rule.');
     expect(kept).not.toContain('Always run the tests twice.');
+  });
+
+  test('replacement serializes its snapshot and guard against the first receive pull', () => {
+    seedSource();
+    initLocal(target);
+    const dir = memoryDir(target);
+    write(
+      target,
+      'memory/sync/config.json',
+      JSON.stringify({ mode: 'receive', deviceId: 'bbbb2222' })
+    );
+    const archive = readArchive(exportAll({ parts: ['memory'] }).file);
+    const plan = planImport(target, archive, { include: null, replace: true });
+    const now = new Date(NOW);
+    /** @type {boolean[]} */
+    const locked = [];
+    // The snapshot stamps its directory with the local calendar year.
+    now.getFullYear = () => {
+      locked.push(fs.existsSync(path.join(dir, '.lock')));
+      return NOW.getFullYear();
+    };
+    applyImport(target, archive, plan, { now, detail: 'test', replace: true });
+    expect(locked[0]).toBe(true);
+    const note = {
+      id: 'm-aaaa-1',
+      scope: 'user',
+      text: 'Pulled fact.',
+      type: 'fact',
+    };
+    mergeSyncedOps(dir, [
+      { op: 'add', opId: 'aaaa1111-1', at: NOW.toISOString(), note },
+    ]);
+    expect(() =>
+      applyImport(target, archive, plan, { now, detail: 'test', replace: true })
+    ).toThrow(/receive-only/);
+    expect(loadNotes(dir).notes.some((n) => n.id === note.id)).toBe(true);
   });
 
   test('should replace the store, settings, and instructions with --replace', () => {
