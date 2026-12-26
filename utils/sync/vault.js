@@ -2257,7 +2257,14 @@ function stageSeed(rootDir, config, identity, registry, deviceId, now, dryRun) {
       const last = new Map();
       log.ops.forEach((op, i) => {
         const id = String(op.note?.id ?? op.id);
-        if (!op.syncedAt && !published.has(ids[i])) pendingIds.add(id);
+        // Promotion publishes a synthetic add under the update's opId.
+        // The original machine-only add intentionally never left this device.
+        const privateAdd =
+          op.op === 'add' &&
+          op.note?.scope === 'machine' &&
+          !isTaskDigest(op.note);
+        if (!privateAdd && !op.syncedAt && !published.has(ids[i]))
+          pendingIds.add(id);
         const prev = last.get(id);
         if (
           !prev ||
@@ -2307,6 +2314,11 @@ function stageSeed(rootDir, config, identity, registry, deviceId, now, dryRun) {
           op: 'add',
           device: issuer,
           opId: `${issuer}-seed-${header.seq}-${id}`,
+          seedDates: {
+            created: note.created,
+            updated: note.updated,
+            checked: note.checked,
+          },
           at: latest.at,
           hlc: latest.hlc,
           note: wire,
@@ -3175,6 +3187,16 @@ function pushSyncUnlocked(
   };
 }
 
+/** @param {unknown} day @param {Date} now */
+function validSeedDay(day, now) {
+  if (typeof day !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(day)) return false;
+  const ms = Date.parse(day);
+  return (
+    ms <= now.getTime() + MAX_HLC_SKEW_MS &&
+    new Date(ms).toISOString().slice(0, 10) === day
+  );
+}
+
 /**
  * Pull, verify, decrypt, and quarantine-filter remote vault batches into local memory.
  * Works in both `full` and `receive` modes. Serialized under `vault-op/.lock`.
@@ -3467,6 +3489,21 @@ function pullSyncUnlocked(
       const payload = seed ? seed.data : wire;
       for (const rawOp of Array.isArray(payload.ops) ? payload.ops : []) {
         if (!rawOp || typeof rawOp !== 'object') continue;
+        if (seed) {
+          const dates = rawOp.seedDates;
+          if (
+            rawOp.op !== 'add' ||
+            !dates ||
+            !validSeedDay(dates.created, now) ||
+            !validSeedDay(dates.updated, now) ||
+            (dates.checked !== null && !validSeedDay(dates.checked, now))
+          ) {
+            throw new SyncError('Invalid note dates in memory snapshot.');
+          }
+        } else if (rawOp.seedDates !== undefined) {
+          refused += 1;
+          continue;
+        }
         if (
           rawOp.device !== peerId ||
           typeof rawOp.opId !== 'string' ||

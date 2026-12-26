@@ -163,6 +163,7 @@ export function isTaskDigest(note) {
  * @property {string} [device] authoring device id (sync v2)
  * @property {string} [hlc] hybrid logical clock timestamp (sync v2)
  * @property {string} [syncedAt] local sync pull timestamp (sync v2)
+ * @property {{created: string, updated: string, checked: string | null}} [seedDates] validated dates from a signed current-state add
  * @property {Record<string, unknown>} [note] add
  * @property {Record<string, unknown>} [set] update
  * @property {string} [why] delete
@@ -745,9 +746,9 @@ function applyOp(notes, op, lww) {
       notes.set(id, {
         id,
         ...fields,
-        created: day,
-        updated: day,
-        checked: unchecked ? null : day,
+        created: op.seedDates?.created ?? day,
+        updated: op.seedDates?.updated ?? day,
+        checked: op.seedDates ? op.seedDates.checked : unchecked ? null : day,
         status: fields.archived === undefined ? 'active' : 'archived',
       });
       if (lww) {

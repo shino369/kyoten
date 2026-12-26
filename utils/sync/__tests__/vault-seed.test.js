@@ -5,6 +5,7 @@ import {
   deleteNote,
   loadNotes,
   memoryDir,
+  setPinned,
   updateNote,
 } from '../../memory/store.js';
 import { renderStored } from '../../memory/render.js';
@@ -63,6 +64,41 @@ function setup() {
 }
 
 describe('device bootstrap', { timeout: TIMEOUT }, () => {
+  test('a promotion before first push is included without its old private text', () => {
+    const { home, join, dir } = setup();
+    const note = addNote(dir, {
+      scope: 'machine',
+      type: 'fact',
+      text: 'Private prototype.',
+    }).note;
+    updateNote(dir, note.id, { scope: 'user', text: 'Published final.' });
+    expect(pushSync(home).batch?.ops).toBe(1);
+    const late = join('late');
+    enrollDevice(home, { pubkey: late.publicDevice, withCurrent: true });
+    expect(pullSync(late.root).applied).toBe(1);
+    const log = fs.readFileSync(
+      path.join(memoryDir(late.root), 'log.jsonl'),
+      'utf8'
+    );
+    expect(log).toContain('Published final.');
+    expect(log).not.toContain('Private prototype.');
+  });
+
+  test('a later pin does not refresh the dates of an old fact', () => {
+    const { home, join, dir } = setup();
+    const note = addNote(
+      dir,
+      { scope: 'user', type: 'fact', text: 'Old unverified fact.' },
+      { now: new Date('2024-01-01') }
+    ).note;
+    setPinned(dir, note.id, true);
+    pushSync(home);
+    const late = join('late');
+    enrollDevice(home, { pubkey: late.publicDevice, withCurrent: true });
+    pullSync(late.root);
+    expect(loadNotes(memoryDir(late.root)).notes).toEqual(loadNotes(dir).notes);
+  });
+
   test('a signed enrollment requires its referenced seed before consuming newer deltas', () => {
     const { home, join, dir, owner } = setup();
     addNote(dir, { scope: 'user', type: 'fact', text: 'Published.' });
