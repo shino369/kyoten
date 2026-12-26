@@ -1,8 +1,18 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import net from 'node:net';
+import { once, EventEmitter } from 'node:events';
+import { vi } from 'vitest';
 import { live } from '../live.js';
-import { claim, directory, request, list } from '../ipc.js';
+import {
+  claim,
+  directory,
+  request,
+  list,
+  endpoint,
+  readFrame,
+} from '../ipc.js';
 import { serve } from '../host.js';
 
 /** @type {string} */
@@ -77,6 +87,175 @@ test('a dead endpoint does not hide a healthy session or block its shutdown', as
   expect(list(dir)).toEqual([]);
 }, 15000);
 
+test('a Codex session ID alone permits attach and scopes receipts to one caller', async () => {
+  const client = (/** @type {string} */ id, /** @type {string[]} */ args) =>
+    live(args, {
+      rootDir: root,
+      env: { CODEX_SESSION_ID: id },
+      readStdin: () => '',
+      log: () => {},
+    });
+  await client('one', ['attach', 'code']);
+  const sent = await client('two', ['send', 'code', 'hello']);
+  await client('one', ['inbox', 'code']);
+  await client('one', ['reply', 'code', sent.id, 'reply']);
+  await expect(client('three', ['wait', 'code', sent.id])).rejects.toThrow(
+    /caller/
+  );
+  expect((await client('two', ['wait', 'code', sent.id])).answer).toBe('reply');
+}, 15000);
+
+test('keep the registry name until the provider has fully stopped', async () => {
+  const dir = directory(root, null);
+  const options = {
+    name: 'slow',
+    agent: 'agy',
+    owner: 'test',
+    limit: 1,
+    idleMs: 3000,
+    timeoutMs: 1000,
+    dir,
+    cwd: root,
+    attached: false,
+    bin: 'node slow.cjs',
+  };
+  fs.writeFileSync(
+    path.join(root, 'slow.cjs'),
+    'setTimeout(()=>{},3500);process.stdin.resume();'
+  );
+  /** @type {()=>void} */
+  let release = () => {};
+  const gate = new Promise((resolve) => {
+    release = () => resolve(undefined);
+  });
+  const first = await serve(options, async () => ({
+    turn: async () => 'ok',
+    stop: () => gate.then(() => {}),
+  }));
+  const stopping = first.close();
+  /** @type {Awaited<ReturnType<typeof serve>> | undefined} */
+  let second;
+  try {
+    const status = await request(dir, 'slow', { op: 'status', caller: 'test' });
+    expect(status.status).toBe('stopping');
+    await expect(
+      request(dir, 'slow', { op: 'send', text: 'late', caller: 'test' })
+    ).rejects.toThrow(/stopping/);
+    await expect(
+      serve({ ...options, attached: true }).then((h) => {
+        second = h;
+      })
+    ).rejects.toThrow(/already/);
+  } finally {
+    release();
+    await stopping;
+    await second?.close();
+  }
+  expect(list(dir)).toEqual([]);
+});
+
+test('startup is queryable, rejects messages, and cleans up a transport that finishes during cancellation', async () => {
+  const dir = directory(root, null);
+  const config = {
+    name: 'starting',
+    owner: 'a',
+    agent: 'codex',
+    attached: false,
+    cwd: root,
+    dir,
+    limit: 2,
+    idleMs: 3000,
+    timeoutMs: 1000,
+  };
+  const stop = vi.fn(async () => {});
+  const ready = new EventEmitter();
+  const started = once(ready, 'opening');
+  const launch = serve(config, async ({ signal }) => {
+    ready.emit('opening');
+    await once(/** @type {AbortSignal} */ (signal), 'abort');
+    return { stop, turn: async () => '' };
+  });
+  const rejected = expect(launch).rejects.toThrow(/stopped during startup/);
+  await started;
+  expect(
+    await request(dir, 'starting', { op: 'status', caller: 'a' })
+  ).toMatchObject({ status: 'starting' });
+  await expect(
+    request(dir, 'starting', { op: 'send', text: 'prompt', caller: 'a' })
+  ).rejects.toThrow(/starting/);
+  await request(dir, 'starting', { op: 'stop', caller: 'a' });
+  await rejected;
+  expect(stop).toHaveBeenCalledTimes(1);
+  expect(list(dir)).toHaveLength(0);
+});
+
+test('a wrong endpoint key cannot stop an active worker', async () => {
+  const dir = directory(root, null);
+  const host = await serve({
+    name: 'local',
+    owner: 'a',
+    agent: 'terminal',
+    attached: true,
+    cwd: root,
+    dir,
+    limit: 2,
+    idleMs: 3000,
+    timeoutMs: 1000,
+  });
+  const { id } = JSON.parse(
+    fs.readFileSync(path.join(dir, 'local.json'), 'utf8')
+  );
+  const socket = net.createConnection(endpoint(dir, id));
+  try {
+    const reply = readFrame(socket, 200);
+    socket.write(
+      JSON.stringify({ key: 'wrong', request: { op: 'stop' } }) + '\n'
+    );
+    await expect(reply).rejects.toThrow(/disconnected/);
+    expect(
+      await request(dir, 'local', { op: 'status', caller: 'a' })
+    ).toMatchObject({ status: 'idle' });
+  } finally {
+    socket.destroy();
+    await host.close();
+  }
+}, 15000);
+
+test('a provider exit closes the session and keeps the result queryable', async () => {
+  const dir = directory(root, null);
+  const events = new EventEmitter();
+  const host = await serve(
+    {
+      name: 'lost',
+      owner: 'a',
+      agent: 'agy',
+      attached: false,
+      cwd: root,
+      dir,
+      limit: 2,
+      idleMs: 3000,
+      timeoutMs: 1000,
+    },
+    async ({ onExit }) => {
+      events.once('exit', onExit);
+      return { stop: async () => {}, turn: () => new Promise(() => {}) };
+    }
+  );
+  try {
+    const receipt = await request(dir, 'lost', {
+      op: 'send',
+      text: 'message',
+      caller: 'a',
+    });
+    events.emit('exit', 'closed');
+    expect(
+      await request(dir, 'lost', { op: 'result', id: receipt.id, caller: 'a' })
+    ).toMatchObject({ state: 'unknown' });
+  } finally {
+    await host.close();
+  }
+});
+
 test('background start, send, wait, list and stop work across separate clients', async () => {
   fs.writeFileSync(
     path.join(root, 'mock.cjs'),
@@ -125,6 +304,7 @@ test('attached mailbox is scoped to workspace, task, owner, sender and exact rec
   fs.mkdirSync(sub, { recursive: true });
   fs.writeFileSync(path.join(sub, 'state.json'), '{}');
   await run(['attach', 'sam']);
+  expect((await run(['inbox', 'sam'])).messages).toEqual([]);
   expect(
     (await run(['sessions', '--task', 'other-261226'])).sessions
   ).toHaveLength(0);
@@ -174,6 +354,7 @@ test.each([
   ['attach', '../wrong'],
   ['send', 'unknown'],
   ['sessions', 'stray'],
+  ['inbox', 'one', 'stray', '--wait'],
   ['stop'],
   ['stop', 'test', '--all'],
   ['start', 'agy', '--name', 'a', '--max-turns', '0'],

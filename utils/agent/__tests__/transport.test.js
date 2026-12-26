@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { vi } from 'vitest';
-import { openTransport, liveArgs } from '../transport.js';
+import { openTransport, liveArgs, stopTree } from '../transport.js';
 import { agentChildEnv } from '../../loop/adapters.js';
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-transports-'));
@@ -77,6 +77,73 @@ test('a child exiting mid-turn fails without returning stderr or replaying the p
   await expect(agent.turn('question')).rejects.toThrow(/closed|exited/);
   await agent.stop();
 });
+test('an EOF-sensitive launcher cannot leave a running helper with inherited pipes', async () => {
+  const helper = `
+    const fs=require('node:fs');
+    console.log(JSON.stringify({event:'result',result:{status:'SUCCESS',response:'ready'}}));
+    setInterval(()=>fs.appendFileSync('pulse','.'),25);
+    setTimeout(()=>process.exit(0),6000);
+  `;
+  const client = await mockAgent(`
+    process.stdin.once('data',()=>require('node:child_process').spawn(process.execPath,
+      ['-e',${JSON.stringify(helper)}],{windowsHide:true,stdio:['ignore','inherit','ignore']}));
+    process.stdin.on('end',()=>process.exit(0));
+  `);
+  try {
+    expect(await client.turn('start')).toBe('ready');
+  } finally {
+    await client.stop();
+  }
+  const pulse = () =>
+    fs.statSync(path.join(root, 'pulse'), { throwIfNoEntry: false })?.size ?? 0;
+  const size = pulse();
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  expect(pulse()).toBe(size);
+}, 15000);
+
+test('POSIX stops the owned group even when its launcher exited first', () => {
+  const child = { pid: 426, exitCode: 0, signalCode: null, kill: vi.fn() };
+  const signal = vi.spyOn(process, 'kill').mockReturnValue(true);
+  try {
+    stopTree(child, 'linux');
+    expect(signal).toHaveBeenCalledWith(-426, 'SIGKILL');
+    expect(child.kill).not.toHaveBeenCalled();
+  } finally {
+    signal.mockRestore();
+  }
+});
+
+test('a cancelled startup rejects before writing a model request', async () => {
+  fs.writeFileSync(
+    path.join(root, 'abort.cjs'),
+    "process.stdin.on('data',()=>require('fs').writeFileSync('prompt','unexpected'));"
+  );
+  await expect(
+    openTransport({
+      agent: 'codex',
+      bin: 'node abort.cjs',
+      cwd: root,
+      env: process.env,
+      onExit: vi.fn(),
+      signal: AbortSignal.abort(),
+    })
+  ).rejects.toThrow(/stopped at startup/);
+  expect(fs.existsSync(path.join(root, 'prompt'))).toBe(false);
+});
+test('a missing process group never signals the exited launcher', () => {
+  const child = { pid: 426, exitCode: 0, signalCode: null, kill: vi.fn() };
+  const signal = vi.spyOn(process, 'kill').mockImplementation(() => {
+    throw new Error('group gone');
+  });
+  try {
+    stopTree(child, 'linux');
+    stopTree({ ...child, pid: undefined }, 'linux');
+    expect(child.kill).not.toHaveBeenCalled();
+  } finally {
+    signal.mockRestore();
+  }
+});
+
 test('missing executable fails before registering a session', async () => {
   await expect(
     openTransport({

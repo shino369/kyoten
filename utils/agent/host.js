@@ -11,8 +11,8 @@ import { scrubSecrets, envSecrets } from '../loop/dscc.js';
 
 /** @typedef {import('./session.js').SessionConfig & {cwd:string,dir:string,bin?:string,attached:boolean}} Config */
 
-/** @param {Config} options */
-export async function serve(options) {
+/** @param {Config} options @param {typeof openTransport} connect */
+export async function serve(options, connect = openTransport) {
   const { dir, name, owner } = options;
   const address = randomUUID();
   const abort = new AbortController();
@@ -22,29 +22,32 @@ export async function serve(options) {
   let opening;
   /** @type {ReturnType<typeof createSession> | undefined} */
   let session;
-  let closing = false;
+  /** @type {Promise<void> | undefined} */
+  let closing;
   const server = net.createServer(async (socket) => {
     try {
       const frame = await readFrame(socket, 512 * 1024);
-      if (!entry || frame?.key !== entry.key || closing)
-        return socket.destroy();
+      if (!entry || frame?.key !== entry.key) return socket.destroy();
       const command = frame.request;
       let value;
       if (command.op === 'stop') {
         await close();
         value = { stopped: [name] };
-      } else if (session) value = session.handle(command);
+      } else if (session && !closing) value = session.handle(command);
       else if (command.op === 'status')
         value = {
           name,
           agent: options.agent,
           mode: 'managed',
-          status: 'starting',
+          status: closing ? 'stopping' : 'starting',
           turns: 0,
           pending: 0,
           limit: options.limit,
         };
-      else throw new Error('Session is still starting.');
+      else
+        throw new Error(
+          closing ? 'Session is stopping.' : 'Session is still starting.'
+        );
       socket.end(JSON.stringify({ value }) + '\n');
     } catch (error) {
       socket.end(
@@ -55,10 +58,10 @@ export async function serve(options) {
     }
   });
   server.maxConnections = 32;
-  async function close() {
-    if (closing) return;
-    closing = true;
-    if (server.listening) server.close();
+  // Keep listening until the provider has exited. An absent endpoint
+  // signals a stale lease to a concurrent start of the same name.
+  const close = () => (closing ??= shutdown());
+  async function shutdown() {
     try {
       if (session) await session.close();
       else if (opening) {
@@ -69,6 +72,7 @@ export async function serve(options) {
         );
       }
     } finally {
+      if (server.listening) server.close();
       entry?.release();
     }
   }
@@ -79,7 +83,7 @@ export async function serve(options) {
     entry = await register(dir, name, address);
     opening = options.attached
       ? undefined
-      : openTransport({
+      : connect({
           ...options,
           signal: abort.signal,
           env: process.env,

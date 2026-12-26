@@ -38,7 +38,15 @@ export function createSession({
   let active;
   let turns = 0;
   let closed = false;
-  let idle = setTimeout(expire, idleMs);
+  let idleUntil = Date.now() + idleMs;
+  let expired = false;
+  function expireIdle() {
+    if (expired) return;
+    expired = true;
+    messages.clear();
+    expire();
+  }
+  let idle = setTimeout(expireIdle, idleMs);
   /** @type {Promise<void> | undefined} */
   let stopped;
   const stop = () => (stopped ??= transport?.stop() ?? Promise.resolve());
@@ -48,7 +56,8 @@ export function createSession({
     );
   function touch() {
     clearTimeout(idle);
-    if (!pending().length) idle = setTimeout(expire, idleMs);
+    idleUntil = pending().length ? Infinity : Date.now() + idleMs;
+    if (Number.isFinite(idleUntil)) idle = setTimeout(expireIdle, idleMs);
   }
   /** @param {Message} msg @param {string} state @param {string} [answer] */
   function finish(msg, state, answer) {
@@ -106,6 +115,10 @@ export function createSession({
 
   /** @param {Request} request */
   function handle({ op, text, id = '', caller }) {
+    if (expired || Date.now() >= idleUntil) {
+      expireIdle();
+      throw new Error('Live session expired.');
+    }
     expireDue();
     if (op === 'status')
       return {

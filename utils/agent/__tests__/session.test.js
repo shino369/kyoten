@@ -24,6 +24,17 @@ function setup(turn, limit = 3) {
 beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
 
+test('idle expiry invalidates completed replies even before the timer callback', () => {
+  const { cmd, expire } = setup(null);
+  const { id } = cmd('send', 'text');
+  cmd('inbox');
+  cmd('reply', 'ok', id);
+  vi.setSystemTime(Date.now() + 1300);
+  expect(() => cmd('result', '', id)).toThrow(/expired/);
+  expect(() => cmd('send', 'new')).toThrow(/expired/);
+  expect(expire).toHaveBeenCalledTimes(1);
+});
+
 test('a blocked event loop cannot accept a late reply or dispatch another expired turn', async () => {
   const turn = vi.fn(async () => 'too late');
   const { cmd } = setup(turn);
@@ -34,6 +45,26 @@ test('a blocked event loop cannot accept a late reply or dispatch another expire
   expect(cmd('result', '', first.id).state).toBe('unknown');
   expect(cmd('result', '', second.id).state).toBe('cancelled');
   expect(turn).toHaveBeenCalledTimes(1);
+});
+
+test('expired items cannot be polled or delivered during a timer delay', () => {
+  const attached = setup(null);
+  const working = setup(() => new Promise(() => {}));
+  const queued = attached.cmd('send', 'question');
+  const sent = working.cmd('send', 'question');
+  vi.setSystemTime(Date.now() + 1100);
+  expect(attached.cmd('inbox').messages).toEqual([]);
+  expect(attached.cmd('result', '', queued.id).state).toBe('expired');
+  expect(working.cmd('result', '', sent.id).state).toBe('unknown');
+});
+
+test('only recognized authentication errors reach the caller', async () => {
+  const { cmd } = setup(async () => {
+    throw new Error('Agent authentication required.');
+  });
+  const msg = cmd('send', 'request');
+  await vi.advanceTimersByTimeAsync(10);
+  expect(cmd('result', '', msg.id).state).toBe('authentication-required');
 });
 
 test('orders turns, binds answers to the sender, stops at the cap and expires', async () => {

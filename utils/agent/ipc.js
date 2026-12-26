@@ -70,6 +70,10 @@ function lookup(dir, name) {
   try {
     process.kill(entry.pid, 0);
   } catch (error) {
+    // A PID owned by another account may have been recycled. Only the
+    // private endpoint can tell us whether the old worker still exists.
+    if (/** @type {NodeJS.ErrnoException} */ (error).code === 'EPERM')
+      return entry;
     if (/** @type {NodeJS.ErrnoException} */ (error).code !== 'ESRCH')
       throw error;
     fs.rmSync(f, { force: true });
@@ -119,7 +123,15 @@ export function list(dir) {
       .readdirSync(dir)
       .filter((n) => n.endsWith('.json'))
       .map((n) => n.slice(0, -5))
-      .filter((n) => lookup(dir, n))
+      .filter((n) => {
+        // Preserve unreadable names so the per-session RPC can report
+        // them unavailable without blocking healthy entries.
+        try {
+          return Boolean(lookup(dir, n));
+        } catch {
+          return true;
+        }
+      })
       .sort()
   );
 }

@@ -137,6 +137,7 @@ test('dispatches live clients separately from the one-shot runner', async () => 
   ).toBe(0);
   expect(out).toEqual(['{"sessions":[]}']);
   expect(HELP).toContain('agent start');
+  expect(run(['start', '--help']).out).toBe(HELP);
 });
 
 describe('parseArgs', () => {

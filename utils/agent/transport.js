@@ -77,11 +77,13 @@ export function liveArgs(agent, settings) {
 }
 
 /** Only terminate a process group started here. Never signal a PID from disk.
- * @param {import('node:child_process').ChildProcess} child */
-function stopTree(child) {
-  if (!child.pid || child.exitCode !== null || child.signalCode !== null)
-    return;
-  if (process.platform === 'win32') {
+ * @param {Pick<import('node:child_process').ChildProcess,'pid'|'exitCode'|'signalCode'|'kill'>} child
+ * @param {NodeJS.Platform} platform */
+export function stopTree(child, platform = process.platform) {
+  if (!child.pid) return;
+  const exited = child.exitCode !== null || child.signalCode !== null;
+  if (platform === 'win32') {
+    if (exited) return;
     const kill = path.join(
       process.env.SystemRoot ?? 'C:\\Windows',
       'System32',
@@ -100,7 +102,7 @@ function stopTree(child) {
       /* The group may have exited while closing stdin. */
     }
   }
-  child.kill('SIGKILL');
+  if (!exited) child.kill('SIGKILL');
 }
 
 /** @param {{agent:string,cwd:string,bin?:string,env:NodeJS.ProcessEnv,onExit:(message:string)=>void,signal?:AbortSignal}} options */
@@ -161,9 +163,14 @@ export async function openTransport({ agent, cwd, bin, env, onExit, signal }) {
       closed = true;
       client.fail('Session closed.');
       const ended = once(child, 'close').catch(() => {});
+      // Windows taskkill needs the launcher alive to walk its descendants.
+      // A POSIX group outlives its leader and can be stopped after EOF.
+      if (process.platform === 'win32') stopTree(child);
       child.stdin.end();
-      await Promise.race([ended, delay(300, undefined, { ref: false })]);
-      stopTree(child);
+      if (process.platform !== 'win32') {
+        await Promise.race([ended, delay(300, undefined, { ref: false })]);
+        stopTree(child);
+      }
       await Promise.race([ended, delay(2000, undefined, { ref: false })]);
       clean();
     }

@@ -65,7 +65,10 @@ export async function live(argv, d) {
     )
   )
     usage();
-  const identity = sessionFromEnv(d.env);
+  const identity = sessionFromEnv({
+    ...d.env,
+    CODEX_THREAD_ID: d.env.CODEX_THREAD_ID || d.env.CODEX_SESSION_ID,
+  });
   const task =
     values.task !== undefined
       ? resolveTaskName(d.rootDir, values.task)

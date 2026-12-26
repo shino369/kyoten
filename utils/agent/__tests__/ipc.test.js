@@ -63,7 +63,7 @@ test('stale workers are forgotten without signaling an untrusted process', () =>
   expect(probe).toHaveBeenCalledWith(process.pid, 0);
   lease.release();
 });
-test('unreadable or malformed descriptors fail closed', () => {
+test('unreadable or malformed descriptors fail closed without hiding other names', async () => {
   const f = path.join(dir, 'bad.json');
   for (const data of [
     'x'.repeat(513),
@@ -71,7 +71,10 @@ test('unreadable or malformed descriptors fail closed', () => {
     JSON.stringify({ id: randomUUID(), pid: -1 }),
   ]) {
     fs.writeFileSync(f, data);
-    expect(() => list(dir)).toThrow(/Invalid/);
+    await expect(
+      request(dir, 'bad', { op: 'status', caller: 'a' })
+    ).rejects.toThrow(/Invalid/);
+    expect(list(dir)).toContain('bad');
   }
   fs.writeFileSync(
     f,
@@ -80,7 +83,19 @@ test('unreadable or malformed descriptors fail closed', () => {
   vi.spyOn(process, 'kill').mockImplementation(() => {
     throw Object.assign(new Error('blocked'), { code: 'EPERM' });
   });
-  expect(() => list(dir)).toThrow(/blocked/);
+  expect(list(dir)).toContain('bad');
+  const replacement = await serve({
+    dir,
+    cwd: root,
+    name: 'bad',
+    owner: 'a',
+    agent: 'terminal',
+    attached: true,
+    limit: 1,
+    idleMs: 1200,
+    timeoutMs: 500,
+  });
+  await replacement.close();
 });
 test('a replaced record is not deleted by an older worker', () => {
   const old = claim(dir, 'team');
