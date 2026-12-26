@@ -1,4 +1,5 @@
 import { generateDeviceIdentity } from '../crypto.js';
+import { addNote, loadNotes, memoryDir } from '../../memory/store.js';
 import {
   initSync,
   enrollDevice,
@@ -7,6 +8,7 @@ import {
   revokeDevice,
   completePairing,
   provePairing,
+  pushSync,
 } from '../vault.js';
 import {
   TIMEOUT,
@@ -47,6 +49,45 @@ function setup() {
   return { vault, home, remote, init, state, request, saved };
 }
 describe('passkey owner boundary', { timeout: TIMEOUT }, () => {
+  test('applies the first pull inside completion and never imports a revoked enrollment', () => {
+    const { home, remote, request, state, saved } = setup();
+    addNote(memoryDir(home), {
+      text: 'Published content.',
+      scope: 'user',
+      type: 'fact',
+    });
+    pushSync(home);
+    const current = { ...request, withCurrent: true };
+    publish(home, state, saved, current, 1, Date.now() + 60000);
+    revokeDevice(home, request.device.deviceId);
+    expect(() => completePairing(remote, current)).toThrow(/registration/);
+    expect(loadNotes(memoryDir(remote)).notes).toEqual([]);
+    expect(syncStatus(remote).config?.mode).toBe('off');
+  });
+  test('activation itself consumes the validated enrollment snapshot', () => {
+    const { home, remote, request, state, saved } = setup();
+    addNote(memoryDir(home), {
+      text: 'Published content.',
+      scope: 'user',
+      type: 'fact',
+    });
+    pushSync(home);
+    const current = { ...request, withCurrent: true };
+    publish(home, state, saved, current, 1, Date.now() + 60000);
+    expect(completePairing(remote, current)).toMatchObject({
+      mode: 'receive',
+      pull: { applied: 1, missing: 0 },
+    });
+    expect(loadNotes(memoryDir(remote)).notes[0].text).toBe(
+      'Published content.'
+    );
+  });
+  test('an owner can disable phone approvals while sync is off', () => {
+    const { home } = setup();
+    setSyncMode(home, 'off');
+    clearCredential(home);
+    expect(() => getCredential(home)).toThrow(/No passkey/);
+  });
   test('proves possession of both keys and binds the exact requested permission and scope', () => {
     const { request, remote } = setup();
     const { envelope, issuer, secret } = challenge(request);

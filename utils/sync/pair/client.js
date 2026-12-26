@@ -5,7 +5,6 @@ import {
   initSync,
   provePairing,
   completePairing,
-  pullSync,
   syncDir,
   syncStatus,
 } from '../vault.js';
@@ -117,8 +116,7 @@ export async function join(
     if (state === 'approved') {
       const config = completePairing(rootDir, request);
       if (!config) throw new Error('Missing signed enrollment.');
-      pullSync(rootDir);
-      return { mode: config.mode, deviceId: config.deviceId };
+      return config;
     }
     if (!['pending', 'reviewing', 'verifying'].includes(state))
       throw new Error(

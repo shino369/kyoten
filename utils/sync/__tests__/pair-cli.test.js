@@ -33,6 +33,52 @@ function owner() {
   return { home, vault };
 }
 test(
+  'only one join can reserve an existing workspace and interrupting removes the QR',
+  async () => {
+    const { home, vault } = owner();
+    const rootDir = makeWorkspace('office');
+    const args = [
+      '--vault',
+      vault,
+      '--root-fingerprint',
+      String(syncStatus(home).rootFingerprint),
+    ];
+    const file = path.join(syncDir(rootDir), 'pair.svg');
+    let cancel = false;
+    const first = runPair(args, {
+      rootDir,
+      out: (line) => {
+        if (line.startsWith('file:')) cancel = true;
+      },
+    });
+    await vi.waitFor(() => expect(cancel).toBe(true), { timeout: 10000 });
+    const before = fs.readFileSync(file, 'utf8');
+    try {
+      await expect(
+        runPair(args, {
+          rootDir,
+          out: () => {
+            throw new Error('second join started');
+          },
+        })
+      ).rejects.toThrow(/already in progress/);
+      expect(fs.readFileSync(file, 'utf8')).toBe(before);
+    } finally {
+      const cancelPairing = process
+        .listeners('SIGINT')
+        .find((fn) => fn.name === 'cancelPairing');
+      expect(cancelPairing).toBeDefined();
+      cancelPairing?.('SIGINT');
+      await expect(first).rejects.toThrow(/abort|cancel/i);
+      expect(fs.existsSync(file)).toBe(false);
+      expect(fs.existsSync(path.join(syncDir(rootDir), 'joining', 'pid'))).toBe(
+        false
+      );
+    }
+  },
+  TIMEOUT
+);
+test(
   'serves the mobile page only at the configured origin and resets locally',
   async () => {
     const { home } = owner(),
@@ -165,3 +211,58 @@ test.each([
     runPair(args, { rootDir: makeWorkspace('invalid'), out: vi.fn() })
   ).rejects.toThrow();
 });
+
+test('a dead reservation can be recovered but an invalid PID is never signalled', async () => {
+  const rootDir = makeWorkspace('locks');
+  const dir = path.join(syncDir(rootDir), 'joining');
+  const file = path.join(dir, 'pid');
+  fs.mkdirSync(dir, { recursive: true });
+  const args = ['--vault', 'x', '--root-fingerprint', 'invalid'];
+  const deps = { rootDir, out: vi.fn() };
+  const signal = vi.spyOn(process, 'kill').mockImplementation(() => {
+    throw Object.assign(new Error('gone'), { code: 'ESRCH' });
+  });
+  try {
+    fs.writeFileSync(file, '-1');
+    await expect(runPair(args, deps)).rejects.toThrow(/reservation/);
+    expect(signal).not.toHaveBeenCalled();
+    fs.writeFileSync(file, '999999');
+    await expect(runPair(args, deps)).rejects.toThrow(/fingerprint/);
+    expect(signal).toHaveBeenCalledWith(999999, 0);
+    expect(fs.existsSync(file)).toBe(false);
+  } finally {
+    signal.mockRestore();
+  }
+});
+test(
+  'foreground owner command can stop and restart on the same port',
+  async () => {
+    const { home } = owner(),
+      origin = await local();
+    const before = process.listeners('SIGTERM');
+    const out = (/** @type {string} */ line) => {
+      if (line.startsWith('Setup code'))
+        setImmediate(() => {
+          const stop = process
+            .listeners('SIGTERM')
+            .find((f) => !before.includes(f));
+          stop?.('SIGTERM');
+        });
+    };
+    expect(
+      await runPair(['serve', '--origin', origin, '--setup'], {
+        rootDir: home,
+        out,
+      })
+    ).toBe(0);
+    expect(process.listeners('SIGTERM')).toEqual(before);
+    const server = await startOwner(home, {
+      origin,
+      setup: true,
+      out: vi.fn(),
+    });
+    await server.close();
+    await server.close();
+  },
+  TIMEOUT
+);

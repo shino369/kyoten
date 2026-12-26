@@ -2149,7 +2149,8 @@ export function completePairing(rootDir, request, waitIfPending = false) {
     const dir = vaultDir(rootDir);
     const { device, owner, withCurrent } = request;
     gitPullIfReady(crossSpawn(), dir);
-    const { registry } = loadVerifiedRegistry(rootDir, dir, config);
+    const verified = loadVerifiedRegistry(rootDir, dir, config);
+    const { registry } = verified;
     const added = registry.devices.find((d) => d.deviceId === device.deviceId);
     if (waitIfPending && !added && registry.epoch === owner.epoch) return null;
     if (
@@ -2170,7 +2171,11 @@ export function completePairing(rootDir, request, waitIfPending = false) {
       throw new SyncError(
         'Signed registration does not match the approved request.'
       );
-    return setSyncMode(rootDir, device.mode);
+    // Use the exact checkout that was just authenticated for the first
+    // pull. No second Git refresh or lock gap may change the recipient.
+    const paired = setSyncMode(rootDir, device.mode);
+    const pull = pullSyncUnlocked(rootDir, {}, verified);
+    return { mode: paired.mode, deviceId: paired.deviceId, pull };
   });
 }
 
@@ -3571,10 +3576,12 @@ export function pullSync(rootDir, options = {}) {
 /**
  * @param {string} rootDir
  * @param {{ dryRun?: boolean, now?: Date, run?: Spawn }} [options]
+ * @param {ReturnType<typeof loadVerifiedRegistry>} [enrollment]
  */
 function pullSyncUnlocked(
   rootDir,
-  { dryRun = false, now = new Date(), run = crossSpawn() } = {}
+  { dryRun = false, now = new Date(), run = crossSpawn() } = {},
+  enrollment
 ) {
   const config = readSyncConfig(rootDir);
   if (config.mode === 'off') {
@@ -3585,12 +3592,9 @@ function pullSyncUnlocked(
   }
   const identity = readIdentity(rootDir);
   const vDir = vaultDir(rootDir);
-  gitPullIfReady(run, vDir);
-  const { registry, registryState } = loadVerifiedRegistry(
-    rootDir,
-    vDir,
-    config
-  );
+  if (!enrollment) gitPullIfReady(run, vDir);
+  const { registry, registryState } =
+    enrollment ?? loadVerifiedRegistry(rootDir, vDir, config);
   const cursors = readCursors(rootDir);
   const deviceMap = new Map(registry.devices.map((d) => [d.deviceId, d]));
 

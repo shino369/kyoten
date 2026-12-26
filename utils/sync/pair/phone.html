@@ -426,10 +426,17 @@
           const options = await api('register', {
             code: el('setup-code').value,
           });
-          const key = await navigator.credentials.create({
-            publicKey:
-              PublicKeyCredential.parseCreationOptionsFromJSON(options),
-          });
+          let key;
+          try {
+            key = await navigator.credentials.create({
+              publicKey:
+                PublicKeyCredential.parseCreationOptionsFromJSON(options),
+            });
+          } catch {
+            throw new Error(
+              'Setup cancelled or blocked. Restart pair serve with --setup on the main PC for a fresh code, then reload this page.'
+            );
+          }
           notice(
             'Confirm the matching credential ending on your main PC.\n' +
               key.id.slice(-10)

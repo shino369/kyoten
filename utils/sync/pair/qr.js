@@ -1,11 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
-import {
-  completePairing,
-  pairingQRProof,
-  pullSync,
-  syncStatus,
-} from '../vault.js';
+import { completePairing, pairingQRProof, syncStatus } from '../vault.js';
 import { keyFingerprint } from '../crypto.js';
 import { prepareDevice } from './client.js';
 import { proposal, summary } from './proof.js';
@@ -16,7 +11,7 @@ const TTL = 300000;
 /** No network route to the main PC is required. The new PC only reads
  * the vault. It cannot learn a rejection until the user sees it on the phone.
  * @param {string} rootDir
- * @param {{vault:string,name?:string,mode?:string,withCurrent?:boolean,ownerId?:string,rootFingerprint:string,
+ * @param {{vault:string,name?:string,mode?:string,withCurrent?:boolean,ownerId?:string,rootFingerprint:string,signal?:AbortSignal,
  * ready:(details:{qr:string,summary:ReturnType<typeof summary>})=>void|Promise<void>}} options */
 export async function joinByQR(
   rootDir,
@@ -27,6 +22,7 @@ export async function joinByQR(
     withCurrent = false,
     ownerId,
     rootFingerprint,
+    signal,
     ready,
   }
 ) {
@@ -77,12 +73,10 @@ export async function joinByQR(
   const qr = PREFIX + Buffer.from(JSON.stringify(data)).toString('base64url');
   await ready({ qr, summary: summary(request) });
   while (Date.now() < expires) {
+    signal?.throwIfAborted();
     const config = completePairing(rootDir, request, true);
-    if (config) {
-      pullSync(rootDir);
-      return { deviceId: config.deviceId, mode: config.mode };
-    }
-    await delay(5000);
+    if (config) return config;
+    await delay(5000, undefined, { signal });
   }
   throw new Error(
     'Pairing expired without a matching signed enrollment. Check the phone and owner registry.'

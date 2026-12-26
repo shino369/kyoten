@@ -5,6 +5,7 @@ import { pathToFileURL } from 'node:url';
 import { createInterface } from 'node:readline/promises';
 import { renderSVG } from 'uqr';
 import { writePrivate } from '../../kyoten/dscc.js';
+import { withLock } from '../../task/store.js';
 import { syncDir } from '../vault.js';
 import { createController } from './controller.js';
 import { clearCredential } from './owner.js';
@@ -87,6 +88,31 @@ function describe(info, out) {
   );
 }
 
+/** Keep the reservation across asynchronous polling. Use a short filesystem
+ * lock only to claim it or recover from an interrupted command.
+ * @param {string} rootDir */
+function reserve(rootDir) {
+  const dir = path.join(syncDir(rootDir), 'joining');
+  const lease = path.join(dir, 'pid');
+  fs.mkdirSync(dir, { recursive: true });
+  withLock(dir, () => {
+    if (fs.existsSync(lease)) {
+      const pid = Number(fs.readFileSync(lease, 'utf8'));
+      if (!Number.isSafeInteger(pid) || pid < 1)
+        throw new Error('Invalid pairing reservation.');
+      try {
+        process.kill(pid, 0);
+        throw new Error('Pairing already in progress.');
+      } catch (error) {
+        if (/** @type {NodeJS.ErrnoException} */ (error).code !== 'ESRCH')
+          throw error;
+      }
+    }
+    writePrivate(lease, String(process.pid));
+  });
+  return () => fs.rmSync(lease, { force: true });
+}
+
 /** @param {string[]} args @param {{rootDir:string,out:Out}} deps @returns {Promise<number>} */
 export async function runPair(args, { rootDir, out }) {
   if (args[0] === 'reset') {
@@ -153,52 +179,74 @@ export async function runPair(args, { rootDir, out }) {
     name: v.name,
     withCurrent: v['with-current'],
   };
-  if (v.via !== undefined) {
-    await join(rootDir, {
-      ...common,
-      origin: v.via,
-      ready: ({ code, summary }) => {
-        describe(summary, out);
-        out(
-          'Enter ' +
-            code +
-            ' on the trusted phone page. Compare both fingerprints before approving.'
-        );
-      },
-    });
-  } else {
-    const rootFingerprint =
-      v['root-fingerprint'] ??
-      (await ask(
-        'Vault fingerprint from your trusted phone page (16 hex digits): '
-      ));
-    const file = path.join(syncDir(rootDir), 'pair.svg');
-    let written = false;
-    try {
-      await joinByQR(rootDir, {
+  const release = reserve(rootDir);
+  try {
+    let result;
+    if (v.via !== undefined) {
+      result = await join(rootDir, {
         ...common,
-        ownerId: v['owner-id'],
-        rootFingerprint,
-        ready: ({ qr, summary }) => {
+        origin: v.via,
+        ready: ({ code, summary }) => {
           describe(summary, out);
-          writePrivate(
-            file,
-            renderSVG(qr, { border: 4, pixelSize: 7, ecc: 'M' })
-          );
-          written = true;
           out(
-            'Open this local QR on this PC and scan it from the approval page on your phone.'
-          );
-          out(pathToFileURL(file).href);
-          out(
-            'Waiting for the signed Git enrollment for up to five minutes. If denied, press Ctrl+C.'
+            'Enter ' +
+              code +
+              ' on the trusted phone page. Compare both fingerprints before approving.'
           );
         },
       });
-    } finally {
-      if (written) fs.rmSync(file, { force: true });
+    } else {
+      const rootFingerprint =
+        v['root-fingerprint'] ??
+        (await ask(
+          'Vault fingerprint from your trusted phone page (16 hex digits): '
+        ));
+      const file = path.join(syncDir(rootDir), 'pair.svg');
+      let written = false;
+      const interrupt = new AbortController();
+      function cancelPairing() {
+        interrupt.abort();
+      }
+      process.once('SIGINT', cancelPairing);
+      process.once('SIGTERM', cancelPairing);
+      try {
+        result = await joinByQR(rootDir, {
+          ...common,
+          signal: interrupt.signal,
+          ownerId: v['owner-id'],
+          rootFingerprint,
+          ready: ({ qr, summary }) => {
+            describe(summary, out);
+            writePrivate(
+              file,
+              renderSVG(qr, { border: 4, pixelSize: 7, ecc: 'M' })
+            );
+            written = true;
+            out(
+              'Open this local QR on this PC and scan it from the approval page on your phone.'
+            );
+            out(pathToFileURL(file).href);
+            out(
+              'Waiting for the signed Git enrollment for up to five minutes. If denied, press Ctrl+C.'
+            );
+          },
+        });
+      } finally {
+        process.off('SIGINT', cancelPairing);
+        process.off('SIGTERM', cancelPairing);
+        if (written) fs.rmSync(file, { force: true });
+      }
     }
+    const { applied, missing, refused, quarantined } = result.pull;
+    out(
+      `Paired ${result.deviceId} (${result.mode}). First pull applied=${applied}, missing=${missing}, quarantined=${quarantined}, refused=${refused}.`
+    );
+    if (missing)
+      out(
+        `Missing original notes. Ask the vault owner to run pnpm sync device seed ${result.deviceId}.`
+      );
+    return 0;
+  } finally {
+    release();
   }
-  out('Paired. Verified the signed enrollment and pulled shared memory.');
-  return 0;
 }

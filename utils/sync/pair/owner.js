@@ -53,7 +53,7 @@ export function storeCredential(rootDir, owner, origin, credential) {
 
 /** @param {string} rootDir */
 export function clearCredential(rootDir) {
-  ownerState(rootDir);
+  if (!hasCredential(rootDir)) throw new Error('No local approval passkey.');
   locked(rootDir, () => fs.rmSync(file(rootDir), { force: true }));
 }
 

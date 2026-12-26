@@ -6,7 +6,12 @@ import {
   useVaultTmp,
 } from './support/vault.js';
 import { initSync, syncStatus, pushSync } from '../vault.js';
-import { memoryDir, addNote, loadNotes } from '../../memory/store.js';
+import {
+  memoryDir,
+  addNote,
+  loadNotes,
+  updateNote,
+} from '../../memory/store.js';
 import { createController } from '../pair/controller.js';
 import { join } from '../pair/client.js';
 import { joinByQR } from '../pair/qr.js';
@@ -288,6 +293,14 @@ describe('passkey approval round trip', { timeout: TIMEOUT }, () => {
   test('CLI direct mode verifies the enrollment after polling through a pending response', async () => {
     const { home, remote, vault, register, call } = fixture();
     await register();
+    const note = addNote(memoryDir(home), {
+      scope: 'user',
+      type: 'fact',
+      text: 'Earlier fact.',
+    }).note;
+    pushSync(home);
+    /** @type {string[]} */
+    const lines = [];
     let code = '';
     const network = vi
       .spyOn(globalThis, 'fetch')
@@ -302,6 +315,10 @@ describe('passkey approval round trip', { timeout: TIMEOUT }, () => {
             action: 'approve',
             response: assertion(review.options.challenge),
           });
+          updateNote(memoryDir(home), note.id, {
+            text: 'Updated on a different device.',
+          });
+          pushSync(home);
         }
         return Response.json(result);
       });
@@ -310,11 +327,16 @@ describe('passkey approval round trip', { timeout: TIMEOUT }, () => {
         await runPair(['--via', origin, '--vault', vault, '--name', 'Direct'], {
           rootDir: remote,
           out: (line) => {
+            lines.push(line);
             if (line.startsWith('Enter ')) code = line.split(' ')[1];
           },
         })
       ).toBe(0);
       expect(syncStatus(home).devices).toHaveLength(2);
+      expect(lines.join(' ')).toContain('missing=1, quarantined=0, refused=0');
+      expect(lines.join(' ')).toContain(
+        'pnpm sync device seed ' + syncStatus(remote).config?.deviceId
+      );
     } finally {
       network.mockRestore();
     }
