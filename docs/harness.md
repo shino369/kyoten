@@ -441,8 +441,13 @@ pnpm agent stop reviewer
 | `dsh`              | ACP over stdio                    | A new session in the installed ACP profile with the read-only workspace patch |
 | `claude` or `dscc` | Claude Code stream-json           | Plan mode with Read, Glob and Grep. The dscc profile uses its own provider    |
 
-Use installed, trusted CLIs and profiles. A custom `--bin` must implement the same protocol
-and restrictions. Startup launches a process, while authentication and quota are sometimes
+Use installed, trusted CLIs and profiles. Treat `--bin`, the local tool registry and the
+worker's launch environment (including `PATH` and `SystemRoot`) as trusted local configuration.
+A custom `--bin` must implement the same protocol and restrictions. Messages travel over
+stdin. Native executables receive separate arguments. Windows `.cmd` and `.bat` shims use
+the system `cmd.exe` with checked, quoted arguments, ignoring custom `ComSpec` settings.
+
+Startup launches a process, while authentication and quota are sometimes
 checked only on the first turn. Managed workers have no write option. They drop parent
 session identifiers and disable kyoten memory hooks. Messages can still reach the model
 provider and the harness can retain its own history. Never send credentials. Keep answers

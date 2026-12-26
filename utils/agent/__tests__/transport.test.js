@@ -191,17 +191,93 @@ test('Claude handles a split frame and a process that ignores EOF', async () => 
   }
   await expect(agent.turn('later')).rejects.toThrow(/closed/);
 }, 15000);
-test.each(['not json', 'x'.repeat(100)])(
-  'rejects an invalid stream without exposing its contents (%#)',
-  async (value) => {
-    const agent = await mockAgent(
-      `process.stdin.once('data',()=>console.log(${value.length === 100 ? "'x'.repeat(4200000)" : JSON.stringify(value)}));`
-    );
+test.each([
+  {
+    code: "process.stdin.once('data', () => console.log('not json'));",
+    error: 'Invalid agent output.',
+  },
+  {
+    code: `process.stdin.once('data', () => console.log(JSON.stringify({
+      event: 'result', result: { status: 'SUCCESS', response: 'x'.repeat(4200000) }
+    })));`,
+    error: 'Agent frame too large.',
+  },
+])(
+  'rejects the frame without exposing its contents: $error',
+  async ({ code, error }) => {
+    const agent = await mockAgent(code);
     try {
-      await expect(agent.turn('text')).rejects.toThrow(/Invalid|too large/);
+      await expect(agent.turn('text')).rejects.toThrow(new Error(error));
     } finally {
       await agent.stop();
     }
   },
   15000
+);
+
+// Windows environment names are case-insensitive. Supply a single spelling
+// even when the test runner inherited COMSPEC instead of ComSpec.
+function customShellEnv() {
+  const env = { ...process.env };
+  for (const key of Object.keys(env))
+    if (key.toUpperCase() === 'COMSPEC') delete env[key];
+  return { ...env, ComSpec: 'custom-shell.exe' };
+}
+
+test.runIf(process.platform === 'win32')(
+  'uses the system shell for a Windows shim and sends messages only over stdin',
+  async () => {
+    fs.writeFileSync(
+      path.join(root, 'agent.cmd'),
+      '@echo off\r\nnode shim.cjs %*\r\n'
+    );
+    fs.writeFileSync(
+      path.join(root, 'shim.cjs'),
+      `require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+        const text = JSON.parse(line).message.content;
+        const index = process.argv.indexOf('--settings');
+        if (index < 2 || !require('node:fs').existsSync(process.argv[index + 1])) process.exit(1);
+        if (process.argv.some(arg => arg.includes(text))) process.exit(1);
+        console.log(JSON.stringify({ event: 'result', result: { status: 'SUCCESS', response: text } }));
+      });`
+    );
+    const agent = await openTransport({
+      agent: 'agy',
+      cwd: root,
+      bin: '.\\agent.cmd',
+      env: customShellEnv(),
+      onExit: vi.fn(),
+    });
+    try {
+      const message = 'notes & questions (draft)';
+      await expect(agent.turn(message)).resolves.toBe(message);
+    } finally {
+      await agent.stop();
+    }
+  },
+  15000
+);
+
+test.runIf(process.platform === 'win32')(
+  'preserves the launch environment for native executables',
+  async () => {
+    fs.writeFileSync(
+      path.join(root, 'native.cjs'),
+      `process.stdin.once('data', () => console.log(JSON.stringify({
+        event: 'result', result: { status: 'SUCCESS', response: process.env.ComSpec }
+      })));`
+    );
+    const agent = await openTransport({
+      agent: 'agy',
+      cwd: root,
+      bin: 'node.exe native.cjs',
+      env: customShellEnv(),
+      onExit: vi.fn(),
+    });
+    try {
+      await expect(agent.turn('check')).resolves.toBe('custom-shell.exe');
+    } finally {
+      await agent.stop();
+    }
+  }
 );

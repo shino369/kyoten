@@ -76,6 +76,16 @@ export function liveArgs(agent, settings) {
   }
 }
 
+/** Resolve system tools from the worker's Windows installation, never the agent's PATH.
+ * @param {'cmd.exe'|'taskkill.exe'} name */
+function windowsTool(name) {
+  return path.win32.join(
+    process.env.SystemRoot ?? 'C:\\Windows',
+    'System32',
+    name
+  );
+}
+
 /** Only terminate a process group started here. Never signal a PID from disk.
  * @param {Pick<import('node:child_process').ChildProcess,'pid'|'exitCode'|'signalCode'|'kill'>} child
  * @param {NodeJS.Platform} platform */
@@ -84,11 +94,7 @@ export function stopTree(child, platform = process.platform) {
   const exited = child.exitCode !== null || child.signalCode !== null;
   if (platform === 'win32') {
     if (exited) return;
-    const kill = path.join(
-      process.env.SystemRoot ?? 'C:\\Windows',
-      'System32',
-      'taskkill.exe'
-    );
+    const kill = windowsTool('taskkill.exe');
     spawnSync(kill, ['/pid', String(child.pid), '/t', '/f'], {
       windowsHide: true,
       timeout: 3000,
@@ -144,13 +150,21 @@ export async function openTransport({ agent, cwd, bin, env, onExit, signal }) {
     childEnv.TASK_AGENT = agent;
     childEnv[INNER_LOOP_ENV] = 'off';
     if (label === 'dsh') childEnv.DSH_PERMISSION_MODE = 'read-only';
-    const spec = resolveCommand(exe, args, { env: childEnv });
+    // Only the shared resolver may build a quoted .cmd/.bat invocation. Pin
+    // its interpreter to the worker's system directory, not a custom ComSpec.
+    const spec = resolveCommand(exe, args, {
+      env:
+        process.platform === 'win32'
+          ? { ...childEnv, ComSpec: windowsTool('cmd.exe') }
+          : childEnv,
+    });
     const child = spawn(spec.bin, spec.args, {
+      shell: false,
       cwd,
       env: childEnv,
       windowsHide: true,
       detached: process.platform !== 'win32',
-      ...spec.options,
+      windowsVerbatimArguments: spec.options.windowsVerbatimArguments,
     });
     let closed = false;
     const client = conversation(label, cwd, (frame) =>
