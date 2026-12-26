@@ -1978,6 +1978,38 @@ export function importRootKey(
 }
 
 /**
+ * Never rebase a snapshot onto unseen changes. Publish it from an isolated
+ * checkout so a rejected push cannot be retried by an unrelated sync later.
+ * @template T
+ * @param {string} rootDir
+ * @param {Spawn} run
+ * @param {(checkout:string)=>T} publish
+ */
+function withSeedCheckout(rootDir, run, publish) {
+  const config = readSyncConfig(rootDir);
+  if (config.mode !== 'full' || !readIdentity(rootDir).rootPrivateKey)
+    throw new SyncError('Only a full vault owner can seed devices.');
+  const live = vaultDir(rootDir);
+  const tmp = fs.mkdtempSync(path.join(syncDir(rootDir), 'seed-'));
+  try {
+    git(run, [
+      'clone',
+      '-q',
+      '--reference-if-able',
+      live,
+      '--',
+      config.vault,
+      tmp,
+    ]);
+    const result = publish(tmp);
+    gitPullIfReady(run, live);
+    return result;
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 3 });
+  }
+}
+
+/**
  * Enroll a peer device's public bundle (`device-pub.json`) into the root-signed registry.
  * The bundle's requested mode is untrusted; by default the owner grants `receive`
  * unless explicitly widened via `mode: 'full'`.
@@ -1994,7 +2026,13 @@ export function importRootKey(
  */
 export function enrollDevice(rootDir, options) {
   readSyncConfig(rootDir);
-  return withVaultLock(rootDir, () => enrollDeviceUnlocked(rootDir, options));
+  return withVaultLock(rootDir, () =>
+    options.withCurrent
+      ? withSeedCheckout(rootDir, options.run ?? crossSpawn(), (checkout) =>
+          enrollDeviceUnlocked(rootDir, options, checkout)
+        )
+      : enrollDeviceUnlocked(rootDir, options, vaultDir(rootDir))
+  );
 }
 
 /**
@@ -2007,6 +2045,7 @@ export function enrollDevice(rootDir, options) {
  *   now?: Date,
  *   run?: Spawn,
  * }} options
+ * @param {string} vDir
  */
 function enrollDeviceUnlocked(
   rootDir,
@@ -2017,7 +2056,8 @@ function enrollDeviceUnlocked(
     withCurrent = false,
     now = new Date(),
     run = crossSpawn(),
-  }
+  },
+  vDir
 ) {
   const config = readSyncConfig(rootDir);
   const identity = readIdentity(rootDir);
@@ -2049,8 +2089,7 @@ function enrollDeviceUnlocked(
   }
   const grantedMode = mode !== undefined ? assertEnrolledMode(mode) : 'receive';
 
-  const vDir = vaultDir(rootDir);
-  gitPullIfReady(run, vDir);
+  if (!withCurrent) gitPullIfReady(run, vDir);
   const loaded = loadVerifiedRegistry(rootDir, vDir, config);
   const reg = loaded.registry;
   /** @type {PublicDevice} */
@@ -2091,7 +2130,16 @@ function enrollDeviceUnlocked(
     devices: nextDevices,
   };
   const seed = withCurrent
-    ? stageSeed(rootDir, config, identity, nextReg, device.deviceId, now, false)
+    ? stageSeed(
+        rootDir,
+        vDir,
+        config,
+        identity,
+        nextReg,
+        device.deviceId,
+        now,
+        false
+      )
     : null;
   if (seed)
     device.initialSnapshot = { issuer: config.deviceId, ...seed.cursor };
@@ -2103,7 +2151,12 @@ function enrollDeviceUnlocked(
   );
   writeJson(path.join(vDir, DEVICES_FILE), nextReg);
   writeJson(path.join(vDir, DEVICES_SIG_FILE), sig);
-  gitCommitAndPush(run, vDir, `chore(sync): enroll device ${device.deviceId}`);
+  gitCommitAndPush(
+    run,
+    vDir,
+    `chore(sync): enroll device ${device.deviceId}`,
+    withCurrent ? { maxRetries: 1 } : {}
+  );
   const enrolledState = {
     epoch: nextReg.epoch,
     hash: computeRegistryHash(nextReg),
@@ -2129,41 +2182,43 @@ export function seedDevice(
   deviceId,
   { dryRun = false, now = new Date(), run = crossSpawn() } = {}
 ) {
-  const config = readSyncConfig(rootDir);
-  return withVaultLock(rootDir, () => {
-    const identity = readIdentity(rootDir);
-    if (!identity.rootPrivateKey || config.mode !== 'full')
-      throw new SyncError('Only a full vault owner can seed devices.');
-    const vDir = vaultDir(rootDir);
-    gitPullIfReady(run, vDir);
-    const { registry, registryState } = loadVerifiedRegistry(
-      rootDir,
-      vDir,
-      config
-    );
-    const seed = stageSeed(
-      rootDir,
-      config,
-      identity,
-      registry,
-      deviceId,
-      now,
-      dryRun
-    );
-    if (!dryRun) {
-      gitCommitAndPush(run, vDir, `chore(sync): seed device ${deviceId}`);
-      updateCursors(rootDir, (latest) => ({
-        ...latest,
-        pushed: seed.cursor,
-        registry: newerRegistry(latest.registry, registryState),
-      }));
-    }
-    return seed;
-  });
+  return withVaultLock(rootDir, () =>
+    withSeedCheckout(rootDir, run, (vDir) => {
+      const config = readSyncConfig(rootDir);
+      const identity = readIdentity(rootDir);
+      const { registry, registryState } = loadVerifiedRegistry(
+        rootDir,
+        vDir,
+        config
+      );
+      const seed = stageSeed(
+        rootDir,
+        vDir,
+        config,
+        identity,
+        registry,
+        deviceId,
+        now,
+        dryRun
+      );
+      if (!dryRun) {
+        gitCommitAndPush(run, vDir, `chore(sync): seed device ${deviceId}`, {
+          maxRetries: 1,
+        });
+        updateCursors(rootDir, (latest) => ({
+          ...latest,
+          pushed: seed.cursor,
+          registry: newerRegistry(latest.registry, registryState),
+        }));
+      }
+      return seed;
+    })
+  );
 }
 
 /**
  * @param {string} rootDir
+ * @param {string} vDir
  * @param {SyncConfig} config
  * @param {SyncIdentity} identity
  * @param {DeviceRegistry} registry
@@ -2171,7 +2226,16 @@ export function seedDevice(
  * @param {Date} now
  * @param {boolean} dryRun
  */
-function stageSeed(rootDir, config, identity, registry, deviceId, now, dryRun) {
+function stageSeed(
+  rootDir,
+  vDir,
+  config,
+  identity,
+  registry,
+  deviceId,
+  now,
+  dryRun
+) {
   const issuer = config.deviceId;
   const active = registry.devices.filter((d) => !d.revokedAt);
   const authors = active.filter((d) => d.mode === 'full');
@@ -2184,7 +2248,6 @@ function stageSeed(rootDir, config, identity, registry, deviceId, now, dryRun) {
     throw new SyncError('Only a full vault owner can seed devices.');
   if (!target || deviceId === issuer)
     throw new SyncError('Expected another active device.');
-  const vDir = vaultDir(rootDir);
   const cursors = readCursors(rootDir);
   for (const d of authors) {
     const head = inspectOwnVaultStream(vDir, d.deviceId, d.ed25519PublicKey);
@@ -2245,7 +2308,9 @@ function stageSeed(rootDir, config, identity, registry, deviceId, now, dryRun) {
         keys.map((k) => [k, clocks[k]])
       );
       const log = readLog(mem);
-      const { notes, problems } = replay(log.ops);
+      /** @type {Map<string,Record<string,string>>} */
+      const stamps = new Map();
+      const { notes, problems } = replay(log.ops, stamps);
       if (log.problems.length || problems.length)
         throw new SyncError('Cannot seed a damaged memory log.');
       const ids = computeLogOpIds(log.ops, issuer);
@@ -2314,6 +2379,7 @@ function stageSeed(rootDir, config, identity, registry, deviceId, now, dryRun) {
           op: 'add',
           device: issuer,
           opId: `${issuer}-seed-${header.seq}-${id}`,
+          seedStamps: stamps.get(note.id),
           seedDates: {
             created: note.created,
             updated: note.updated,
@@ -3500,7 +3566,10 @@ function pullSyncUnlocked(
           ) {
             throw new SyncError('Invalid note dates in memory snapshot.');
           }
-        } else if (rawOp.seedDates !== undefined) {
+        } else if (
+          rawOp.seedDates !== undefined ||
+          rawOp.seedStamps !== undefined
+        ) {
           refused += 1;
           continue;
         }

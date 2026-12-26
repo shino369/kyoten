@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
@@ -64,6 +65,72 @@ function setup() {
 }
 
 describe('device bootstrap', { timeout: TIMEOUT }, () => {
+  test('a concurrent deletion aborts enrollment without leaving a stale snapshot to publish later', () => {
+    const { home, dir, join } = setup();
+    const peer = join('writer', 'full');
+    enrollDevice(home, { pubkey: peer.publicDevice, mode: 'full' });
+    const note = addNote(dir, {
+      scope: 'user',
+      type: 'fact',
+      text: 'Retired during enrollment.',
+    }).note;
+    pushSync(home);
+    pullSync(peer.root);
+    deleteNote(memoryDir(peer.root), note.id, 'Retired.');
+    const late = join('late');
+    let raced = false;
+    /** @type {import('../../spawn.js').Spawn} */
+    const run = (bin, args, opts) => {
+      if (!raced && args.includes('push')) {
+        raced = true;
+        pushSync(peer.root);
+      }
+      return spawnSync(bin, args, opts);
+    };
+    expect(() =>
+      enrollDevice(home, { pubkey: late.publicDevice, withCurrent: true, run })
+    ).toThrow(/push|changed/i);
+    expect(raced).toBe(true);
+    pullSync(home);
+    expect(
+      syncStatus(home).devices?.some((d) => d.deviceId === late.config.deviceId)
+    ).toBe(false);
+    enrollDevice(home, { pubkey: late.publicDevice, withCurrent: true });
+    pullSync(late.root);
+    expect(loadNotes(memoryDir(late.root)).notes).toHaveLength(0);
+  });
+
+  test('a pin on the issuer does not suppress an earlier offline edit to another field', () => {
+    const { home, join, dir } = setup();
+    const peer = join('writer', 'full');
+    enrollDevice(home, { pubkey: peer.publicDevice, mode: 'full' });
+    const note = addNote(
+      dir,
+      { scope: 'user', type: 'fact', text: 'Initial text.' },
+      { now: new Date('2025-01-01') }
+    ).note;
+    pushSync(home);
+    pullSync(peer.root);
+    updateNote(
+      memoryDir(peer.root),
+      note.id,
+      { text: 'Offline edit.' },
+      { now: new Date('2025-01-02') }
+    );
+    setPinned(dir, note.id, true, { now: new Date('2025-01-03') });
+    pushSync(home);
+    const late = join('late');
+    enrollDevice(home, { pubkey: late.publicDevice, withCurrent: true });
+    pullSync(late.root);
+    pushSync(peer.root);
+    pullSync(late.root);
+    pullSync(home);
+    expect(loadNotes(dir).notes[0]).toMatchObject({
+      text: 'Offline edit.',
+      pinned: true,
+    });
+    expect(loadNotes(memoryDir(late.root)).notes).toEqual(loadNotes(dir).notes);
+  });
   test('a promotion before first push is included without its old private text', () => {
     const { home, join, dir } = setup();
     const note = addNote(dir, {

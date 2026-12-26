@@ -164,6 +164,7 @@ export function isTaskDigest(note) {
  * @property {string} [hlc] hybrid logical clock timestamp (sync v2)
  * @property {string} [syncedAt] local sync pull timestamp (sync v2)
  * @property {{created: string, updated: string, checked: string | null}} [seedDates] validated dates from a signed current-state add
+ * @property {Record<string, string>} [seedStamps] per-field replay clocks from a signed current-state add
  * @property {Record<string, unknown>} [note] add
  * @property {Record<string, unknown>} [set] update
  * @property {string} [why] delete
@@ -754,7 +755,9 @@ function applyOp(notes, op, lww) {
       if (lww) {
         lww.set(
           id,
-          Object.fromEntries(LWW_FIELDS.map((field) => [field, stamp]))
+          Object.fromEntries(
+            LWW_FIELDS.map((field) => [field, op.seedStamps?.[field] ?? stamp])
+          )
         );
       }
       return null;
@@ -914,9 +917,10 @@ function applyOp(notes, op, lww) {
  * or `hlc` replay in log order.
  *
  * @param {Op[]} ops
+ * @param {Map<string, Record<string,string>>} [stamps] Collect field clocks for a snapshot.
  * @returns {{ notes: Note[], problems: string[] }}
  */
-export function replay(ops) {
+export function replay(ops, stamps) {
   /** @type {Map<string, Note>} */
   const notes = new Map();
   /** @type {string[]} */
@@ -964,7 +968,7 @@ export function replay(ops) {
     return a.index - b.index;
   });
   /** @type {Map<string, Record<string, string>>} */
-  const lww = new Map();
+  const lww = stamps ?? new Map();
   for (const { op } of ordered) {
     const problem = applyOp(notes, op, lww);
     if (problem) problems.push(problem);

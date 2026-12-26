@@ -1132,6 +1132,32 @@ describe('consolidate', () => {
     expect(readJournal(dir).at(-1)?.status).toBe('off');
   });
 
+  test('switching to receive during Codex preflight cancels even forced dispatch', () => {
+    seed();
+    const sync = path.join(dir, 'sync');
+    fs.mkdirSync(sync, { recursive: true });
+    const mode = (/** @type {string} */ mode) =>
+      fs.writeFileSync(
+        path.join(sync, 'config.json'),
+        JSON.stringify({ mode, deviceId: 'aaaa1111' })
+      );
+    mode('full');
+    const runAgent = vi.fn(() => {
+      mode('receive');
+      return {
+        code: 0,
+        signal: null,
+        output: '',
+        stdout:
+          'No MCP servers configured yet. Try `codex mcp add my-tool -- my-command`.\n',
+        durationMs: 2,
+      };
+    });
+    consolidate(deps({ agent: 'codex', force: true, runAgent }));
+    expect(runAgent).toHaveBeenCalledTimes(1);
+    expect(readConsolidated(dir)).toBeNull();
+  });
+
   test('should stop before sending notes when saving is turned off during the Codex probe', () => {
     seed();
     writeConfig(dir, { ...DEFAULT_CONFIG, extractAgent: 'codex' });

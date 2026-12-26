@@ -689,19 +689,21 @@ export function consolidate(deps) {
   });
   const result = callAgent(deps, command, prompt, {
     job: 'consolidation',
-    cancel: () => !deps.force && Boolean(savingOff(readConfig(dir), session)),
+    cancel: () =>
+      readSyncMode(deps.rootDir) === 'receive' ||
+      (!deps.force && Boolean(savingOff(readConfig(dir), session))),
   });
-  if (result.cancelled) {
-    const run = { ...base, status: 'off', agent, model, side };
-    appendJournal(dir, run);
-    return run;
-  }
   if (readSyncMode(deps.rootDir) === 'receive') {
     return {
       ...base,
       status: 'profile-only',
       profile: userProfileLines(loadNotes(dir).notes).length,
     };
+  }
+  if (result.cancelled) {
+    const run = { ...base, status: 'off', agent, model, side };
+    appendJournal(dir, run);
+    return run;
   }
   const answer = parseConsolidation(answerOf(result));
   // Saving may have been turned off while the agent ran.
