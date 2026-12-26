@@ -214,6 +214,8 @@ pnpm memory export                  # checksummed .tar.gz backup; restore via im
 - **Per-agent personas:** Set one with `pnpm memory personalize --for <claude|codex|dsh|dscc|agy> --persona-file persona.md`. The launcher's hooks apply the selected persona per session.
 - **Opt-in E2EE sync (`pnpm sync`):** Off by default. Sync `user` notes, explicitly allowlisted `repo` notes, task digests (with origin machine), personas, and `memory/instructions.md` across machines via a private git repository encrypted with Node.js native `node:crypto` (X25519 + HKDF-SHA256 + ChaCha20-Poly1305 + Ed25519 signatures). Supports `full`, `receive` (auto-default on MDM machines), and `off` modes, automatic `SessionStart` pull / `SessionEnd` push, and `pnpm memory undo` snapshots; `machine` notes and secrets never sync. See [docs/sync.md](docs/sync.md).
 
+Optional [phone passkey approval](docs/sync.md#phone-passkey-approval) lets a new PC join by displaying a QR code. Only the owner PC and phone need Tailscale. The new PC can pair with Git read access.
+
 See `AGENTS.md` §13, [docs/harness.md](docs/harness.md), and [docs/sync.md](docs/sync.md) for the full memory lifecycle and sync guide.
 
 ## 🧩 Skills

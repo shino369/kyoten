@@ -1,0 +1,275 @@
+import { test, expect } from '@playwright/test';
+import { renderUnicodeCompact } from 'uqr';
+import { once } from 'node:events';
+import { createServer } from 'node:net';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { initSync, syncStatus, pushSync } from '../utils/sync/vault.js';
+import { addNote, memoryDir, loadNotes } from '../utils/memory/store.js';
+import { startOwner, runPair } from '../utils/sync/pair/cli.js';
+
+test.use({ viewport: { width: 390, height: 844 }, trace: 'off' });
+test('phone passkey authorizes the scanned PC with only Git access', async ({
+  page,
+  context,
+  browserName,
+}) => {
+  test.setTimeout(100000);
+  expect(browserName).toBe('chromium');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'kyoten-webauthn-'));
+  const home = path.join(tmp, 'owner'),
+    remote = path.join(tmp, 'client'),
+    vault = path.join(tmp, 'vault.git');
+  const cdp = await context.newCDPSession(page);
+  await cdp.send('WebAuthn.enable');
+  const { authenticatorId } = await cdp.send(
+    'WebAuthn.addVirtualAuthenticator',
+    {
+      options: {
+        protocol: 'ctap2',
+        transport: 'internal',
+        hasResidentKey: true,
+        hasUserVerification: true,
+        isUserVerified: true,
+        automaticPresenceSimulation: true,
+      },
+    }
+  );
+  const listener = createServer().listen(0, '127.0.0.1');
+  await once(listener, 'listening');
+  const port = /** @type {import('node:net').AddressInfo} */ (
+    listener.address()
+  ).port;
+  listener.close();
+  const origin = 'http://localhost:' + port;
+  expect(
+    spawnSync('git', ['init', '--bare', '-b', 'main', vault], {
+      windowsHide: true,
+    }).status
+  ).toBe(0);
+  const init = initSync(home, {
+    vault,
+    name: 'Primary',
+    mode: 'full',
+    bootstrap: true,
+  });
+  addNote(memoryDir(home), {
+    scope: 'user',
+    type: 'preference',
+    text: 'Short answers.',
+  });
+  pushSync(home);
+  let setupCode = '';
+  let terminalQR = '';
+  const setup = () =>
+    startOwner(home, {
+      origin,
+      setup: true,
+      terminal: true,
+      out(line) {
+        if (line.includes('█')) terminalQR = line;
+        if (line.startsWith('Setup code'))
+          setupCode = line.split(' ').at(-1) ?? '';
+      },
+      confirm: async () => true,
+    });
+  let service = await setup();
+  /** @type {Promise<number>|undefined} */
+  let result;
+  const cancel = new AbortController();
+  /** @type {Promise<unknown>[]} */
+  const joining = [];
+  try {
+    await page.goto(origin);
+    await expect(page.locator('#setup-code')).toBeVisible();
+    const setupURL = origin + '/#setup=' + setupCode;
+    expect(
+      terminalQR === renderUnicodeCompact(setupURL, { border: 4, ecc: 'M' })
+    ).toBe(true);
+    await page.goto(origin + '/#setup=invalid');
+    await expect.poll(() => new URL(page.url()).hash).toBe('');
+    await expect(page.locator('#setup-code')).toBeVisible();
+    // The fallback must still send exactly what the user typed.
+    const manual = page.waitForRequest('**/api/register');
+    await page.locator('#setup-code').fill('invalid-manual-code');
+    await page.locator('#create').click();
+    expect((await manual).postDataJSON()).toEqual({
+      code: 'invalid-manual-code',
+    });
+    await expect(page.locator('#notice')).toContainText('unavailable');
+    await page.goto('about:blank');
+    await page.goto(setupURL);
+    await expect(page.locator('#create')).toBeVisible();
+    await expect(page.locator('#setup-code')).toBeHidden();
+    expect(page.url() === origin + '/').toBe(true);
+    await expect(page.locator('#setup-code')).toHaveValue('');
+    expect((await page.locator('body').innerText()).includes(setupCode)).toBe(
+      false
+    );
+    await page.locator('#create').click();
+    await expect(page.locator('#scan')).toBeVisible();
+    await expect(page.locator('#vault')).toContainText(init.rootFingerprint);
+    await expect(page.locator('body')).toHaveJSProperty('scrollWidth', 390);
+    await page.screenshot({
+      path: test.info().outputPath('phone-home.png'),
+      fullPage: true,
+    });
+    const image = path.join(memoryDir(remote), 'sync', 'pair.svg');
+    result = runPair(
+      [
+        '--vault',
+        vault,
+        '--name',
+        'Office',
+        '--with-current',
+        '--root-fingerprint',
+        init.rootFingerprint,
+      ],
+      { rootDir: remote, out: () => {}, signal: cancel.signal }
+    );
+    joining.push(result.catch(() => {}));
+    await expect.poll(() => fs.existsSync(image)).toBe(true);
+    // Scan a rasterized image of the CLI's actual SVG through the phone file input.
+    const qr = await context.newPage();
+    await qr.setViewportSize({ width: 900, height: 900 });
+    await qr.setContent(fs.readFileSync(image, 'utf8'));
+    const buffer = await qr.locator('svg').screenshot();
+    await qr.close();
+    // Exercise the video loop with the real QR, an unready first frame and
+    // one transient draw failure. Keep the request for the file path below.
+    await page.evaluate(async (data) => {
+      // This callback runs in the page, while the E2E project uses Node types.
+      const browser = /** @type {any} */ (globalThis);
+      const img = await browser.createImageBitmap(
+        new Blob([Uint8Array.from(atob(data), (c) => c.charCodeAt(0))], {
+          type: 'image/png',
+        })
+      );
+      const canvas = browser.document.createElement('canvas');
+      canvas.width = img.width;
+      canvas.height = img.height;
+      browser.navigator.mediaDevices.getUserMedia = async () => {
+        const stream = canvas.captureStream(5);
+        const tick = setInterval(() => {
+          if (stream.active) canvas.getContext('2d').drawImage(img, 0, 0);
+          else {
+            clearInterval(tick);
+            img.close();
+          }
+        }, 100);
+        return stream;
+      };
+      const video = browser.document.querySelector('video');
+      let attempts = 0;
+      Object.defineProperty(video, 'videoWidth', {
+        get: () => {
+          attempts++;
+          if (attempts === 1) return 0;
+          if (attempts === 2)
+            throw new DOMException('Frame lost', 'InvalidStateError');
+          return canvas.width;
+        },
+      });
+    }, buffer.toString('base64'));
+    await page.route(
+      '**/api/review',
+      (route) => route.fulfill({ status: 400 }),
+      { times: 1 }
+    );
+    const camera = page.waitForRequest('**/api/review', { timeout: 7000 });
+    await page.locator('#scan').click();
+    expect((await camera).postDataJSON().qr).toMatch(/^KYT1\./);
+    await expect(page.locator('#notice')).toContainText('unavailable');
+    await expect(page.locator('#video')).toBeHidden();
+    await page.locator('#image').setInputFiles({
+      name: 'corrupt.png',
+      mimeType: 'image/png',
+      buffer: Buffer.from('invalid'),
+    });
+    await expect(page.locator('#image')).toHaveValue('');
+    await expect(page.locator('#choose')).toBeEnabled();
+    const [chooser] = await Promise.all([
+      page.waitForEvent('filechooser', { timeout: 4000 }),
+      page.getByText('Choose QR image').press('Enter'),
+    ]);
+    await chooser.setFiles({ name: 'qr.png', mimeType: 'image/png', buffer });
+    await expect(page.locator('#name')).toHaveText('Office');
+    await expect(page.locator('#scope')).toContainText('Current');
+    await page.screenshot({
+      path: test.info().outputPath('phone-review.png'),
+      fullPage: true,
+    });
+    expect(syncStatus(home).devices).toHaveLength(1);
+    await page.locator('#approve').click();
+    await expect(page.locator('#done')).toBeVisible({ timeout: 30000 });
+    expect(await result).toBe(0);
+    expect(loadNotes(memoryDir(remote)).notes[0].text).toBe('Short answers.');
+    expect(syncStatus(remote).config?.mode).toBe('receive');
+    expect(fs.existsSync(image)).toBe(false);
+
+    // A second client can use the direct route. Full mode needs an
+    // additional confirmation even when the passkey has already been used.
+    await page.locator('#back').click();
+    const second = path.join(tmp, 'second');
+    let code = '';
+    const denied = runPair(
+      [
+        '--via',
+        origin,
+        '--vault',
+        vault,
+        '--mode',
+        'full',
+        '--name',
+        'Personal',
+      ],
+      {
+        rootDir: second,
+        signal: cancel.signal,
+        out(line) {
+          if (line.startsWith('Enter ')) code = line.split(' ')[1];
+        },
+      }
+    ).then(
+      () => '',
+      (error) => String(error)
+    );
+    joining.push(denied);
+    await expect.poll(() => code).toMatch(/^[A-F0-9]{8}$/);
+    await page.locator('summary').click();
+    await page.locator('#code').fill(code);
+    await page.locator('#lookup button').click();
+    await expect(page.locator('#name')).toHaveText('Personal');
+    await page.locator('#approve').click();
+    await expect(page.locator('#notice')).toContainText('Confirm full');
+    await page.locator('#deny').click();
+    await expect(page.locator('#result')).toHaveText('Request rejected');
+    expect(await denied).toContain('denied');
+    expect(syncStatus(home).devices).toHaveLength(2);
+    expect(syncStatus(second).config?.mode).toBe('off');
+
+    // A phone can reuse the open approval tab when scanning a replacement
+    // setup QR. The listener has changed but the origin is the same.
+    await page.locator('#back').click();
+    await expect(page.locator('#scan')).toBeVisible();
+    await service.close();
+    await runPair(['reset', '--yes'], { rootDir: home, out: () => {} });
+    service = await setup();
+    await page.goto(origin + '/#setup=' + setupCode);
+    await expect(page.locator('#setup-scanned')).toBeVisible();
+    expect(page.url() === origin + '/').toBe(true);
+    // A reload loses the scanned code. Manual fallback still works.
+    await page.reload();
+    await page.locator('#setup-code').fill(setupCode);
+    await page.locator('#create').click();
+    await expect(page.locator('#scan')).toBeVisible();
+  } finally {
+    cancel.abort();
+    await Promise.allSettled(joining);
+    await service.close();
+    await cdp.send('WebAuthn.removeVirtualAuthenticator', { authenticatorId });
+    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 3 });
+  }
+});

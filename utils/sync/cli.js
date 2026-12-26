@@ -35,6 +35,10 @@ Commands
        [--bootstrap] [--repo-allowlist <list>] [--new-device] [--force]
        [--root-key <b64> | --root-fingerprint <16-hex> | --trust-vault-root]
   status [--json]
+  pair serve --origin <https://pc.tailnet.ts.net> [--port <8734>] [--setup]
+  pair --vault <url> [--name <name>] [--mode receive|full] [--with-current]
+       [--root-fingerprint <16-hex> [--owner-id <id>] | --via <trusted-origin>]
+  pair reset --yes     Forget the local approval passkey
   mode <full|receive|off>
   push [--dry-run] [--yes] [--json]
   pull [--dry-run] [--json]
@@ -177,7 +181,7 @@ function parseOptions(argv, valueFlags = {}, boolFlags = []) {
 /**
  * @param {string[]} argv
  * @param {CliDeps} [deps]
- * @returns {number}
+ * @returns {number | Promise<number>}
  */
 export function runCli(argv, deps = {}) {
   const {
@@ -200,6 +204,11 @@ export function runCli(argv, deps = {}) {
     return 0;
   }
 
+  if (command === 'pair') {
+    return import('./pair/cli.js').then(({ runPair }) =>
+      runPair(rest, { rootDir, out })
+    );
+  }
   if (command === 'init') {
     const { values, flags } = parseOptions(
       rest,
@@ -615,9 +624,9 @@ export function runCli(argv, deps = {}) {
 }
 
 /* c8 ignore start - CLI entry point; runCli is tested directly */
-runIfMain(import.meta.url, () => {
+runIfMain(import.meta.url, async () => {
   try {
-    process.exitCode = runCli(process.argv.slice(2));
+    process.exitCode = await runCli(process.argv.slice(2));
   } catch (error) {
     console.error('Error:', error instanceof Error ? error.message : error);
     process.exitCode = 1;

@@ -61,6 +61,9 @@ jobs:
       - name: Run tests with coverage
         run: pnpm test:coverage
 
+      - name: Install Chromium for the passkey browser test
+        run: pnpm exec playwright install chromium --only-shell
+
       - name: Run e2e tests
         run: pnpm test:e2e
 

@@ -1,6 +1,6 @@
 # Memory Sync (`pnpm sync`)
 
-`pnpm sync` keeps your personal agent consistent across machines through a private git repository you own. Everything written to the vault is end-to-end encrypted and signed using Node.js native `node:crypto` (zero runtime dependencies, off by default).
+`pnpm sync` keeps your personal agent consistent across machines through a private Git repository you own. Vault batches use Node.js native `node:crypto` for end-to-end encryption and signatures. Sync is off by default. Optional phone approval uses SimpleWebAuthn and local QR tools.
 
 See [cli.md](cli.md) for the complete command reference.
 
@@ -41,6 +41,8 @@ pnpm sync push
 The first push previews what would be sent (`--dry-run` output) and asks once before pushing. Pass `--yes` to confirm non-interactively.
 
 ### 2. Join a second or corporate machine
+
+Use [phone passkey approval](#phone-passkey-approval) to join with a QR code and Git read access. For manual enrollment, follow the steps below.
 
 On the joining machine, pin the vault root using `--root-fingerprint` or `--root-key` from `pnpm sync root show` (detected MDM enrollment automatically defaults `--mode` to `receive`):
 
@@ -89,6 +91,111 @@ If the owner's local vault has uncommitted changes or commits missing from the r
 - Re-enabling repository sharing does not publish drafts superseded by an approved replacement. If a replacement goes into quarantine, its pin and restore actions stay unapplied too. Upgrade all devices before relying on these re-publication rules.
 - A snapshot preserves the clocks of individual fields and the preconditions of consolidated text. An earlier offline correction can still invalidate a merge. An explicit pin wins against concurrent automatic archival.
 - If undo or a late correction brings back a previously deleted note, the device that owns the note ID can supply its current contents on its next push. For an undo performed elsewhere, let the original device pull and push. If it is unavailable, an active owner that has the restored note can use `device seed` to fill a missing ID.
+
+## Phone passkey approval
+
+This optional path replaces copying `device-pub.json` by hand. A phone approves a specific
+request on the owner's private HTTPS page. The **main PC** holds the vault signing key
+and updates the signed registry. The **new PC** creates its own keys. The **phone** gets
+the request details and uses WebAuthn. It does not join the vault or receive any notes.
+
+| Computer or phone | Needs access to                            | Does                                             |
+| ----------------- | ------------------------------------------ | ------------------------------------------------ |
+| Main PC           | Git read/write and the private tailnet     | Runs the approval page and signs enrollment      |
+| Phone             | The main PC's Tailscale Serve HTTPS origin | Scans a request and verifies the user            |
+| New PC, QR path   | Git read access only for enrollment        | Displays a QR code and polls the signed registry |
+
+Use this path only where your organization permits the vault, its contents and QR transfer.
+**Transport and permission are independent.** A corporate PC can use the QR path without
+Tailscale or Git write access. `receive` prevents publishing, but still allows reading future
+shared batches. A device granted `full` also needs independent Git write permission to push.
+Pairing never grants repository access or transfers Git credentials.
+
+### Set up the main PC and phone once
+
+1. Use a full owner with a current, clean vault checkout. Pull, preview and publish any
+   intended changes first. Keep a root backup offline. Install workspace dependencies
+   with `pnpm install --frozen-lockfile`.
+2. Choose an unused HTTPS port on a private [Tailscale Serve](https://tailscale.com/docs/reference/tailscale-cli/serve)
+   host. Restrict tailnet access to trusted clients. Keep this origin dedicated to the approval page.
+   Check existing routes with `tailscale serve status` before configuring a reverse proxy.
+   For example, run the following on the main PC, using your actual HTTPS origin.
+
+```bash
+tailscale serve --bg --https=9443 http://127.0.0.1:8734
+pnpm sync pair serve --origin https://main.example.ts.net:9443 --setup
+```
+
+3. Scan the **setup QR** in the main PC's terminal with the phone's camera. Verify the
+   HTTPS address before opening it. The QR carries the single-use setup code in a URL
+   fragment. The page removes the fragment and waits for you to tap **Create passkey**.
+   Keep the QR and code private. If the terminal cannot display the QR, open the same
+   address manually and enter the setup code. Bookmark only the address without the code.
+4. Compare the credential suffix on the phone and main PC. Type `YES` on the PC only
+   if they match. Complete setup within five minutes. If the phone disconnects, check
+   the main PC for `Passkey registered.` before starting over.
+5. Keep the owner command running while pairing devices. On subsequent starts use the same
+   command without `--setup`. The listener binds to `127.0.0.1` on port 8734 by default.
+   Use `--port` to change that internal port and adjust the proxy target. HTTP localhost
+   origins are only for testing on one computer. Never use Funnel or publish the service
+   to the public internet.
+
+### Pair a new PC without Tailscale
+
+Use **Scan QR code** inside the saved phone page for this second QR. On the new PC run the following command with a Git URL
+you independently trust. Keep credentials in the Git credential manager.
+
+```bash
+pnpm sync pair --vault https://github.com/OWNER/kyoten-vault.git --name Office --with-current
+```
+
+1. Enter the 16-digit hexadecimal **vault fingerprint** displayed on the phone when prompted.
+   This is a public identifier. You can also supply it with `--root-fingerprint`. If a
+   different full device is the owner, specify the owner ID from the page with `--owner-id`.
+2. Open the local SVG link on the PC. On the phone choose **Scan QR code**, or select an
+   image of the code. Decoding runs on the phone. The QR carries public device details
+   and a short-lived proof bound to the vault, registry revision, owner and access choices.
+3. Compare the computer name, both fingerprints, access and initial sharing scope. Reject
+   unexpected requests. Approve the matching one with the registered passkey. The new PC checks
+   the signed registry before enabling sync and pulling. Keep the PC clocks synchronized.
+4. With the QR path, rejection appears on the phone. Cancel the waiting command on the PC
+   with Ctrl+C or let it time out after five minutes. It cannot read unpublished decisions.
+   Closing the command alone does not withdraw an already displayed request.
+
+Omitting `--with-current` shares future batches only. The optional snapshot contains current
+shared notes and settings and excludes deleted bodies, prior edits and local profiles.
+Default access is `receive`. Use `--mode full` only on a trusted personal machine and
+confirm the additional permission on the phone.
+
+**Optional direct connection.** If the new PC already has tailnet access, add
+`--via https://main.example.ts.net:9443` instead of entering the vault fingerprint.
+The exact HTTPS address must already be trusted. Enter the resulting eight-character
+code under **Use a direct connection code** on the phone. A short code selects a request.
+Approval still requires the passkey. The new PC has one minute to prove that it holds
+the device keys. The five-minute approval window starts after this proof. Direct
+requests have their own limits so the owner can still scan a QR code.
+
+### Stop, reset and recover
+
+- Stop the listener with Ctrl+C. If you created the example proxy solely for this feature,
+  remove that route with `tailscale serve --https=9443 off`. No push service runs on the phone.
+- The owner keeps one registered public credential in `memory/sync/approver.json`.
+  A standard passkey can sync to other devices. This grants approval to the credential
+  and does not guarantee possession of one particular phone. See the
+  [WebAuthn verification requirements](https://www.w3.org/TR/webauthn-3/#sctn-verifying-assertion).
+- If you lose access to the phone or change origins, stop the listener, run
+  `pnpm sync pair reset --yes` locally on the owner and repeat setup. Reset does not
+  revoke devices. Check `pnpm sync device list` and revoke any unwanted devices separately.
+- Ctrl+C cancels the local wait on either route. Check the signed device list if the
+  owner may have already approved. Cancellation cannot revoke a grant.
+- Only one `sync init` or `sync pair` can set up the same workspace at a time.
+  An unconfirmed join stays in `off` mode and keeps its device identity for retry.
+  If the initial pull fails after enrollment, sync returns to `off`. Fix the pull error
+  and check the signed device list before retrying. Check this list after a failed push too.
+  If enrollment succeeded, verify the keys and scope, set the granted mode with
+  `pnpm sync mode receive` or `pnpm sync mode full` and run `pnpm sync pull`.
+  If the registry changed, refresh the owner with `pnpm sync pull` and generate a fresh
+  request. Manual device enrollment and offline root recovery remain available.
 
 ## Modes and Automatic Triggers
 
