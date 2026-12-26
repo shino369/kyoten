@@ -84,6 +84,39 @@ test('orders turns, binds answers to the sender, stops at the cap and expires', 
   await vi.advanceTimersByTimeAsync(1200);
   expect(expire).toHaveBeenCalled();
 });
+test('queued work is cancelled without a turn if the provider exits while draining', async () => {
+  let exited = false;
+  const transport = {
+    checkInput() {
+      if (exited) throw new Error('closed');
+    },
+    turn: vi.fn(async () => 'last reply'),
+    stop: async () => {},
+  };
+  const session = createSession({
+    name: 'test',
+    agent: 'agy',
+    owner,
+    limit: 3,
+    idleMs: 1200,
+    timeoutMs: 1000,
+    transport,
+    expire: vi.fn(),
+  });
+  const first = session.handle({ op: 'send', caller: owner, text: 'first' });
+  const second = session.handle({ op: 'send', caller: owner, text: 'next' });
+  exited = true;
+  await vi.advanceTimersByTimeAsync(1);
+  expect(
+    session.handle({ op: 'result', caller: owner, id: first.id }).answer
+  ).toBe('last reply');
+  expect(
+    session.handle({ op: 'result', caller: owner, id: second.id }).state
+  ).toBe('cancelled');
+  expect(session.handle({ op: 'status', caller: owner }).turns).toBe(1);
+  await session.close();
+});
+
 test('an attached session only permits its owner to receive or reply', async () => {
   const { cmd } = setup(null);
   const { id } = cmd('send', 'question', '', other);

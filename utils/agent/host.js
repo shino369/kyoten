@@ -11,23 +11,27 @@ import { scrubSecrets, envSecrets } from '../loop/dscc.js';
 
 /** @typedef {import('./session.js').SessionConfig & {cwd:string,dir:string,bin?:string,attached:boolean}} Config */
 
-/** @param {Config} options @param {typeof openTransport} connect */
-export async function serve(options, connect = openTransport) {
+/** @param {Config} options @param {(options:Parameters<typeof openTransport>[0])=>Promise<import('./session.js').Transport>} connect
+ * @param {AbortSignal} [startup] */
+export async function serve(options, connect = openTransport, startup) {
   const { dir, name, owner } = options;
   const address = randomUUID();
   const abort = new AbortController();
   /** @type {Awaited<ReturnType<typeof register>> | undefined} */
   let entry;
-  /** @type {ReturnType<typeof openTransport> | undefined} */
+  /** @type {Promise<import('./session.js').Transport> | undefined} */
   let opening;
   /** @type {ReturnType<typeof createSession> | undefined} */
   let session;
   /** @type {Promise<void> | undefined} */
   let closing;
   const server = net.createServer(async (socket) => {
+    const frame = await readFrame(socket, 512 * 1024).catch(() => null);
+    if (!entry || frame?.key !== entry.key) return socket.destroy();
+    // Bound writes as well. A stalled reader can prevent finish from firing.
+    socket.setTimeout(8000, () => socket.destroy());
+    socket.once('finish', () => socket.destroy());
     try {
-      const frame = await readFrame(socket, 512 * 1024);
-      if (!entry || frame?.key !== entry.key) return socket.destroy();
       const command = frame.request;
       let value;
       if (command.op === 'stop') {
@@ -38,7 +42,7 @@ export async function serve(options, connect = openTransport) {
         value = {
           name,
           agent: options.agent,
-          mode: 'managed',
+          mode: options.attached ? 'attached' : 'managed',
           status: closing ? 'stopping' : 'starting',
           turns: 0,
           pending: 0,
@@ -81,11 +85,14 @@ export async function serve(options, connect = openTransport) {
     await once(server, 'listening');
     server.on('error', () => void close());
     entry = await register(dir, name, address);
+    startup?.throwIfAborted();
     opening = options.attached
       ? undefined
       : connect({
           ...options,
-          signal: abort.signal,
+          signal: startup
+            ? AbortSignal.any([abort.signal, startup])
+            : abort.signal,
           env: process.env,
           onExit: () => session?.fail(),
         });
@@ -116,6 +123,7 @@ export function launch(options, env) {
     });
     const timeout = setTimeout(() => {
       if (child.connected) child.disconnect();
+      child.unref();
       reject(new Error('Session startup timed out.'));
     }, 40000);
     const done = () => clearTimeout(timeout);
@@ -129,7 +137,7 @@ export function launch(options, env) {
     });
     child.once('message', (/** @type {any} */ frame) => {
       done();
-      child.disconnect();
+      if (child.connected) child.disconnect();
       child.unref();
       if (frame.error) reject(new Error(frame.error));
       else resolve(frame.status);
@@ -140,8 +148,11 @@ export function launch(options, env) {
 
 runIfMain(import.meta.url, () => {
   process.once('message', async (/** @type {Config} */ config) => {
+    const startup = new AbortController();
+    const cancel = () => startup.abort();
+    process.once('disconnect', cancel);
     try {
-      const host = await serve(config);
+      const host = await serve(config, undefined, startup.signal);
       if (!process.connected) return host.close();
       for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'])
         process.once(signal, () => void host.close());
@@ -149,6 +160,8 @@ runIfMain(import.meta.url, () => {
     } catch (error) {
       const message = scrubSecrets(String(error), envSecrets(process.env));
       if (process.connected) process.send?.({ error: message });
+    } finally {
+      process.off('disconnect', cancel);
     }
   });
 });

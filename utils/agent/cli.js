@@ -448,7 +448,9 @@ function ask(options, d) {
 export function main({ argv = process.argv.slice(2), deps = {} } = {}) {
   const d = defaultAgentDeps(deps);
   if (isLive(argv[0])) {
-    if (argv.includes('--help') || argv.includes('-h')) {
+    const end = argv.indexOf('--');
+    const options = end < 0 ? argv : argv.slice(0, end);
+    if (options.includes('--help') || options.includes('-h')) {
       d.log(HELP);
       return 0;
     }

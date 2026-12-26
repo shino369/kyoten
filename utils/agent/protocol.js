@@ -79,7 +79,11 @@ export function conversation(agent, cwd, write) {
   function receive(event) {
     if (!event || typeof event !== 'object') return;
     const { method, params, result } = event;
-    if (method && event.id !== undefined && event.id !== null) {
+    if (
+      (acp || codex) &&
+      typeof method === 'string' &&
+      (typeof event.id === 'string' || typeof event.id === 'number')
+    ) {
       const reply =
         acp && method === 'session/request_permission'
           ? { result: { outcome: { outcome: 'cancelled' } } }
@@ -114,13 +118,35 @@ export function conversation(agent, cwd, write) {
         if (acp) request('session/new', { cwd, mcpServers: [] });
         else {
           write({ method: 'initialized' });
-          request('thread/start', {
-            cwd,
-            sandbox: 'read-only',
-            approvalPolicy: 'never',
-            ephemeral: true,
-          });
+          request('config/read', { cwd });
         }
+      } else if (phase === 'config/read') {
+        // Codex merges tables, so an empty mcp_servers override leaves
+        // inherited entries enabled. Disable each server on this thread.
+        const { config } = result;
+        const { mcp_servers: servers = {} } = config ?? {};
+        if (
+          !config ||
+          typeof config !== 'object' ||
+          Array.isArray(config) ||
+          !servers ||
+          typeof servers !== 'object' ||
+          Array.isArray(servers) ||
+          Object.keys(servers).some((name) => !/^[\w-]+$/.test(name))
+        )
+          return fail('Invalid Codex MCP configuration.');
+        request('thread/start', {
+          cwd,
+          sandbox: 'read-only',
+          approvalPolicy: 'never',
+          ephemeral: true,
+          config: Object.fromEntries(
+            Object.keys(servers).map((name) => [
+              'mcp_servers.' + name + '.enabled',
+              false,
+            ])
+          ),
+        });
       } else if (phase === 'session/new' || phase === 'thread/start') {
         session = acp ? result.sessionId : result.thread?.id;
         finish(session);
@@ -141,7 +167,8 @@ export function conversation(agent, cwd, write) {
         if (typeof update.content.text !== 'string')
           return fail('Invalid ACP text chunk.');
         text += update.content.text;
-        if (text.length > 65536) fail('Reply exceeded the live session limit.');
+        if (Buffer.byteLength(text) > 65536)
+          fail('Reply exceeded the live session limit.');
       }
     } else if (turnId && params?.threadId === session) {
       if (

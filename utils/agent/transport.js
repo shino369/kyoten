@@ -57,12 +57,16 @@ export function liveArgs(agent, settings) {
         'approval_policy=never',
         '-c',
         'web_search=disabled',
-        '--disable',
-        'multi_agent',
-        '--disable',
-        'hooks',
-        '--disable',
-        'plugins',
+        ...[
+          'apps',
+          'browser_use',
+          'hooks',
+          'in_app_browser',
+          'multi_agent',
+          'multi_agent_v2',
+          'plugins',
+          'skill_mcp_dependency_install',
+        ].flatMap((feature) => ['--disable', feature]),
       ];
     case 'dsh':
       return [
@@ -80,7 +84,7 @@ export function liveArgs(agent, settings) {
  * @param {'cmd.exe'|'taskkill.exe'} name */
 function windowsTool(name) {
   return path.win32.join(
-    process.env.SystemRoot ?? 'C:\\Windows',
+    process.env.SystemRoot || 'C:\\Windows',
     'System32',
     name
   );
@@ -141,6 +145,7 @@ export async function openTransport({ agent, cwd, bin, env, onExit, signal }) {
     );
     for (const key of Object.keys(childEnv)) {
       if (
+        (label === 'dsh' && key.toUpperCase() === 'DSH_PERMISSION_MODE') ||
         ['TASK_SESSION', 'TASK_AGENT', INNER_LOOP_ENV].includes(
           key.toUpperCase()
         )
@@ -167,16 +172,17 @@ export async function openTransport({ agent, cwd, bin, env, onExit, signal }) {
             windowsVerbatimArguments: true,
           });
     let closed = false;
+    let exited = false;
     const client = conversation(label, cwd, (frame) =>
       child.stdin.write(JSON.stringify(frame) + '\n')
     );
+    const ended = once(child, 'close').catch(() => {});
     /** @type {Promise<void> | undefined} */
     let stopping;
     const stop = () => (stopping ??= shutdown());
     async function shutdown() {
       closed = true;
       client.fail('Session closed.');
-      const ended = once(child, 'close').catch(() => {});
       // Windows taskkill needs the launcher alive to walk its descendants.
       // A POSIX group outlives its leader and can be stopped after EOF.
       if (process.platform === 'win32') stopTree(child);
@@ -195,19 +201,32 @@ export async function openTransport({ agent, cwd, bin, env, onExit, signal }) {
       onExit(message);
       void stop();
     }
-    child.once('exit', () => fail('Agent exited unexpectedly.'));
+    child.once('exit', async () => {
+      exited = true;
+      if (closed) return;
+      // A final diagnostic may still be in stdout. Descendants can keep
+      // the pipe open after the launcher exits, so bound the drain.
+      await Promise.race([ended, delay(200, undefined, { ref: false })]);
+      fail('Agent exited unexpectedly.');
+    });
     child.stdin.on('error', () => fail('Agent input closed.'));
     child.stderr.resume();
     let buffer = '';
+    let bytes = 0;
     child.stdout.setEncoding('utf8').on('data', (part) => {
       if (closed) return;
-      buffer += part;
-      if (buffer.length > 4 * 1024 * 1024)
-        return fail('Agent frame too large.');
-      let end;
-      while ((end = buffer.indexOf('\n')) >= 0) {
-        const line = buffer.slice(0, end).trim();
-        buffer = buffer.slice(end + 1);
+      let start = 0;
+      while (start < part.length) {
+        const end = part.indexOf('\n', start);
+        const segment = end < 0 ? part.slice(start) : part.slice(start, end);
+        bytes += Buffer.byteLength(segment);
+        if (bytes > 4 * 1024 * 1024) return fail('Agent frame too large.');
+        buffer += segment;
+        if (end < 0) return;
+        const line = buffer.trim();
+        buffer = '';
+        bytes = 0;
+        start = end + 1;
         if (!line) continue;
         try {
           client.receive(JSON.parse(line));
@@ -223,19 +242,23 @@ export async function openTransport({ agent, cwd, bin, env, onExit, signal }) {
     try {
       if (signal?.aborted) throw new Error('Session stopped at startup.');
       await client.start();
-      if (closed) throw new Error('Agent exited at startup.');
+      if (closed || exited) throw new Error('Agent exited at startup.');
     } catch (error) {
       await stop();
       throw error;
     } finally {
       clearTimeout(timer);
     }
+    function checkInput(/** @type {string} */ prompt) {
+      if (closed || exited) throw new Error('Session closed.');
+      if (scrubSecrets(prompt, execution.secrets) !== prompt)
+        throw new Error('Refused sensitive input.');
+    }
     return {
       stop,
+      checkInput,
       async turn(/** @type {string} */ prompt) {
-        if (closed) throw new Error('Session closed.');
-        if (scrubSecrets(prompt, execution.secrets) !== prompt)
-          throw new Error('Refused sensitive input.');
+        checkInput(prompt);
         const answer = await client.turn(prompt);
         return scrubSecrets(answer, execution.secrets);
       },

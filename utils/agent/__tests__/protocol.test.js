@@ -17,6 +17,7 @@ describe('live agent protocols', () => {
         const answer = c.turn(prompt);
         expect(c.next().message.content).toEqual(prompt);
         c.receive({ type: 'assistant', content: 'internal' });
+        c.receive({ method: 'tool', id: 17 });
         c.receive({ event: 'step_update', step_update: { step_type: 'tool' } });
         c.receive(
           agent === 'agy'
@@ -72,12 +73,28 @@ describe('live agent protocols', () => {
     expect(c.next().method).toBe('initialize');
     c.receive({ id: 1, result: {} });
     expect(c.next().method).toBe('initialized');
+    expect(c.next().method).toBe('config/read');
+    c.receive({
+      id: 2,
+      result: {
+        config: {
+          mcp_servers: {
+            example: { enabled: true },
+            other: { enabled: false },
+          },
+        },
+      },
+    });
     expect(c.next().params).toMatchObject({
+      config: {
+        'mcp_servers.example.enabled': false,
+        'mcp_servers.other.enabled': false,
+      },
       sandbox: 'read-only',
       approvalPolicy: 'never',
       ephemeral: true,
     });
-    c.receive({ id: 2, result: { thread: { id: 'thread' } } });
+    c.receive({ id: 3, result: { thread: { id: 'thread' } } });
     await started;
     for (const turnId of ['a', 'b']) {
       const answer = c.turn('next');
@@ -131,6 +148,26 @@ describe('live agent protocols', () => {
   });
 });
 
+test.each([true, [], { mcp_servers: null }])(
+  'Codex refuses an unreadable effective configuration %#',
+  async (config) => {
+    const c = setup('codex');
+    const ready = c.start();
+    c.receive({ id: 1, result: {} });
+    c.receive({ id: 2, result: { config } });
+    await expect(ready).rejects.toThrow(/MCP/);
+  }
+);
+
+test('Codex rejects a malformed MCP configuration before starting the live thread', async () => {
+  const c = setup('codex');
+  const ready = c.start();
+  c.receive({ id: 1, result: {} });
+  c.receive({ id: 2, result: { config: { mcp_servers: { 'bad.name': {} } } } });
+  await expect(ready).rejects.toThrow(/MCP/);
+  expect(c.sent.map((frame) => frame.method)).not.toContain('thread/start');
+});
+
 test('a rejected setup and a missing turn id fail promptly', async () => {
   const refused = setup('dsh');
   const start = refused.start();
@@ -139,14 +176,15 @@ test('a rejected setup and a missing turn id fail promptly', async () => {
   const c = setup('codex');
   const ready = c.start();
   c.receive({ id: 1, result: {} });
-  c.receive({ id: 2, result: { thread: { id: 'one' } } });
+  c.receive({ id: 2, result: { config: {} } });
+  c.receive({ id: 3, result: { thread: { id: 'one' } } });
   await ready;
   c.receive(null);
   c.receive({ method: 'unused' });
   c.receive({ method: 'item/commandExecution/requestApproval', id: 5 });
   expect(c.sent.at(-1).error).toBeTruthy();
   const turn = c.turn('message');
-  c.receive({ id: 3, result: {} });
+  c.receive({ id: 4, result: {} });
   await expect(turn).rejects.toThrow(/turn id/);
 });
 test('ACP rejects a malformed text chunk instead of returning the word undefined', async () => {
@@ -183,7 +221,7 @@ test('ACP rejects an excessively large streamed reply', async () => {
       sessionId: 'session',
       update: {
         sessionUpdate: 'agent_message_chunk',
-        content: { type: 'text', text: 'x'.repeat(65537) },
+        content: { type: 'text', text: 'あ'.repeat(21846) },
       },
     },
   });

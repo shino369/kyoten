@@ -26,6 +26,21 @@ afterAll(() => {
     fs.rmSync(d, { recursive: true, force: true, maxRetries: 3 });
 });
 
+test.runIf(process.platform !== 'win32')(
+  'only a private short XDG directory is used for Unix sockets',
+  () => {
+    const runtime = fs.mkdtempSync('/tmp/live-');
+    vi.stubEnv('XDG_RUNTIME_DIR', runtime);
+    try {
+      expect(path.dirname(directory(root, null))).toBe(runtime);
+      fs.chmodSync(runtime, 0o755);
+      expect(path.dirname(directory(root, null))).toBe('/tmp');
+    } finally {
+      vi.unstubAllEnvs();
+      fs.rmSync(runtime, { recursive: true, force: true });
+    }
+  }
+);
 test('changing TEMP does not split a task into two registries', () => {
   vi.spyOn(os, 'tmpdir').mockReturnValue(root);
   expect(directory(root, null)).toBe(dir);
@@ -113,7 +128,7 @@ test('disconnected workers return a visible error', async () => {
   ).rejects.toThrow(/disconnected/);
   lease.release();
 });
-test.each(['invalid', 'oversized', 'split'])(
+test.each(['invalid', 'oversized', 'split', 'unicode', 'trailing'])(
   'local framed IPC handles %s packets',
   async (kind) => {
     const socket = endpoint(dir, randomUUID());
@@ -121,6 +136,8 @@ test.each(['invalid', 'oversized', 'split'])(
       conn.on('error', () => {});
       if (kind === 'invalid') conn.end('oops\n');
       else if (kind === 'oversized') conn.end('x'.repeat(20));
+      else if (kind === 'unicode') conn.end('"あああああ"\n');
+      else if (kind === 'trailing') conn.end('{"ok":1}\nmore');
       else {
         conn.write('{"ok":');
         setTimeout(() => conn.end('1}\n'), 10);
@@ -132,8 +149,10 @@ test.each(['invalid', 'oversized', 'split'])(
     const client = net.createConnection(socket);
     try {
       const frame = readFrame(client, 16);
-      if (kind === 'split') expect(await frame).toEqual({ ok: 1 });
-      else await expect(frame).rejects.toThrow(/disconnected/);
+      if (kind === 'split' || kind === 'trailing') {
+        expect(await frame).toEqual({ ok: 1 });
+        expect(client.timeout).toBe(0);
+      } else await expect(frame).rejects.toThrow(/disconnected/);
     } finally {
       client.destroy();
       server.close();

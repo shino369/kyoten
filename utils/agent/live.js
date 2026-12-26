@@ -60,6 +60,7 @@ export async function live(argv, d) {
   };
   if (
     !isLive(command) ||
+    (values.task !== undefined && !values.task.trim()) ||
     Object.keys(values).some(
       (k) => !['task', 'json', ...COMMANDS[command]].includes(k)
     )
@@ -71,7 +72,7 @@ export async function live(argv, d) {
   });
   const task =
     values.task !== undefined
-      ? resolveTaskName(d.rootDir, values.task)
+      ? resolveTaskName(d.rootDir, values.task, identity)
       : currentTask(d.rootDir, identity);
   const dir = directory(d.rootDir, task);
   const agent = sessionHarness(d.env) ?? 'terminal';

@@ -447,6 +447,13 @@ A custom `--bin` must implement the same protocol and restrictions. Messages tra
 stdin. Native executables receive separate arguments. Windows `.cmd` and `.bat` shims use
 the system `cmd.exe` with checked, quoted arguments, ignoring custom `ComSpec` settings.
 
+Live Codex disables browser, app, plugin and delegation features and disables configured
+MCP servers on the new thread. DSH uses an ACP profile overlay that blocks MCP tool
+calls and runs recognized tool requests through kyoten's workspace guard. Both still
+require trusted profiles. Read-only sandboxing limits writes and can allow reads outside
+the project. Keep sensitive files inaccessible to the provider account. An input rejected
+by the worker before delivery consumes no turn and leaves the other messages queued.
+
 Startup launches a process, while authentication and quota are sometimes
 checked only on the first turn. Managed workers have no write option. They drop parent
 session identifiers and disable kyoten memory hooks. Messages can still reach the model
@@ -479,7 +486,8 @@ hostile processes running as the same user.
 
 Kyoten keeps messages in worker memory. Windows uses a named pipe with a private
 descriptor under the user's AppData directory. Other systems use a Unix socket
-in a private temporary directory. A starting session appears in the listing and
+in a private directory under a short, user-owned `XDG_RUNTIME_DIR` or `/tmp`.
+Use the same runtime directory across terminals. A starting session appears in the listing and
 can be stopped before the harness finishes its handshake.
 Each worker accepts up to 20 messages by default, queues at most 16 and limits each
 message to 64 KiB. Use `--max-turns`, `--timeout-min` and `--idle-min` at startup

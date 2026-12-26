@@ -5,7 +5,7 @@ import { containsSecret } from '../redact.js';
  * @typedef {{op:string,caller:string,text?:string,id?:string}} Request
  * @typedef {{id:string,from:string,text:string,state:string,answer?:string,timer:NodeJS.Timeout,deadline:number}} Message
  * @typedef {{name:string,agent:string,owner:string,limit:number,idleMs:number,timeoutMs:number}} SessionConfig
- * @typedef {{turn:(text:string)=>Promise<string>,stop:()=>Promise<void>}} Transport
+ * @typedef {{checkInput?:(text:string)=>void,turn:(text:string)=>Promise<string>,stop:()=>Promise<void>}} Transport
  */
 
 /** @param {unknown} text @returns {string} */
@@ -91,6 +91,13 @@ export function createSession({
     expireDue();
     const next = pending()[0];
     if (!next) return;
+    // A preceding reply can arrive while an exited provider drains stdout.
+    // Keep undeliverable queued turns out of the delivered/unknown state.
+    try {
+      transport.checkInput?.(next.text);
+    } catch {
+      return fail();
+    }
     active = next;
     turns++;
     next.state = 'delivered';
@@ -144,6 +151,7 @@ export function createSession({
       if (messages.size >= limit) throw new Error('Turn limit reached.');
       if (pending().length >= 16) throw new Error('Inbox full.');
       const body = messageText(text);
+      transport?.checkInput?.(body);
       const key = randomUUID();
       /** @type {Message} */
       const msg = {

@@ -11,13 +11,35 @@ import { writePrivate } from '../kyoten/dscc.js';
 export const digest = (value) =>
   createHash('sha256').update(value).digest('hex').slice(0, 24);
 
+// Do not depend on a terminal's TMPDIR. A private XDG runtime directory
+// can also prevent another user reserving our predictable /tmp path.
+function unixBase() {
+  const dir = process.env.XDG_RUNTIME_DIR;
+  if (
+    dir &&
+    path.isAbsolute(dir) &&
+    Buffer.byteLength(
+      path.join(dir, 'kyoten-live-' + '0'.repeat(24), '0'.repeat(36) + '.sock')
+    ) < 100
+  ) {
+    const stat = fs.lstatSync(dir, { throwIfNoEntry: false });
+    if (
+      stat?.isDirectory() &&
+      stat.uid === process.getuid?.() &&
+      !(stat.mode & 0o077)
+    )
+      return dir;
+  }
+  return '/tmp';
+}
+
 /** @param {string} root @param {string|null} task */
 export function directory(root, task) {
   // Keep the Unix socket pathname below the platform limit, including on macOS.
   const base =
     process.platform === 'win32'
       ? path.join(os.homedir(), 'AppData', 'Local', 'kyoten', 'run')
-      : '/tmp';
+      : unixBase();
   const scope = digest(
     JSON.stringify([os.homedir(), fs.realpathSync.native(root), task])
   );
@@ -140,21 +162,27 @@ export function list(dir) {
 export function readFrame(socket, max) {
   return new Promise((resolve, reject) => {
     let data = '';
+    let bytes = 0;
     const failed = () =>
       reject(
         new Error(
           'Live session disconnected. Outcome unknown. Check agent sessions before retrying.'
         )
       );
-    socket.setTimeout(8000, () => socket.destroy());
+    const timeout = () => socket.destroy();
+    socket.setTimeout(8000, timeout);
     socket.once('error', failed);
     socket.once('close', failed);
     socket.setEncoding('utf8');
     socket.on('data', (part) => {
-      data += part;
-      if (data.length > max) return socket.destroy();
-      if (!data.endsWith('\n')) return;
+      const end = part.indexOf('\n');
+      const chunk = end < 0 ? part : part.slice(0, end + 1);
+      bytes += Buffer.byteLength(chunk);
+      if (bytes > max) return socket.destroy();
+      data += chunk;
+      if (end < 0) return;
       socket.pause();
+      socket.setTimeout(0, timeout);
       try {
         resolve(JSON.parse(data));
       } catch {

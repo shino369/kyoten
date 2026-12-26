@@ -1,4 +1,10 @@
 # The live ACP worker never inherits a workspace-write profile.
+- insert:
+    - id: live-guard
+      name: './dsh-live.js'
+- id: acp
+  inject: [acpAppStartup, liveGuard]
+
 - id: sandbox-policy
   config:
     mode: read-only

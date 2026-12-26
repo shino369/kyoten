@@ -4,6 +4,7 @@ import path from 'node:path';
 import { vi } from 'vitest';
 import { openTransport, liveArgs, stopTree } from '../transport.js';
 import { agentChildEnv } from '../../loop/adapters.js';
+import { createSession } from '../session.js';
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'live-transports-'));
 afterAll(() =>
@@ -49,6 +50,73 @@ test('one child keeps turn history, drops parent identity and redacts output', a
     await agent.stop();
   }
 });
+test('dscc rejects worker-only credentials before enqueue and keeps good turns and provider identity', async () => {
+  const profile = path.join(root, 'synthetic-profile');
+  fs.writeFileSync(
+    profile,
+    'ANTHROPIC_BASE_URL=https://example.invalid/anthropic\nANTHROPIC_AUTH_TOKEN=fixture-worker-value\n'
+  );
+  fs.writeFileSync(
+    path.join(root, 'dscc.cjs'),
+    `
+    const e = process.env;
+    if (e.ANTHROPIC_API_KEY || e.CLAUDE_CODE_OAUTH_TOKEN || e.TASK_AGENT !== 'dscc' ||
+        e.KYOTEN_AGENT !== 'dscc' || e.ANTHROPIC_AUTH_TOKEN !== 'fixture-worker-value') process.exit(1);
+    require('node:readline').createInterface({input:process.stdin}).on('line', l => {
+      console.log(JSON.stringify({type:'result',subtype:'success',
+        result:JSON.parse(l).message.content + ' ' + e.ANTHROPIC_AUTH_TOKEN}));
+    });`
+  );
+  const transport = await openTransport({
+    agent: 'dscc',
+    bin: 'node dscc.cjs',
+    cwd: root,
+    onExit: vi.fn(),
+    env: {
+      ...process.env,
+      DSCC_PROFILE: profile,
+      ANTHROPIC_API_KEY: 'stub-inherited',
+      CLAUDE_CODE_OAUTH_TOKEN: 'stub-inherited',
+    },
+  });
+  const session = createSession({
+    name: 'dscc',
+    agent: 'dscc',
+    owner: 'owner',
+    limit: 2,
+    idleMs: 10000,
+    timeoutMs: 5000,
+    transport,
+    expire: vi.fn(),
+  });
+  const send = (/** @type {string} */ text) =>
+    session.handle({ op: 'send', caller: 'owner', text });
+  try {
+    const first = send('first');
+    expect(() => send('fixture-worker-value')).toThrow(/sensitive/);
+    const second = send('second');
+    for (const [id, prefix] of [
+      [first.id, 'first'],
+      [second.id, 'second'],
+    ]) {
+      await vi.waitFor(
+        () => {
+          const result = session.handle({ op: 'result', caller: 'owner', id });
+          expect(result.answer).toContain(prefix);
+          expect(result.answer).not.toContain('fixture-worker-value');
+        },
+        { timeout: 4000 }
+      );
+    }
+    expect(session.handle({ op: 'status', caller: 'owner' })).toMatchObject({
+      turns: 2,
+      status: 'exhausted',
+    });
+  } finally {
+    await session.close();
+  }
+});
+
 test('read-only launches constrain tools and do not pass through session identifiers', () => {
   const env = agentChildEnv('codex', {
     codex_thread_id: 'parent',
@@ -62,12 +130,42 @@ test('read-only launches constrain tools and do not pass through session identif
     expect.arrayContaining(['plan', '--strict-mcp-config', 'Read,Glob,Grep'])
   );
   expect(liveArgs('codex', '')).toEqual(
-    expect.arrayContaining(['sandbox_mode=read-only', 'approval_policy=never'])
+    expect.arrayContaining([
+      'sandbox_mode=read-only',
+      'approval_policy=never',
+      'apps',
+      'browser_use',
+      'hooks',
+      'in_app_browser',
+      'multi_agent_v2',
+      'plugins',
+      'skill_mcp_dependency_install',
+    ])
   );
   expect(() => liveArgs('bogus', '')).toThrow(/Unsupported/);
   const acp = liveArgs('dsh', '');
   expect(acp.slice(0, 3)).toEqual(['--profile', 'acp', '--patch']);
   expect(fs.readFileSync(acp[3], 'utf8')).toMatch(/mode: read-only/);
+});
+
+test('DSH loads the live guard before ACP and denies MCP and protected reads', async () => {
+  const patch = fs.readFileSync(liveArgs('dsh', '')[3], 'utf8');
+  expect(patch).toContain('./dsh-live.js');
+  expect(patch).toContain('acpAppStartup, liveGuard');
+  const { apply } = await import('../dsh-live.js');
+  const guard = vi.fn(),
+    provide = vi.fn();
+  apply({ tools: { guard }, provide });
+  expect(provide).toHaveBeenCalledWith('liveGuard', true);
+  const check = guard.mock.calls[0][0];
+  expect(check({ name: 'mcp__example__update' })).toBeTruthy();
+  expect(check({ name: 'list_mcp_resources' })).toBeTruthy();
+  expect(
+    check({ name: 'read', arguments: { file_path: 'secrets/example.txt' } })
+  ).toBeTruthy();
+  expect(
+    check({ name: 'read', arguments: { file_path: 'README.md' } })
+  ).toBeUndefined();
 });
 
 test('a child exiting mid-turn fails without returning stderr or replaying the prompt', async () => {

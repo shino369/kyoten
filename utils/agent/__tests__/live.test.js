@@ -5,6 +5,7 @@ import net from 'node:net';
 import { once, EventEmitter } from 'node:events';
 import { vi } from 'vitest';
 import { live } from '../live.js';
+import { main } from '../cli.js';
 import {
   claim,
   directory,
@@ -189,6 +190,77 @@ test('startup is queryable, rejects messages, and cleans up a transport that fin
   expect(list(dir)).toHaveLength(0);
 });
 
+test('losing the starter during the handshake aborts the provider and releases its name', async () => {
+  const dir = directory(root, null);
+  const parent = new AbortController();
+  const opened = new EventEmitter();
+  const opening = once(opened, 'ready');
+  const worker = serve(
+    {
+      name: 'interrupted',
+      agent: 'codex',
+      owner: 'x',
+      cwd: root,
+      dir,
+      attached: false,
+      limit: 2,
+      idleMs: 3000,
+      timeoutMs: 1000,
+    },
+    async ({ signal }) => {
+      opened.emit('ready');
+      await once(/** @type {AbortSignal} */ (signal), 'abort');
+      throw new Error('aborted startup');
+    },
+    parent.signal
+  );
+  await opening;
+  parent.abort();
+  await expect(worker).rejects.toThrow(/aborted startup/);
+  expect(list(dir)).toEqual([]);
+});
+
+test('a client holding its write side open cannot keep a completed IPC request alive', async () => {
+  const dir = directory(root, null);
+  const create = vi.spyOn(net, 'createServer');
+  const host = await serve({
+    name: 'slot',
+    owner: 'a',
+    agent: 'terminal',
+    attached: true,
+    cwd: root,
+    dir,
+    limit: 2,
+    idleMs: 5000,
+    timeoutMs: 2000,
+  });
+  const server = create.mock.results[0].value;
+  create.mockRestore();
+  const { id, key } = JSON.parse(
+    fs.readFileSync(path.join(dir, 'slot.json'), 'utf8')
+  );
+  const client = new net.Socket({ allowHalfOpen: true });
+  try {
+    const connected = once(server, 'connection');
+    client.connect(endpoint(dir, id));
+    const [peer] = await connected;
+    let writeTimeout = 0;
+    peer.once('finish', () => {
+      writeTimeout = peer.timeout;
+    });
+    const reply = readFrame(client, 1024);
+    client.write(
+      JSON.stringify({ key, request: { op: 'status', caller: 'a' } }) + '\n'
+    );
+    expect((await reply).value.mode).toBe('attached');
+    await vi.waitFor(() => expect(peer.destroyed).toBe(true));
+    expect(writeTimeout).toBe(8000);
+  } finally {
+    client.destroy();
+    await host.close();
+  }
+});
+
 test('a wrong endpoint key cannot stop an active worker', async () => {
   const dir = directory(root, null);
   const host = await serve({
@@ -298,6 +370,28 @@ test('background start, send, wait, list and stop work across separate clients',
     /session/i
   );
 }, 30000);
+
+test('help tokens after -- are literal messages and replies', async () => {
+  await run(['attach', 'sam']);
+  const deps = {
+    rootDir: root,
+    env: { ...process.env, TASK_SESSION: 'owner' },
+    log: vi.fn(),
+  };
+  await main({ argv: ['send', 'sam', '--', '--help'], deps });
+  const { messages } = await run(['inbox', 'sam']);
+  expect(messages[0]?.text).toBe('--help');
+  await main({ argv: ['reply', 'sam', messages[0].id, '--', '-h'], deps });
+  expect(await run(['wait', 'sam', messages[0].id])).toMatchObject({
+    answer: '-h',
+  });
+});
+
+test('an explicitly empty task cannot fall back to a different session', async () => {
+  await expect(run(['sessions', '--task', ''])).rejects.toThrow(
+    /Invalid arguments/
+  );
+});
 
 test('attached mailbox is scoped to workspace, task, owner, sender and exact receipt', async () => {
   const sub = path.join(root, 'tasks', 'other-261226');
