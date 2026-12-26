@@ -26,7 +26,9 @@ import { PROFILE_FILE, initLocal, renderStored } from '../render.js';
 import { listSnapshots } from '../snapshot.js';
 import {
   addNote,
+  deleteNote,
   loadNotes,
+  mergeSyncedOps,
   memoryDir,
   setPinned,
   updateNote,
@@ -122,6 +124,136 @@ function seed(side, agent) {
 }
 
 describe('countOps and readConsolidated', () => {
+  test('a generated profile belongs to the local full device and survives a mode change without being copied', () => {
+    const sync = path.join(dir, 'sync');
+    fs.mkdirSync(sync, { recursive: true });
+    const bind = (/** @type {string} */ deviceId, mode = 'full') =>
+      fs.writeFileSync(
+        path.join(sync, 'config.json'),
+        JSON.stringify({ deviceId, mode })
+      );
+    bind('aaaa1111');
+    add({ scope: 'user', type: 'preference', text: 'Prefers Japanese.' });
+    const runAgent = agentReturning({ profile: ['Uses the local compiler.'] });
+    consolidate(deps({ runAgent }));
+    expect(renderStored(root).block).toContain('Uses the local compiler.');
+    const profile = path.join(dir, PROFILE_FILE);
+    fs.writeFileSync(
+      profile,
+      fs.readFileSync(profile, 'utf8').replace(/\r?\n/g, '\r\n')
+    );
+    expect(renderStored(root).block).toContain('Uses the local compiler.');
+    expect(consolidate(deps({ dryRun: true })).prompt).not.toContain(
+      'kyoten-device'
+    );
+    bind('bbbb2222');
+    expect(renderStored(root).block).not.toContain('Uses the local compiler.');
+    expect(consolidate(deps({ dryRun: true })).prompt).not.toContain(
+      'Uses the local compiler.'
+    );
+    expect(renderStored(root).block).toContain('Prefers Japanese.');
+    const before = fs.readFileSync(path.join(dir, PROFILE_FILE), 'utf8');
+    const flip = () => {
+      bind('bbbb2222', 'receive');
+      return agentReturning({ profile: ['Changed.'] })();
+    };
+    expect(consolidate(deps({ runAgent: flip })).status).toBe('profile-only');
+    expect(fs.readFileSync(path.join(dir, PROFILE_FILE), 'utf8')).toBe(before);
+  });
+
+  test('receive refuses a merge before copying metadata into a local keeper', () => {
+    const sync = path.join(dir, 'sync');
+    fs.mkdirSync(sync, { recursive: true });
+    fs.writeFileSync(
+      path.join(sync, 'config.json'),
+      JSON.stringify({ deviceId: 'aaaa1111', mode: 'receive' })
+    );
+    const keeper = add({ scope: 'user', text: 'Local keeper.' });
+    const id = 'm-bbbb-1';
+    const sourceText = 'Received note.';
+    expect(
+      mergeSyncedOps(dir, [
+        {
+          op: 'add',
+          device: 'bbbb2222',
+          opId: 'bbbb2222-a',
+          at: NOW.toISOString(),
+          note: {
+            id,
+            scope: 'user',
+            type: 'fact',
+            text: sourceText,
+            tags: ['unique'],
+          },
+        },
+      ]).applied
+    ).toBe(1);
+    const before = loadNotes(dir).notes;
+    expect(() =>
+      deleteNote(dir, id, 'Merged.', {
+        source: { via: 'consolidate' },
+        merge: { keeper, sourceText },
+      })
+    ).toThrow(/receive-only/);
+    expect(loadNotes(dir).notes).toEqual(before);
+  });
+
+  test('receive renders active user facts without sending a mixed profile or editing remote notes', () => {
+    const sync = path.join(dir, 'sync');
+    fs.mkdirSync(sync, { recursive: true });
+    fs.writeFileSync(
+      path.join(sync, 'config.json'),
+      JSON.stringify({ deviceId: 'aaaa1111', mode: 'receive' })
+    );
+    const profile = path.join(dir, PROFILE_FILE);
+    fs.writeFileSync(profile, '- Old computer only.');
+    add({ text: 'Local compiler is in the east office.' });
+    const id = 'm-bbbb-1';
+    const op = {
+      op: 'add',
+      device: 'bbbb2222',
+      opId: 'bbbb2222-a',
+      at: NOW.toISOString(),
+      note: {
+        id,
+        scope: 'user',
+        type: 'preference',
+        text: 'Prefers short examples.',
+      },
+    };
+    expect(mergeSyncedOps(dir, [op]).applied).toBe(1);
+    const runAgent = agentReturning({ profile: [], ops: [] });
+    const before = countOps(dir);
+    for (const options of [{}, { force: true }, { dryRun: true }]) {
+      expect(consolidateLocked(deps({ runAgent, ...options }))).toMatchObject({
+        status: 'profile-only',
+      });
+    }
+    expect(runAgent).not.toHaveBeenCalled();
+    expect(countOps(dir)).toBe(before);
+    expect(readConsolidated(dir)).toBeNull();
+    expect(fs.readFileSync(profile, 'utf8')).toBe('- Old computer only.');
+    expect(renderStored(root).block).toContain('Prefers short examples.');
+    expect(renderStored(root).block).not.toMatch(/Old computer|compiler/);
+    expect(() => updateNote(dir, id, { text: 'New text.' })).toThrow(
+      /receive-only/
+    );
+    expect(() =>
+      add({
+        scope: 'user',
+        type: 'preference',
+        text: 'Prefers short examples.',
+        pinned: true,
+      })
+    ).toThrow(/receive-only/);
+    expect(
+      mergeSyncedOps(dir, [
+        { ...op, op: 'delete', id, opId: 'bbbb2222-b', why: 'Retired.' },
+      ]).applied
+    ).toBe(1);
+    expect(renderStored(root).block).not.toContain('Prefers short examples.');
+  });
+
   test('should count the log lines, and read no state before a first run', () => {
     expect(countOps(dir)).toBe(0);
     seed();
@@ -1042,6 +1174,32 @@ describe('consolidate', () => {
     expect(fs.existsSync(path.join(dir, PROFILE_FILE))).toBe(false);
     expect(readConsolidated(dir)).toBeNull();
     expect(readJournal(dir).at(-1)?.status).toBe('off');
+  });
+
+  test('switching to receive during Codex preflight cancels even forced dispatch', () => {
+    seed();
+    const sync = path.join(dir, 'sync');
+    fs.mkdirSync(sync, { recursive: true });
+    const mode = (/** @type {string} */ mode) =>
+      fs.writeFileSync(
+        path.join(sync, 'config.json'),
+        JSON.stringify({ mode, deviceId: 'aaaa1111' })
+      );
+    mode('full');
+    const runAgent = vi.fn(() => {
+      mode('receive');
+      return {
+        code: 0,
+        signal: null,
+        output: '',
+        stdout:
+          'No MCP servers configured yet. Try `codex mcp add my-tool -- my-command`.\n',
+        durationMs: 2,
+      };
+    });
+    consolidate(deps({ agent: 'codex', force: true, runAgent }));
+    expect(runAgent).toHaveBeenCalledTimes(1);
+    expect(readConsolidated(dir)).toBeNull();
   });
 
   test('should stop before sending notes when saving is turned off during the Codex probe', () => {

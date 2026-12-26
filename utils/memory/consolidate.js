@@ -39,7 +39,12 @@ import {
   runSide,
   tryLock,
 } from './queue.js';
-import { PROFILE_FILE, renderStored } from './render.js';
+import {
+  readLocalProfile,
+  renderStored,
+  userProfileLines,
+  writeLocalProfile,
+} from './render.js';
 import { takeSnapshot } from './snapshot.js';
 import { namesRepo, repoName } from './repo.js';
 import {
@@ -511,7 +516,7 @@ function foreignSides(dir, side, noteOps, shown) {
  * @returns {string[]}
  */
 function currentProfile(dir) {
-  const raw = readIfExists(path.join(dir, PROFILE_FILE)) ?? '';
+  const raw = readLocalProfile(dir) ?? '';
   /** @type {string[]} */
   const lines = [];
   for (const line of raw.split('\n')) {
@@ -595,6 +600,15 @@ export function consolidate(deps) {
   const now = deps.now();
   const at = now.toISOString();
   const base = { at, job: 'consolidation', session: 'consolidation' };
+  // Receivers derive their view at render time. Even a forced manual run
+  // must not dispatch a model, edit notes or advance the shared schedule.
+  if (readSyncMode(deps.rootDir) === 'receive') {
+    return {
+      ...base,
+      status: 'profile-only',
+      profile: userProfileLines(loadNotes(dir).notes).length,
+    };
+  }
   const config = readConfig(dir);
   const session = sessionFromEnv(deps.env);
   // The session's own agent, unless --agent or --extract-agent assigns one:
@@ -675,8 +689,17 @@ export function consolidate(deps) {
   });
   const result = callAgent(deps, command, prompt, {
     job: 'consolidation',
-    cancel: () => !deps.force && Boolean(savingOff(readConfig(dir), session)),
+    cancel: () =>
+      readSyncMode(deps.rootDir) === 'receive' ||
+      (!deps.force && Boolean(savingOff(readConfig(dir), session))),
   });
+  if (readSyncMode(deps.rootDir) === 'receive') {
+    return {
+      ...base,
+      status: 'profile-only',
+      profile: userProfileLines(loadNotes(dir).notes).length,
+    };
+  }
   if (result.cancelled) {
     const run = { ...base, status: 'off', agent, model, side };
     appendJournal(dir, run);
@@ -724,14 +747,7 @@ export function consolidate(deps) {
     ? takeSnapshot(deps.rootDir, { reason: 'consolidate', now }).id
     : null;
   const { changes, errors } = applyOps(dir, checked.apply, { now, source });
-  if (hasProfile) {
-    writeFileAtomic(
-      path.join(dir, PROFILE_FILE),
-      profile.lines.map((line) => `- ${line}\n`).join('')
-    );
-  } else if (clearProfile) {
-    writeFileAtomic(path.join(dir, PROFILE_FILE), '');
-  }
+  if (hasProfile || clearProfile) writeLocalProfile(dir, profile.lines);
   appendInbox(
     dir,
     checked.quarantined.map((held) => ({ at, job: 'consolidation', ...held }))

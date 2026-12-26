@@ -535,6 +535,106 @@ test('the language guard CLI blocks a reply in the wrong language once', () => {
   expect(String(broken.stdout)).toBe('');
 });
 
+test('a late receiver gets its first profile without running a model or rewriting notes', () => {
+  const vault = path.join(tmp, 'memory-vault.git');
+  must('git', ['init', '--bare', '-b', 'main', vault]);
+  const owner = path.join(tmp, 'memory-owner');
+  const receiver = path.join(tmp, 'memory-receiver');
+  for (const cwd of [owner, receiver]) {
+    kyoten(['init', '--no-setup', '--memory', 'on'], {
+      env: { KYOTEN_HOME: cwd },
+    });
+    fs.symlinkSync(
+      path.join(ROOT, 'node_modules'),
+      path.join(cwd, 'node_modules'),
+      'junction'
+    );
+    must('pnpm', ['memory', 'init'], { cwd });
+  }
+  const setup = must(
+    'pnpm',
+    [
+      'sync',
+      'init',
+      '--vault',
+      vault,
+      '--bootstrap',
+      '--mode',
+      'full',
+      '--name',
+      'owner',
+    ],
+    { cwd: owner }
+  );
+  const fingerprint = /Root key fingerprint: ([0-9a-f]+)/.exec(setup)?.[1];
+  expect(fingerprint).toBeTruthy();
+  must(
+    'pnpm',
+    [
+      'memory',
+      'add',
+      'Prefers short examples.',
+      '--scope',
+      'user',
+      '--type',
+      'preference',
+    ],
+    { cwd: owner }
+  );
+  must('pnpm', ['sync', 'push', '--yes'], { cwd: owner });
+  must(
+    'pnpm',
+    [
+      'sync',
+      'init',
+      '--vault',
+      vault,
+      '--name',
+      'work',
+      '--root-fingerprint',
+      fingerprint ?? '',
+      '--mode',
+      'receive',
+    ],
+    { cwd: receiver }
+  );
+  must(
+    'pnpm',
+    [
+      'sync',
+      'device',
+      'add',
+      '--pubkey',
+      path.join(receiver, 'memory', 'sync', 'device-pub.json'),
+      '--with-current',
+    ],
+    { cwd: owner }
+  );
+  expect(must('pnpm', ['sync', 'pull'], { cwd: receiver })).toContain(
+    'Applied 1 op(s)'
+  );
+  const log = path.join(receiver, 'memory', 'log.jsonl');
+  const before = fs.readFileSync(log, 'utf8');
+  expect(
+    must('pnpm', ['memory', 'consolidate', '--force'], { cwd: receiver })
+  ).toContain('Receive-only profile');
+  expect(fs.readFileSync(log, 'utf8')).toBe(before);
+  const session = must(
+    process.execPath,
+    [path.join(receiver, 'utils', 'memory', 'hook.js'), '--harness', 'codex'],
+    {
+      cwd: receiver,
+      input: JSON.stringify({
+        hook_event_name: 'SessionStart',
+        session_id: 'e2e-seed',
+        source: 'startup',
+        cwd: receiver,
+      }),
+    }
+  );
+  expect(session).toContain('Prefers short examples.');
+});
+
 test('a per-agent persona reaches only the SessionStart hook of its own harness', () => {
   const other = path.join(tmp, 'persona-home');
   const env = { KYOTEN_HOME: other };

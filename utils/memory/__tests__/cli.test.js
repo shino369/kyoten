@@ -953,7 +953,7 @@ describe('consolidate and undo', () => {
     expect(() => run(['consolidate'])).toThrow(/Fix: pnpm memory init/);
   });
 
-  test('should warn on manual consolidate in receive mode or when last consolidation was recent, and still run', () => {
+  test('manual consolidation in receive mode uses the local profile view even when forced', () => {
     const syncRoot = path.join(dir, 'sync');
     fs.mkdirSync(syncRoot, { recursive: true });
     fs.writeFileSync(
@@ -971,11 +971,12 @@ describe('consolidate and undo', () => {
       })
     );
 
-    const res = run(['consolidate'], {
-      runAgent: agent({ profile: [], ops: [] }),
-    });
+    save({ scope: 'user', type: 'preference', text: 'Likes brief updates.' });
+    const runAgent = agent({ profile: [], ops: [] });
+    const res = run(['consolidate', '--force'], { runAgent });
     expect(res.code).toBe(0);
-    expect(res.out).toMatch(/receive-only sync mode.*stay on this machine/i);
+    expect(res.out).toMatch(/receive-only.*no model/i);
+    expect(runAgent).not.toHaveBeenCalled();
     expect(res.out).toMatch(/Last consolidation ran.*on home-pc/i);
   });
 

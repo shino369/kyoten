@@ -232,6 +232,7 @@ Extraction and consolidation
                                 or --force overrides once (--dry-run always previews without
                                 sending). --agent selects the CLI for a manual run (other
                                 harnesses cannot pass --agent agy)
+                                Receive mode derives a profile locally without editing notes.
   undo [--dry-run]              Revert the last extraction, consolidation, import, or persona
                                 compaction (notes saved since are kept)
 
@@ -433,7 +434,8 @@ Commands
   root export --out <file> [--passphrase-env <var> | --passphrase-stdin] [--json]
   root import --in <file> [--passphrase-env <var> | --passphrase-stdin] [--json]
   device list [--json]
-  device add --pubkey <file-or-json> [--name <name>] [--mode full|receive]
+  device add --pubkey <file-or-json> [--name <name>] [--mode full|receive] [--with-current]
+  device seed <device-id> [--dry-run] [--json]   Send current shared notes and settings
   device revoke <device-id>
   help
 

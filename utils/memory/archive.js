@@ -19,7 +19,12 @@ import fs from 'fs';
 import path from 'path';
 import { findSecrets } from '../redact.js';
 import { formatLocal } from '../task/markdown.js';
-import { TASKS_DIR, readIfExists, writeFileAtomic } from '../task/store.js';
+import {
+  TASKS_DIR,
+  readIfExists,
+  withLock,
+  writeFileAtomic,
+} from '../task/store.js';
 import { refreshAfterWrite } from './context.js';
 import {
   PERSONA_KEYS,
@@ -49,9 +54,11 @@ import {
   assertNoSecrets,
   findNearDuplicate,
   loadNotes,
+  localSyncDeviceId,
   memoryDir,
   normalizeInput,
   parseLog,
+  protectReceived,
   replay,
 } from './store.js';
 import { TarError, gunzipLimited, packTar, unpackTar } from './tar.js';
@@ -820,24 +827,52 @@ export function applyImport(
       (key) => `${MEMORY_DIR}/${agentPersonaFile(/** @type {any} */ (key))}`
     ),
   ];
-  const snapshot = storeChanges
-    ? takeSnapshot(rootDir, {
-        reason: 'import',
-        now,
-        detail,
-        importedPersonas: personas,
-        changedFiles,
-      }).id
-    : null;
+  const backup = () =>
+    storeChanges
+      ? takeSnapshot(rootDir, {
+          reason: 'import',
+          now,
+          detail,
+          importedPersonas: personas,
+          changedFiles,
+        }).id
+      : null;
   /** @type {string[]} */
   const warnings = [];
 
+  let snapshot;
   if (replace && plan.notes !== null) {
-    // The snapshot holds the old log; the caches belong to its ids.
-    fs.rmSync(path.join(dir, LOG_FILE), { force: true });
-    fs.rmSync(path.join(dir, CACHE_DIR), { recursive: true, force: true });
+    // Prepare a complete log away from live readers. addNote locks its own
+    // directory, so never call it on the live store under the same lock.
+    fs.mkdirSync(dir, { recursive: true });
+    const stage = fs.mkdtempSync(path.join(dir, 'import-'));
+    try {
+      const deviceId = localSyncDeviceId(dir);
+      for (const input of notes)
+        addNote(stage, input, { now, merge: false, deviceId });
+      const replacement = readIfExists(path.join(stage, LOG_FILE)) ?? '';
+      snapshot = withLock(
+        dir,
+        () => {
+          protectReceived(dir);
+          const saved = backup();
+          fs.rmSync(path.join(dir, CACHE_DIR), {
+            recursive: true,
+            force: true,
+            maxRetries: 3,
+          });
+          writeFileAtomic(path.join(dir, LOG_FILE), replacement);
+          return saved;
+        },
+        { label: 'Memory' }
+      );
+    } finally {
+      fs.rmSync(stage, { recursive: true, force: true, maxRetries: 3 });
+    }
+  } else {
+    snapshot = backup();
+    for (const input of notes) addNote(dir, input, { now, merge: false });
   }
-  for (const input of notes) addNote(dir, input, { now, merge: false });
   if (settings) {
     const before = storedPersona(dir);
     const written = writePersonalization(dir, settings.settings);

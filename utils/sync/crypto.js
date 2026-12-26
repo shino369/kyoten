@@ -32,6 +32,7 @@ const SCRYPT_MAXMEM = 67_108_864;
  * @property {string} fingerprint
  * @property {string} createdAt
  * @property {string | null} revokedAt
+ * @property {{ issuer: string, seq: number, lastHash: string }} [initialSnapshot] Root-signed enrollment checkpoint
  *
  * @typedef {object} DevicePrivateKeys
  * @property {string} ed25519PrivateKey

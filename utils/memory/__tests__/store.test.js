@@ -754,7 +754,7 @@ describe('memory store', () => {
     });
 
     test.each([
-      ['of another version', JSON.stringify({ version: 0 })],
+      ['of the previous replay version', JSON.stringify({ version: 2 })],
       ['that is corrupt', '{not json'],
     ])('should rebuild from a cache %s', (_label, content) => {
       addNote(dir, input());
@@ -764,7 +764,7 @@ describe('memory store', () => {
       const { notes } = loadNotes(dir);
 
       expect(notes.map((note) => note.id)).toEqual(['m1']);
-      expect(JSON.parse(fs.readFileSync(cacheFile(), 'utf-8')).version).toBe(1);
+      expect(JSON.parse(fs.readFileSync(cacheFile(), 'utf-8')).version).toBe(3);
     });
 
     test('should not cache a log that grew while it was read', () => {
@@ -1408,12 +1408,14 @@ describe('memory store', () => {
       expect(first.applied).toBe(1);
       expect(first.refused).toBe(2);
       expect(first.skipped).toBe(2);
+      expect(first.missing).toBe(1);
       expect(first.problems).toHaveLength(4);
 
       const second = mergeSyncedOps(dir, [validAdd], { now: LATER });
       expect(second).toEqual({
         applied: 0,
         skipped: 1,
+        missing: 0,
         refused: 0,
         problems: [],
       });
@@ -1725,6 +1727,82 @@ describe('memory store', () => {
       expect(() =>
         setPinned(dir, normal.id, true, { source: agentSrc })
       ).toThrow(/cannot pin/);
+    });
+
+    test.each(['unpin', 'pin'])(
+      'a delayed %s reconciles an archive between concurrent unpins',
+      (late) => {
+        const id = 'm-aaaa-1';
+        const event = (/** @type {number} */ month) => ({
+          at: new Date(Date.UTC(2025, month - 1, 1)).toISOString(),
+          opId: 'aaaa-' + month,
+        });
+        const add = {
+          ...event(1),
+          op: 'add',
+          note: { id, scope: 'user', type: 'fact', text: 'Fact.' },
+        };
+        const pin = { ...event(2), id, op: 'pin', pinned: true };
+        const early = { ...event(5), id, op: 'pin', pinned: false };
+        const archive = { ...event(6), id, op: 'archive' };
+        const later = { ...event(7), id, op: 'pin', pinned: true };
+        const unpin = { ...event(8), id, op: 'pin', pinned: false };
+        const initial = [add, pin, archive, unpin];
+        if (late === 'pin') initial.push(early);
+        const delayed = late === 'pin' ? later : early;
+        const clocks = new Map();
+        const note = replay(initial, clocks).notes[0];
+        const seed = { ...add, note: { ...note }, seedStamps: clocks.get(id) };
+        const expected = replay([...initial, delayed]).notes[0];
+        expect(expected.status).toBe(late === 'pin' ? 'active' : 'archived');
+        expect(replay([seed, delayed]).notes[0]).toEqual(expected);
+      }
+    );
+
+    test('older snapshots with pinUntil intervals still supersede delayed archives', () => {
+      const id = 'm-aaaa-1';
+      const stamp = (/** @type {number} */ month) =>
+        formatHlc(Date.UTC(2025, month - 1, 1), 0, 'aaaa') + '\0aaaa-' + month;
+      const seed = {
+        op: 'add',
+        opId: 'seed',
+        at: '2025-01-01T00:00:00Z',
+        note: { id, type: 'fact', scope: 'user', text: 'Old snapshot.' },
+        seedStamps: { pinned: stamp(8), ['pinUntil:' + stamp(6)]: stamp(8) },
+      };
+      for (const month of [5, 7]) {
+        const archive = {
+          op: 'archive',
+          id,
+          opId: 'bbbb-1',
+          at: new Date(Date.UTC(2025, month - 1, 1)).toISOString(),
+        };
+        expect(replay([seed, archive]).notes[0].status).toBe('active');
+      }
+    });
+
+    test('an older delete cannot mark the next edit in the same pull as skipped', () => {
+      const id = 'm-aaaa-1';
+      const op = (/** @type {number} */ day) => ({
+        opId: 'aaaa-' + day,
+        at: new Date(Date.UTC(2025, 0, day)).toISOString(),
+      });
+      mergeSyncedOps(dir, [
+        {
+          op: 'add',
+          ...op(3),
+          seedStamps: {
+            undeleted: formatHlc(Date.parse(op(3).at), 0, 'aaaa') + '\0aaaa-3',
+          },
+          note: { id, scope: 'user', type: 'fact', text: 'Restored.' },
+        },
+      ]);
+      const result = mergeSyncedOps(dir, [
+        { op: 'delete', id, ...op(2), why: 'Obsolete.' },
+        { op: 'update', id, ...op(4), set: { text: 'Edited.' } },
+      ]);
+      expect(loadNotes(dir).notes[0].text).toBe('Edited.');
+      expect(result).toMatchObject({ applied: 2, skipped: 0 });
     });
 
     test('should allow compensating restore(undelete: true) to revive deleted notes in replay and mergeSyncedOps while keeping deletes winning over normal edits', () => {

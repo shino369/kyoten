@@ -28,15 +28,16 @@ import { repoIdentity } from '../memory/repo.js';
 import { takeSnapshot } from '../memory/snapshot.js';
 import {
   CACHE_DIR,
+  EDITABLE,
   LOG_FILE,
   MEMORY_DIR,
   MemoryError,
   NOTES_CACHE_FILE,
   assertNoSecrets,
+  assertSpecificBlockingTriggers,
   compareHlc,
   formatHlc,
   isTaskDigest,
-  loadNotes,
   maxHlcFromOps,
   memoryDir,
   mergeSyncedOps,
@@ -45,8 +46,15 @@ import {
   parseHlc,
   readJsonOrNull,
   readLog,
+  replay,
 } from '../memory/store.js';
 import { findSecrets } from '../redact.js';
+import {
+  sharedFields,
+  republishedFields,
+  sharingHistory,
+  publishedNoteId,
+} from './sharing.js';
 import { crossSpawn } from '../spawn.js';
 import { readIfExists, withLock, writeFileAtomic } from '../task/store.js';
 import {
@@ -1175,18 +1183,8 @@ function rehomeNotesForRekey(
           const seen =
             oldPushedSet.has(oldOpIds[idx]) || typeof op.syncedAt === 'string';
           if (!seen) return;
-          if (op.op === 'add' && typeof op.note?.id === 'string') {
-            const scope = String(op.note.scope ?? 'machine');
-            if (scope !== 'machine' || isTaskDigest(op.note)) {
-              exportedBeforeRekey.add(op.note.id);
-            }
-          } else if (
-            op.op === 'update' &&
-            typeof op.id === 'string' &&
-            (op.set?.scope === 'user' || op.set?.scope === 'repo')
-          ) {
-            exportedBeforeRekey.add(op.id);
-          }
+          const id = publishedNoteId(op);
+          if (id) exportedBeforeRekey.add(id);
         });
       }
 
@@ -1977,6 +1975,54 @@ export function importRootKey(
 }
 
 /**
+ * Never rebase a snapshot onto unseen changes. Publish it from an isolated
+ * checkout so a rejected push cannot be retried by an unrelated sync later.
+ * @template T
+ * @param {string} rootDir
+ * @param {Spawn} run
+ * @param {(checkout:string)=>T} publish
+ */
+function withSeedCheckout(rootDir, run, publish) {
+  const config = readSyncConfig(rootDir);
+  if (config.mode !== 'full' || !readIdentity(rootDir).rootPrivateKey)
+    throw new SyncError('Only a full vault owner can seed devices.');
+  const live = vaultDir(rootDir);
+  const pending = () =>
+    new SyncError(
+      'Resolve pending vault changes before publishing a snapshot.',
+      'Check the local vault checkout for unfinished changes or a failed push, then retry.'
+    );
+  if (git(run, ['-C', live, 'status', '--porcelain']).stdout.trim())
+    throw pending();
+  const head = git(run, ['-C', live, 'rev-parse', 'HEAD']).stdout.trim();
+  const tmp = fs.mkdtempSync(path.join(syncDir(rootDir), 'seed-'));
+  try {
+    git(run, [
+      'clone',
+      '-q',
+      '--reference-if-able',
+      live,
+      '--',
+      config.vault,
+      tmp,
+    ]);
+    // A failed previous push can leave live one epoch or sequence ahead.
+    // Publishing from origin is safe only if live can fast-forward to it.
+    if (
+      git(run, ['-C', tmp, 'merge-base', '--is-ancestor', head, 'HEAD'], {
+        allowFail: true,
+      }).status !== 0
+    )
+      throw pending();
+    const result = publish(tmp);
+    gitPullIfReady(run, live);
+    return result;
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 3 });
+  }
+}
+
+/**
  * Enroll a peer device's public bundle (`device-pub.json`) into the root-signed registry.
  * The bundle's requested mode is untrusted; by default the owner grants `receive`
  * unless explicitly widened via `mode: 'full'`.
@@ -1984,20 +2030,21 @@ export function importRootKey(
  * @param {string} rootDir
  * @param {{
  *   pubkey: PublicDevice | string,
+ *   withCurrent?: boolean,
  *   name?: string,
  *   mode?: string,
  *   now?: Date,
  *   run?: Spawn,
  * }} options
- * @returns {{ device: PublicDevice, epoch: number }}
  */
-export function enrollDevice(
-  rootDir,
-  { pubkey, name, mode, now = new Date(), run = crossSpawn() }
-) {
+export function enrollDevice(rootDir, options) {
   readSyncConfig(rootDir);
   return withVaultLock(rootDir, () =>
-    enrollDeviceUnlocked(rootDir, { pubkey, name, mode, now, run })
+    options.withCurrent
+      ? withSeedCheckout(rootDir, options.run ?? crossSpawn(), (checkout) =>
+          enrollDeviceUnlocked(rootDir, options, checkout)
+        )
+      : enrollDeviceUnlocked(rootDir, options, vaultDir(rootDir))
   );
 }
 
@@ -2005,16 +2052,25 @@ export function enrollDevice(
  * @param {string} rootDir
  * @param {{
  *   pubkey: PublicDevice | string,
+ *   withCurrent?: boolean,
  *   name?: string,
  *   mode?: string,
  *   now?: Date,
  *   run?: Spawn,
  * }} options
- * @returns {{ device: PublicDevice, epoch: number }}
+ * @param {string} vDir
  */
 function enrollDeviceUnlocked(
   rootDir,
-  { pubkey, name, mode, now = new Date(), run = crossSpawn() }
+  {
+    pubkey,
+    name,
+    mode,
+    withCurrent = false,
+    now = new Date(),
+    run = crossSpawn(),
+  },
+  vDir
 ) {
   const config = readSyncConfig(rootDir);
   const identity = readIdentity(rootDir);
@@ -2046,8 +2102,7 @@ function enrollDeviceUnlocked(
   }
   const grantedMode = mode !== undefined ? assertEnrolledMode(mode) : 'receive';
 
-  const vDir = vaultDir(rootDir);
-  gitPullIfReady(run, vDir);
+  if (!withCurrent) gitPullIfReady(run, vDir);
   const loaded = loadVerifiedRegistry(rootDir, vDir, config);
   const reg = loaded.registry;
   /** @type {PublicDevice} */
@@ -2075,6 +2130,10 @@ function enrollDeviceUnlocked(
     );
   }
   const nextDevices = reg.devices.filter((d) => d.deviceId !== device.deviceId);
+  if (withCurrent && nextDevices.length !== reg.devices.length)
+    throw new SyncError(
+      'Device id already enrolled. Use device seed for an active device.'
+    );
   nextDevices.push(device);
   /** @type {DeviceRegistry} */
   const nextReg = {
@@ -2083,6 +2142,20 @@ function enrollDeviceUnlocked(
     updatedAt: now.toISOString(),
     devices: nextDevices,
   };
+  const seed = withCurrent
+    ? stageSeed(
+        rootDir,
+        vDir,
+        config,
+        identity,
+        nextReg,
+        device.deviceId,
+        now,
+        false
+      )
+    : null;
+  if (seed)
+    device.initialSnapshot = { issuer: config.deviceId, ...seed.cursor };
   const sig = signRegistry(
     nextReg,
     identity.rootPrivateKey,
@@ -2091,7 +2164,12 @@ function enrollDeviceUnlocked(
   );
   writeJson(path.join(vDir, DEVICES_FILE), nextReg);
   writeJson(path.join(vDir, DEVICES_SIG_FILE), sig);
-  gitCommitAndPush(run, vDir, `chore(sync): enroll device ${device.deviceId}`);
+  gitCommitAndPush(
+    run,
+    vDir,
+    `chore(sync): enroll device ${device.deviceId}`,
+    withCurrent ? { maxRetries: 1 } : {}
+  );
   const enrolledState = {
     epoch: nextReg.epoch,
     hash: computeRegistryHash(nextReg),
@@ -2099,8 +2177,269 @@ function enrollDeviceUnlocked(
   updateCursors(rootDir, (latest) => ({
     ...latest,
     registry: newerRegistry(latest.registry, enrolledState),
+    ...(seed ? { pushed: seed.cursor } : {}),
   }));
-  return { device, epoch: nextReg.epoch };
+  return { device, epoch: nextReg.epoch, ...(seed ? { seed } : {}) };
+}
+
+/**
+ * Send a new, recipient-only checkpoint without replaying old plaintext or
+ * resetting any push/pull cursors. The owner attests to the current state
+ * because it may include notes originally created by other full devices.
+ * @param {string} rootDir
+ * @param {string} deviceId
+ * @param {{ dryRun?: boolean, now?: Date, run?: Spawn }} [options]
+ */
+export function seedDevice(
+  rootDir,
+  deviceId,
+  { dryRun = false, now = new Date(), run = crossSpawn() } = {}
+) {
+  readSyncConfig(rootDir);
+  return withVaultLock(rootDir, () =>
+    withSeedCheckout(rootDir, run, (vDir) => {
+      const config = readSyncConfig(rootDir);
+      const identity = readIdentity(rootDir);
+      const { registry, registryState } = loadVerifiedRegistry(
+        rootDir,
+        vDir,
+        config
+      );
+      const seed = stageSeed(
+        rootDir,
+        vDir,
+        config,
+        identity,
+        registry,
+        deviceId,
+        now,
+        dryRun
+      );
+      if (!dryRun) {
+        gitCommitAndPush(run, vDir, `chore(sync): seed device ${deviceId}`, {
+          maxRetries: 1,
+        });
+        updateCursors(rootDir, (latest) => ({
+          ...latest,
+          pushed: seed.cursor,
+          registry: newerRegistry(latest.registry, registryState),
+        }));
+      }
+      return seed;
+    })
+  );
+}
+
+/**
+ * @param {string} rootDir
+ * @param {string} vDir
+ * @param {SyncConfig} config
+ * @param {SyncIdentity} identity
+ * @param {DeviceRegistry} registry
+ * @param {string} deviceId
+ * @param {Date} now
+ * @param {boolean} dryRun
+ */
+function stageSeed(
+  rootDir,
+  vDir,
+  config,
+  identity,
+  registry,
+  deviceId,
+  now,
+  dryRun
+) {
+  const issuer = config.deviceId;
+  const active = registry.devices.filter((d) => !d.revokedAt);
+  const authors = active.filter((d) => d.mode === 'full');
+  const target = active.find((d) => d.deviceId === deviceId);
+  if (
+    !identity.rootPrivateKey ||
+    config.mode !== 'full' ||
+    !authors.some((d) => d.deviceId === issuer)
+  )
+    throw new SyncError('Only a full vault owner can seed devices.');
+  if (!target || deviceId === issuer)
+    throw new SyncError('Expected another active device.');
+  const cursors = readCursors(rootDir);
+  for (const d of authors) {
+    const head = inspectOwnVaultStream(vDir, d.deviceId, d.ed25519PublicKey);
+    const seen =
+      d.deviceId === issuer ? cursors.pushed : cursors.pulled[d.deviceId];
+    if (
+      head.epoch > registry.epoch ||
+      head.seq !== (seen?.seq ?? 0) ||
+      (head.seq && head.lastHash !== seen?.lastHash)
+    )
+      throw new SyncError(
+        'Vault has changed. Pull and push before sending a snapshot.'
+      );
+  }
+  const header = {
+    version: 1,
+    deviceId: issuer,
+    epoch: registry.epoch,
+    seq: cursors.pushed.seq + 1,
+    prevHash: cursors.pushed.lastHash,
+    createdAt: now.toISOString(),
+  };
+  const mem = memoryDir(rootDir);
+  const data = withLock(
+    mem,
+    () => {
+      const pending = collectOutgoing(rootDir, config, cursors, now);
+      if (
+        pending.payload.ops.length ||
+        pending.warnings.length ||
+        Object.keys(pending.changedArtifacts).length
+      )
+        throw new SyncError(
+          'Unpublished changes. Review and push them before seeding a device.'
+        );
+      // Reuse the normal secret checks and artifact selection, but retain the
+      // published clocks. A seed must never make an old setting win a race.
+      const current = collectOutgoing(
+        rootDir,
+        config,
+        { ...cursors, pushedArtifacts: {} },
+        now
+      );
+      const { payload, changedArtifacts } = current;
+      const keys = Object.keys(changedArtifacts);
+      if (
+        keys.some(
+          (k) =>
+            changedArtifacts[k] !== cursors.pushedArtifacts[k] ||
+            !cursors.artifactHlcs?.[k]
+        )
+      )
+        throw new SyncError(
+          'Settings changed. Review and push before seeding.'
+        );
+      const clocks = cursors.artifactHlcs ?? {};
+      payload.artifactHlcs = Object.fromEntries(
+        keys.map((k) => [k, clocks[k]])
+      );
+      const log = readLog(mem);
+      /** @type {Map<string,Record<string,string>>} */
+      const stamps = new Map();
+      /** @type {Map<string,import('../memory/store.js').MergeGuard[]>} */
+      const guards = new Map();
+      const { notes, problems } = replay(log.ops, stamps, guards);
+      if (log.problems.length || problems.length)
+        throw new SyncError('Cannot seed a damaged memory log.');
+      const ids = computeLogOpIds(log.ops, issuer);
+      const published = new Set(
+        cursors.pushedOpIds ?? ids.slice(0, cursors.pushedLogOps)
+      );
+      const pendingIds = new Set();
+      const { hidden: privateOps, privateIds } = sharingHistory(
+        log.ops,
+        repoAllowedFor(config, rootDir),
+        (i) => published.has(ids[i])
+      );
+      /** @type {Map<string,Op>} */
+      const last = new Map();
+      log.ops.forEach((op, i) => {
+        const id = String(op.note?.id ?? op.id);
+        if (!privateOps.has(op) && !op.syncedAt && !published.has(ids[i]))
+          pendingIds.add(id);
+        const prev = last.get(id);
+        if (
+          !prev ||
+          (op.hlc && prev.hlc
+            ? compareHlc(op.hlc, prev.hlc) > 0
+            : op.at >= prev.at)
+        )
+          last.set(id, op);
+      });
+      const repo = repoIdentity(rootDir);
+      payload.ops = [];
+      for (const note of notes) {
+        // A late peer scope edit cannot authorize our unpublished draft.
+        if (
+          note.status === 'deleted' ||
+          privateIds.has(note.id) ||
+          pendingIds.has(note.id)
+        )
+          continue;
+        const digest = isTaskDigest(note);
+        if (note.scope === 'machine' && !digest) continue;
+        const name = digest
+          ? digestRepoName(note.source, note.text)
+          : note.repo;
+        const hash =
+          (digest ? note.source.repoHash : note.repoHash) ??
+          (name && repo?.name === name ? repo.hash : null);
+        if (
+          (note.scope === 'repo' || name) &&
+          !isAllowedRepo(config.repoAllowlist, name, hash)
+        )
+          continue;
+        const id = exportNoteId(
+          note.id,
+          cursors.legacyExportTags?.[note.id] ?? issuer.slice(0, 4)
+        );
+        // The owner attests to its accepted state. Retirement prevents new
+        // writes but does not erase the provenance of a previously shared note.
+        const origin = registry.devices.find((d) =>
+          isNoteIdOwnedByPeer(id, d.deviceId)
+        );
+        const latest = last.get(note.id);
+        if (!origin || origin.deviceId === deviceId || !latest) continue;
+        const wire = sharedFields(note, id, hash);
+        payload.ops.push({
+          op: 'add',
+          device: issuer,
+          opId: `${issuer}-seed-${header.seq}-${id}`,
+          seedStamps: stamps.get(note.id),
+          seedGuards: guards.get(note.id),
+          seedDates: {
+            created: note.created,
+            updated: note.updated,
+            checked: note.checked,
+          },
+          at: latest.at,
+          hlc: latest.hlc,
+          note: wire,
+        });
+      }
+      if (findSecrets(JSON.stringify(payload)).length)
+        throw new SyncError('Cannot seed a snapshot containing a secret.');
+      return payload;
+    },
+    { label: 'Memory' }
+  );
+  const body = { kind: 'kyoten-current-v1', header, target: deviceId, data };
+  const envelope = encryptBatch({
+    header,
+    payload: {
+      seed: body,
+      signature: signObject(body, identity.rootPrivateKey),
+    },
+    recipients: [target],
+    authorPrivateKey: identity.ed25519PrivateKey,
+  });
+  if (!dryRun) {
+    const file = path.join(
+      vDir,
+      OPS_DIR,
+      issuer,
+      `${String(header.seq).padStart(6, '0')}.enc.json`
+    );
+    assertNoVaultSymlink(vDir, file);
+    if (fs.existsSync(file))
+      throw new SyncError('Refused to overwrite an existing batch.');
+    writeJson(file, envelope);
+  }
+  return {
+    deviceId,
+    dryRun,
+    notes: data.ops.length,
+    settings: Object.keys(data.artifactHlcs ?? {}).length,
+    cursor: { seq: header.seq, lastHash: envelope.batchHash },
+  };
 }
 
 /**
@@ -2120,6 +2459,17 @@ export function revokeDevice(
   return withVaultLock(rootDir, () =>
     revokeDeviceUnlocked(rootDir, targetDeviceId, { now, run })
   );
+}
+
+/** @param {SyncConfig} config @param {string} rootDir */
+function repoAllowedFor(config, rootDir) {
+  const repo = repoIdentity(rootDir);
+  return (/** @type {string|null} */ name, /** @type {string|null} */ hash) =>
+    isAllowedRepo(
+      config.repoAllowlist,
+      name,
+      hash ?? (name && repo?.name === name ? repo.hash : null)
+    );
 }
 
 /**
@@ -2306,8 +2656,15 @@ function digestRepoName(source, text) {
  * @param {SyncConfig} config
  * @param {SyncCursors} cursors
  * @param {Date} [now]
+ * @param {boolean} [repair] Include bases missing from earlier snapshots on a normal push.
  */
-function collectOutgoing(rootDir, config, cursors, now = new Date()) {
+function collectOutgoing(
+  rootDir,
+  config,
+  cursors,
+  now = new Date(),
+  repair = false
+) {
   const memDir = memoryDir(rootDir);
   const { ops } = readLog(memDir);
   const dev4 = config.deviceId.slice(0, 4);
@@ -2322,18 +2679,6 @@ function collectOutgoing(rootDir, config, cursors, now = new Date()) {
     currentHlc = newerHlc(currentHlc, artHlc);
   }
 
-  /** @type {Map<string, string>} */
-  const scopeById = new Map();
-  /** @type {Set<string>} */
-  const digestIds = new Set();
-  /** @type {Map<string, string | null>} */
-  const repoById = new Map();
-  /** @type {Map<string, string | null>} */
-  const repoHashById = new Map();
-  /** @type {Map<string, import('../memory/store.js').Source>} */
-  const sourceById = new Map();
-  /** @type {Map<string, string>} */
-  const textById = new Map();
   /** @type {Set<string>} */
   const exportedIds = new Set();
 
@@ -2349,56 +2694,23 @@ function collectOutgoing(rootDir, config, cursors, now = new Date()) {
   );
   /** @type {Set<string>} */
   const nextPushedOpIds = new Set(pushedSet);
-
-  for (let i = 0; i < ops.length; i += 1) {
-    const op = ops[i];
-    if (op.op === 'add' && typeof op.note?.id === 'string') {
-      const s = String(op.note.scope ?? 'machine');
-      scopeById.set(op.note.id, s);
-      const isDigest = isTaskDigest(op.note);
-      if (isDigest) digestIds.add(op.note.id);
-      if (op.note.source && typeof op.note.source === 'object') {
-        sourceById.set(
-          op.note.id,
-          /** @type {import('../memory/store.js').Source} */ (op.note.source)
-        );
-      }
-      if (typeof op.note.text === 'string') {
-        textById.set(op.note.id, op.note.text);
-      }
-      repoById.set(
-        op.note.id,
-        typeof op.note.repo === 'string' ? op.note.repo : null
-      );
-      repoHashById.set(
-        op.note.id,
-        typeof op.note.repoHash === 'string' ? op.note.repoHash : null
-      );
-      if (
-        (s !== 'machine' || isDigest) &&
-        (pushedSet.has(opIds[i]) || typeof op.syncedAt === 'string')
-      ) {
-        exportedIds.add(op.note.id);
-      }
-    } else if (op.op === 'update' && typeof op.id === 'string' && op.set) {
-      if (typeof op.set.scope === 'string') scopeById.set(op.id, op.set.scope);
-      if (typeof op.set.text === 'string') textById.set(op.id, op.set.text);
-      if (op.set.repo !== undefined) {
-        repoById.set(
-          op.id,
-          typeof op.set.repo === 'string' ? op.set.repo : null
-        );
-      }
-      if (op.set.repoHash !== undefined) {
-        repoHashById.set(
-          op.id,
-          typeof op.set.repoHash === 'string' ? op.set.repoHash : null
-        );
-      }
-    }
+  const {
+    hidden: privateOps,
+    privateIds,
+    promotions,
+    recoveries,
+  } = sharingHistory(ops, repoAllowedFor(config, rootDir), (i) =>
+    pushedSet.has(opIds[i])
+  );
+  for (const [i, op] of ops.entries()) {
+    if (!pushedSet.has(opIds[i]) && !op.syncedAt) continue;
+    const id = publishedNoteId(op);
+    if (id) exportedIds.add(id);
+    else if (op.id && promotions.has(op)) exportedIds.add(op.id);
   }
+  // Decide eligibility and project contents from exactly the same log.
   const activeNoteById = new Map(
-    loadNotes(memDir).notes.map((note) => [note.id, note])
+    replay(ops).notes.map((note) => [note.id, note])
   );
 
   /** @type {{ ops: Op[], personalization?: unknown, personas?: Record<string, string | null>, instructions?: string, artifactHlcs?: Record<string, string> }} */
@@ -2425,44 +2737,38 @@ function collectOutgoing(rootDir, config, cursors, now = new Date()) {
   };
 
   ops.forEach((op, idx) => {
-    const opId = opIds[idx];
+    const recovery =
+      repair &&
+      op.id &&
+      recoveries.get(op.id) === op &&
+      (op.syncedAt || pushedSet.has(opIds[idx])) &&
+      activeNoteById.get(op.id)?.status !== 'deleted';
+    const opId = recovery ? `${opIds[idx]}-recovered` : opIds[idx];
     if (pushedSet.has(opId)) return;
+    if (privateOps.has(op)) return;
     // Do not re-export ops that arrived via remote sync pull.
-    if (typeof op.syncedAt === 'string') {
+    if (!recovery && typeof op.syncedAt === 'string') {
       nextPushedOpIds.add(opId);
       return;
     }
     const rawId = op.op === 'add' ? /** @type {string} */ (op.note?.id) : op.id;
-    if (typeof rawId !== 'string') return;
-    const scope = scopeById.get(rawId);
-    const isDigest =
-      digestIds.has(rawId) || (op.op === 'add' && isTaskDigest(op.note));
-    // Machine-scoped notes never leave the machine, except verified task digests.
-    if (!scope || (scope === 'machine' && !isDigest)) {
-      nextPushedOpIds.add(opId);
-      return;
-    }
-    const repo = repoById.get(rawId) ?? null;
+    if (typeof rawId !== 'string' || privateIds.has(rawId)) return;
+    const current = activeNoteById.get(rawId);
+    if (!current) return;
+    const { scope, repo } = current;
+    const isDigest = isTaskDigest(current);
+    if (scope === 'machine' && !isDigest) return;
     const resolvedRepoHash =
-      repoHashById.get(rawId) ??
-      (scope === 'repo' && repoId?.name === repo && repoId.hash
-        ? repoId.hash
+      current.repoHash ??
+      (scope === 'repo' && repoId?.name === repo
+        ? (repoId?.hash ?? null)
         : null);
-    const digestSource =
-      op.op === 'add' && op.note?.source && typeof op.note.source === 'object'
-        ? /** @type {import('../memory/store.js').Source} */ (op.note.source)
-        : sourceById.get(rawId);
     const digestRepo = isDigest
-      ? digestRepoName(
-          digestSource,
-          op.op === 'add' && typeof op.note?.text === 'string'
-            ? op.note.text
-            : textById.get(rawId)
-        )
+      ? digestRepoName(current.source, current.text)
       : null;
     const digestRepoHash = digestRepo
-      ? (digestSource?.repoHash ??
-        (repoId?.name === digestRepo && repoId.hash ? repoId.hash : null))
+      ? (current.source.repoHash ??
+        (repoId?.name === digestRepo ? repoId.hash : null))
       : null;
     if (scope === 'repo' || digestRepo) {
       // Repo notes and repo task digests require explicit opt-in via repoAllowlist.
@@ -2495,7 +2801,6 @@ function collectOutgoing(rootDir, config, cursors, now = new Date()) {
     }
 
     if (op.op === 'add' && op.note) {
-      if (op.note.scope === 'machine' && !isDigest) return;
       const exportedOp = {
         ...op,
         opId,
@@ -2513,37 +2818,60 @@ function collectOutgoing(rootDir, config, cursors, now = new Date()) {
       return;
     }
 
-    // If a note was promoted from machine -> user/repo after initial creation,
-    // synthesize its full `add` op so peers receive a valid complete note.
-    if (!exportedIds.has(rawId)) {
-      const current = activeNoteById.get(rawId);
-      if (!current || current.status === 'deleted') return;
-      const synthRepoHash = current.repoHash ?? resolvedRepoHash;
-      const exportedOp = {
-        op: 'add',
-        at: op.at,
-        opId,
-        device: config.deviceId,
-        hlc: opHlc,
-        note: {
-          id: mappedId,
-          text: current.text,
-          scope: current.scope,
-          repo: current.repo,
-          type: current.type,
-          tags: current.tags,
-          triggers: current.triggers,
-          source: current.source,
-          pinned: current.pinned,
-          supersedes: current.supersedes,
-          ...(current.checked === null ? { checked: null } : {}),
-          ...(scope === 'repo' && synthRepoHash
-            ? { repoHash: synthRepoHash }
-            : {}),
-        },
-      };
-      if (pushOutgoingOp(exportedOp, opId)) exportedIds.add(rawId);
-      return;
+    const promoted = promotions.has(op) || op.republished === true;
+    const restored = op.op === 'restore' && op.undelete === true;
+    const published = exportedIds.has(rawId);
+    if (!published || promoted || restored || recovery) {
+      if (
+        current &&
+        current.status !== 'deleted' &&
+        (current.scope !== 'machine' || isTaskDigest(current))
+      ) {
+        const note = sharedFields(
+          current,
+          mappedId,
+          current.repoHash ?? resolvedRepoHash
+        );
+        const meta = {
+          at: recovery ? `${current.updated}T00:00:00.000Z` : op.at,
+          device: config.deviceId,
+          hlc: opHlc,
+        };
+        // A device enrolled during the private/deleted interval lacks the
+        // original add. Only the ID owner can supply that base as a normal op.
+        if (isNoteIdOwnedByPeer(mappedId, config.deviceId)) {
+          const base = {
+            ...meta,
+            op: 'add',
+            opId: published ? `${opId}-base` : opId,
+            note,
+          };
+          if (!pushOutgoingOp(base, opId)) return;
+          exportedIds.add(rawId);
+          if (!published) return;
+        }
+        if (recovery) return;
+        if (promoted) {
+          // Existing readers skip duplicate adds. Admit the replacement,
+          // its undelete and its pin state together, including in quarantine.
+          pushOutgoingOp(
+            {
+              ...meta,
+              op: 'update',
+              id: mappedId,
+              opId: opId + '-set',
+              set: op.publication ? op.set : republishedFields(note),
+              republished: true,
+              publication: op.publication ?? {
+                pinned: note.pinned,
+                archived: note.archived,
+              },
+            },
+            opId
+          );
+          return;
+        }
+      } else if (!published) return;
     }
 
     pushOutgoingOp(
@@ -2749,7 +3077,7 @@ function pushSyncUnlocked(
     changedArtifacts,
     changedArtifactHlcs,
     nextLastHlc,
-  } = collectOutgoing(rootDir, config, cursors, now);
+  } = collectOutgoing(rootDir, config, cursors, now, true);
 
   const hasChanges =
     payload.ops.length > 0 ||
@@ -2929,6 +3257,137 @@ function pushSyncUnlocked(
   };
 }
 
+/** @param {unknown} value @returns {value is Record<string, unknown>} */
+function isSnapshotRecord(value) {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    Object.getPrototypeOf(value) === Object.prototype
+  );
+}
+
+/** @param {unknown} day @param {Date} now */
+function validSeedDay(day, now) {
+  if (typeof day !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(day)) return false;
+  const ms = Date.parse(day);
+  return (
+    ms <= now.getTime() + MAX_HLC_SKEW_MS &&
+    new Date(ms).toISOString().slice(0, 10) === day
+  );
+}
+
+/** A signed snapshot is accepted as a unit, including its settings.
+ * @param {unknown} payload */
+function validateSnapshot(payload) {
+  if (!isSnapshotRecord(payload) || !Array.isArray(payload.ops))
+    throw new SyncError('Invalid memory snapshot payload.');
+  const ids = new Set();
+  const opIds = new Set();
+  for (const op of payload.ops) {
+    if (opIds.has(op?.opId) || ids.has(op?.note?.id))
+      throw new SyncError('Duplicate identity in memory snapshot.');
+    opIds.add(op?.opId);
+    ids.add(op?.note?.id);
+  }
+  const { instructions, personas, artifactHlcs } = payload;
+  const settings = new Set();
+  if (instructions !== undefined) {
+    if (typeof instructions !== 'string' || findSecrets(instructions).length)
+      throw new SyncError('Invalid instructions in memory snapshot.');
+    settings.add('instructions');
+  }
+  if (payload.personalization !== undefined) settings.add('personalization');
+  if (personas !== undefined) {
+    if (!isSnapshotRecord(personas))
+      throw new SyncError('Invalid personas in memory snapshot.');
+    for (const [key, value] of Object.entries(personas)) {
+      if (
+        !PERSONA_KEYS.includes(/** @type {any} */ (key)) ||
+        (value !== null &&
+          (typeof value !== 'string' || findSecrets(value).length))
+      )
+        throw new SyncError('Invalid persona in memory snapshot.');
+      settings.add('persona:' + key);
+    }
+  }
+  const clocks = artifactHlcs === undefined ? {} : artifactHlcs;
+  if (
+    !isSnapshotRecord(clocks) ||
+    Object.keys(clocks).length !== settings.size ||
+    [...settings].some((key) => !parseHlc(clocks[key]))
+  )
+    throw new SyncError('Invalid settings clocks in memory snapshot.');
+}
+
+const SNAPSHOT_CLOCKS = new Set([
+  ...EDITABLE,
+  'pinned',
+  'checked',
+  'updated',
+  'status',
+  'undeleted',
+  'pinUntil',
+  'pinSince',
+]);
+
+/** Validate replay metadata before any part of the batch reaches the log.
+ * @param {unknown} op @param {Date} now */
+function validSnapshotOp(op, now) {
+  if (!isSnapshotRecord(op) || op.op !== 'add' || !isSnapshotRecord(op.note))
+    return false;
+  const { seedDates: dates, seedStamps: stamps, seedGuards: guards } = op;
+  if (
+    !isSnapshotRecord(dates) ||
+    !validSeedDay(dates.created, now) ||
+    !validSeedDay(dates.updated, now) ||
+    (dates.checked !== null && !validSeedDay(dates.checked, now))
+  )
+    return false;
+  const validClock = (/** @type {unknown} */ value) => {
+    if (typeof value !== 'string' || !value.includes('\0')) return false;
+    const clock = parseHlc(value.slice(0, value.indexOf('\0')));
+    return clock !== null && clock.ms <= now.getTime() + MAX_HLC_SKEW_MS;
+  };
+  if (stamps !== undefined) {
+    if (!isSnapshotRecord(stamps)) return false;
+    for (const [key, value] of Object.entries(stamps)) {
+      if (key === 'pendingArchive') {
+        if (!validSeedDay(value, now)) return false;
+        continue;
+      }
+      if (
+        key.startsWith('unpin:') &&
+        key === 'unpin:' + value &&
+        validClock(value)
+      )
+        continue;
+      const legacyPin =
+        key.startsWith('pinUntil:') &&
+        validClock(key.slice('pinUntil:'.length));
+      if ((!SNAPSHOT_CLOCKS.has(key) && !legacyPin) || !validClock(value))
+        return false;
+    }
+  }
+  return (
+    guards === undefined ||
+    (Array.isArray(guards) &&
+      guards.every(
+        (g) =>
+          isSnapshotRecord(g) &&
+          validClock(g.before) &&
+          validClock(g.until) &&
+          typeof g.baseHash === 'string' &&
+          /^[a-f0-9]{16}$/.test(g.baseHash) &&
+          validSeedDay(g.updated, now) &&
+          validClock(g.checked) &&
+          (g.updatedStamp === undefined || validClock(g.updatedStamp)) &&
+          (g.checkedDay === undefined ||
+            g.checkedDay === null ||
+            validSeedDay(g.checkedDay, now))
+      ))
+  );
+}
+
 /**
  * Pull, verify, decrypt, and quarantine-filter remote vault batches into local memory.
  * Works in both `full` and `receive` modes. Serialized under `vault-op/.lock`.
@@ -3023,6 +3482,33 @@ function pullSyncUnlocked(
       nextSharedConsolidation,
       vaultCons.latest
     );
+  }
+
+  // A new recipient has no cursor yet. Its signed enrollment still pins
+  // the promised snapshot even if the host omits the entire issuer stream.
+  const initial = deviceMap.get(config.deviceId)?.initialSnapshot;
+  if (initial && (cursors.pulled[initial.issuer]?.seq ?? 0) < initial.seq) {
+    const issuer = deviceMap.get(initial.issuer);
+    if (issuer && !issuer.revokedAt && issuer.mode === 'full') {
+      const file = path.join(
+        opsRoot,
+        issuer.deviceId,
+        `${String(initial.seq).padStart(6, '0')}.enc.json`
+      );
+      assertNoVaultSymlink(vDir, file);
+      if (!fs.existsSync(file))
+        throw new SyncError(
+          'Initial memory snapshot is missing from the vault.'
+        );
+      const verified = verifyBatchEnvelope({
+        envelope: readJsonOrNull(file),
+        authorEd25519PublicKey: issuer.ed25519PublicKey,
+      });
+      if (verified.batchHash !== initial.lastHash)
+        throw new SyncError(
+          'Initial memory snapshot does not match enrollment.'
+        );
+    }
   }
 
   // Anti-truncation check: confirm every previously pulled peer stream still retains
@@ -3164,7 +3650,7 @@ function pullSyncUnlocked(
       if (!isRecipient) {
         skippedBatches += 1;
         preWarnings.push(
-          `Skipped pre-enrollment batch ${peerId}#${item.seq} (no key access; historical batches are not retroactively backfilled).`
+          `Skipped batch ${peerId}#${item.seq} (no key access: pre-enrollment or addressed to another device).`
         );
         continue;
       }
@@ -3178,20 +3664,50 @@ function pullSyncUnlocked(
       batchesDecrypted += 1;
       if (!peersPulled.includes(peerId)) peersPulled.push(peerId);
 
-      const payload = /** @type {Record<string, any>} */ (
-        decrypted.payload ?? {}
-      );
+      const wire = /** @type {Record<string, any>} */ (decrypted.payload ?? {});
+      const seed = wire.seed;
+      if (
+        seed !== undefined &&
+        (seed?.kind !== 'kyoten-current-v1' ||
+          seed.target !== config.deviceId ||
+          canonicalJson(seed.header) !== canonicalJson(decrypted.header) ||
+          !verifyObject(seed, wire.signature, config.rootPublicKey))
+      ) {
+        throw new SyncError(
+          'Invalid owner authorization for current memory snapshot.'
+        );
+      }
+      const payload = seed ? seed.data : wire;
+      if (seed) validateSnapshot(payload);
       for (const rawOp of Array.isArray(payload.ops) ? payload.ops : []) {
+        if (seed && !validSnapshotOp(rawOp, now))
+          throw new SyncError(
+            'Invalid note or replay metadata in memory snapshot.'
+          );
         if (!rawOp || typeof rawOp !== 'object') continue;
+        if (
+          !seed &&
+          (rawOp.seedDates !== undefined ||
+            rawOp.seedStamps !== undefined ||
+            rawOp.seedGuards !== undefined)
+        ) {
+          refused += 1;
+          continue;
+        }
         if (
           rawOp.device !== peerId ||
           typeof rawOp.opId !== 'string' ||
           !rawOp.opId.startsWith(`${peerId}-`)
         ) {
+          if (seed)
+            throw new SyncError(
+              'Invalid operation identity in memory snapshot.'
+            );
           refused += 1;
           continue;
         }
         if (findSecrets(JSON.stringify(rawOp)).length > 0) {
+          if (seed) throw new SyncError('Refused a secret in memory snapshot.');
           refused += 1;
           continue;
         }
@@ -3203,11 +3719,21 @@ function pullSyncUnlocked(
         const scope = op.op === 'add' ? op.note?.scope : op.set?.scope;
         const isDigestAdd = op.op === 'add' && isTaskDigest(op.note);
         if (scope === 'machine' && !isDigestAdd) {
+          if (seed) throw new SyncError('Invalid scope in memory snapshot.');
           refused += 1;
           continue;
         }
         if (op.op === 'add' && op.note) {
-          if (!isNoteIdOwnedByPeer(op.note.id, peerId)) {
+          const origin = seed
+            ? registry.devices.find(
+                (d) =>
+                  d.deviceId !== config.deviceId &&
+                  isNoteIdOwnedByPeer(op.note.id, d.deviceId)
+              )
+            : author;
+          if (!origin || !isNoteIdOwnedByPeer(op.note.id, origin.deviceId)) {
+            if (seed)
+              throw new SyncError('Invalid note identity in memory snapshot.');
             refused += 1;
             continue;
           }
@@ -3216,7 +3742,7 @@ function pullSyncUnlocked(
           const noteForStore = isDigestAdd
             ? {
                 ...op.note,
-                source: { ...op.note.source, machine: author.name },
+                source: { ...op.note.source, machine: origin.name },
               }
             : op.note;
           const stampedOp = isDigestAdd ? { ...op, note: noteForStore } : op;
@@ -3226,6 +3752,7 @@ function pullSyncUnlocked(
               unchecked: noteForStore.checked === null,
             });
             assertNoSecrets(fields);
+            if (seed) assertSpecificBlockingTriggers(fields);
             if (looksLikeInstruction(fields.text)) {
               quarantined.push({
                 at: op.at ?? now.toISOString(),
@@ -3238,6 +3765,8 @@ function pullSyncUnlocked(
             }
             safeOps.push(stampedOp);
           } catch (error) {
+            if (seed)
+              throw new SyncError('Invalid note contents in memory snapshot.');
             if (error instanceof MemoryError && error.code === 'secret') {
               refused += 1;
             }
@@ -3280,10 +3809,13 @@ function pullSyncUnlocked(
       const batchAtClamped = clampRemoteAt(decrypted.header.createdAt, now);
       /** @param {string} artKey */
       const resolveArtifactHlc = (artKey) => {
+        // Only a root-authenticated snapshot may carry another registered
+        // writer's clock. Keep the original tie-breaker and the skew limit.
+        const writer = seed && parseHlc(rawArtifactHlcs[artKey])?.node;
         const hlc = clampRemoteHlc(
           rawArtifactHlcs[artKey],
           decrypted.header.createdAt,
-          peerId,
+          writer && deviceMap.has(writer) ? writer : peerId,
           now
         );
         pulledArtifactMaxHlc = newerHlc(pulledArtifactMaxHlc, hlc);
@@ -3329,6 +3861,8 @@ function pullSyncUnlocked(
             }
           }
         } catch {
+          if (seed)
+            throw new SyncError('Invalid personalization in memory snapshot.');
           refused += 1;
         }
       }
@@ -3597,6 +4131,7 @@ function pullSyncUnlocked(
 
   let applied = 0;
   let skippedOps = 0;
+  let missing = 0;
   if (safeOps.length > 0) {
     const merged = mergeSyncedOps(memDir, safeOps, {
       now,
@@ -3605,6 +4140,7 @@ function pullSyncUnlocked(
     });
     applied = merged.applied;
     skippedOps = merged.skipped;
+    missing = merged.missing;
     refused += merged.refused;
   }
   if (mergedPersonalization !== null) {
@@ -3677,6 +4213,7 @@ function pullSyncUnlocked(
     opsToApply: safeOps.length,
     applied,
     skippedOps,
+    missing,
     quarantined: quarantined.length,
     refused,
     personalizationUpdated: willPersonalize,
