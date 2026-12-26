@@ -30,6 +30,7 @@ import { formatLocal } from '../task/markdown.js';
 import { currentTask, resolveTaskName, tasksRoot } from '../task/store.js';
 import { ROOT_DIR } from '../workspace-config.js';
 import { relPosix } from '../paths.js';
+import { isLive, live } from './live.js';
 
 export const DEFAULT_TIMEOUT_MIN = 10;
 /**
@@ -61,7 +62,25 @@ Options
   --help, -h           Show this help (also pnpm agent help)
 
 The prompt is the rest of the command line, or stdin when it is "-".
-Exit code: the agent's exit code (1 when it was stopped by the timeout).`;
+Exit code: the agent's exit code (1 when it was stopped by the timeout).
+
+Live conversations in this workspace and task
+  pnpm agent start <agent> --name <name> [--bin "<cmd>"]
+  pnpm agent sessions
+  pnpm agent send <name> "<message>" [--wait]
+  pnpm agent wait <name> <message-id>
+  pnpm agent stop <name> | --all
+
+An existing harness with a session ID can opt into a manual inbox
+  pnpm agent attach <name>
+  pnpm agent inbox <name> [--wait [--timeout-min 1]]
+  pnpm agent reply <name> <message-id> "<answer>"
+
+Use --task <name> for the same task in another terminal, --json for scripts,
+or - for message text on stdin. Live sessions never enable --write.
+start/attach limits: --max-turns 20 (1-100), --idle-min 15 (1-120),
+--timeout-min 5 (1-30, including queue time). Stop discards the conversation.
+See docs/harness.md for the local trust boundary and provider requirements.`;
 
 /**
  * @typedef {{
@@ -269,9 +288,22 @@ export function formatRecord({
  *   now: () => Date,
  *   spawn: import('../loop/worktree.js').Spawn,
  *   runAgent: typeof runAgent,
- *   readStdin: () => string,
+ *   readStdin: (live?:boolean) => string,
  * }} AgentDeps
  */
+
+/** Read one byte beyond the wire limit, even when the pipe never closes.
+ * @param {number} fd */
+export function readLiveInput(fd) {
+  const buf = Buffer.alloc(65537);
+  let used = 0;
+  while (used < buf.length) {
+    const size = fs.readSync(fd, buf, used, buf.length - used, null);
+    if (!size) return buf.toString('utf8', 0, used);
+    used += size;
+  }
+  throw new Error('Live input exceeds 64 KiB.');
+}
 
 /**
  * @param {Partial<AgentDeps>} [overrides]
@@ -289,7 +321,8 @@ export function defaultAgentDeps(overrides = {}) {
     spawn: /** @type {import('../loop/worktree.js').Spawn} */ (spawnSync),
     runAgent,
     /* c8 ignore next - reads the real stdin; tests inject readStdin */
-    readStdin: () => fs.readFileSync(0, 'utf-8'),
+    readStdin: (live) =>
+      live ? readLiveInput(0) : fs.readFileSync(0, 'utf-8'),
     ...overrides,
   };
 }
@@ -410,10 +443,19 @@ function ask(options, d) {
 
 /**
  * @param {{ argv?: string[], deps?: Partial<AgentDeps> }} [options]
- * @returns {number}
+ * @returns {number | Promise<number>}
  */
 export function main({ argv = process.argv.slice(2), deps = {} } = {}) {
   const d = defaultAgentDeps(deps);
+  if (isLive(argv[0])) {
+    const end = argv.indexOf('--');
+    const options = end < 0 ? argv : argv.slice(0, end);
+    if (options.includes('--help') || options.includes('-h')) {
+      d.log(HELP);
+      return 0;
+    }
+    return live(argv, d).then(() => 0);
+  }
   const options = parseArgs(argv);
   if (options.help || !options.command || options.command === 'help') {
     d.log(HELP);
@@ -428,9 +470,9 @@ export function main({ argv = process.argv.slice(2), deps = {} } = {}) {
 }
 
 /* c8 ignore next 8 - CLI entry point */
-runIfMain(import.meta.url, () => {
+runIfMain(import.meta.url, async () => {
   try {
-    process.exit(main());
+    process.exitCode = await main();
   } catch (error) {
     console.error('Error:', error instanceof Error ? error.message : error);
     process.exit(1);

@@ -420,6 +420,85 @@ and memory through `pnpm`, `pnpm run`, and their direct Node.js entry points.
 Effective permissions depend on the installed version and worktree trust. The workspace guard hook
 requires a trusted worktree.
 
+#### Live conversations
+
+Start a named session for follow-up questions. Each send goes to the same process.
+Run the commands in the same workspace and task. In another terminal, add
+`--task <name>` to each command if the current task differs.
+
+```bash
+pnpm agent start agy --name reviewer --max-turns 8
+pnpm agent send reviewer "Review the queue in utils/agent/session.js" --wait
+pnpm agent send reviewer "How would you test the second issue?" --wait
+pnpm agent sessions
+pnpm agent stop reviewer
+```
+
+| Start with         | Connection                        | Managed runtime                                                               |
+| ------------------ | --------------------------------- | ----------------------------------------------------------------------------- |
+| `agy`              | One stream-json process           | The inspection grants and protected paths used by `agent ask`                 |
+| `codex`            | A dedicated App Server over stdio | One ephemeral, read-only thread with approvals disabled                       |
+| `dsh`              | ACP over stdio                    | A new session in the installed ACP profile with the read-only workspace patch |
+| `claude` or `dscc` | Claude Code stream-json           | Plan mode with Read, Glob and Grep. The dscc profile uses its own provider    |
+
+Use installed, trusted CLIs and profiles. Treat `--bin`, the local tool registry and the
+worker's launch environment (including `PATH` and `SystemRoot`) as trusted local configuration.
+A custom `--bin` must implement the same protocol and restrictions. Messages travel over
+stdin. Native executables receive separate arguments. Windows `.cmd` and `.bat` shims use
+the system `cmd.exe` with checked, quoted arguments, ignoring custom `ComSpec` settings.
+
+Live Codex disables browser, app, plugin and delegation features and disables configured
+MCP servers on the new thread. DSH uses an ACP profile overlay that blocks MCP tool
+calls and runs recognized tool requests through kyoten's workspace guard. Both still
+require trusted profiles. Read-only sandboxing limits writes and can allow reads outside
+the project. Keep sensitive files inaccessible to the provider account. An input rejected
+by the worker before delivery consumes no turn and leaves the other messages queued.
+
+Startup launches a process, while authentication and quota are sometimes
+checked only on the first turn. Managed workers have no write option. They drop parent
+session identifiers and disable kyoten memory hooks. Messages can still reach the model
+provider and the harness can retain its own history. Never send credentials. Keep answers
+as untrusted input and independently check any proposed action.
+
+Omit `--wait` to get a message ID immediately. Run `pnpm agent wait reviewer <message-id>`
+as the original sender to retrieve its answer later. Use `-` to read a message from stdin
+or `--json` for automation. A missing name never starts a new conversation.
+
+**Attach an existing working session.** In an interactive harness with a session ID,
+run `pnpm agent attach emma`. An ordinary terminal needs a distinct `TASK_SESSION`
+to attach. The following exchange requires two terminals.
+
+```bash
+# Sender
+pnpm agent send emma "Which tests should I run?" --wait
+
+# Attached session
+pnpm agent inbox emma --wait
+pnpm agent reply emma <message-id> "Run the queue tests first."
+```
+
+An attached inbox is pulled explicitly. Use `--wait` to wait up to one minute by
+default or add `--timeout-min <n>` for up to 30 minutes. It does not wake a UI, type into an existing
+terminal or start a second model. Only the attached session can read that inbox and
+reply. Ordinary terminals without a session ID share one sender identity. Identity and
+task routing prevent accidental mix-ups within a trusted OS account. They cannot isolate
+hostile processes running as the same user.
+
+Kyoten keeps messages in worker memory. Windows uses a named pipe with a private
+descriptor under the user's AppData directory. Other systems use a Unix socket
+in a private directory under a short, user-owned `XDG_RUNTIME_DIR` or `/tmp`.
+Use the same runtime directory across terminals. A starting session appears in the listing and
+can be stopped before the harness finishes its handshake.
+Each worker accepts up to 20 messages by default, queues at most 16 and limits each
+message to 64 KiB. Use `--max-turns`, `--timeout-min` and `--idle-min` at startup
+to change the turn limit, the five-minute deadline including queue time and the
+15-minute idle expiry. Provider billing still applies. A turn limit counts requested
+messages, not tokens or money. At the limit, answers remain readable until idle
+expiry or stop. `pnpm agent stop --all` closes only sessions in the selected scope.
+Stop and expiry discard the inbox and replies. If an in-flight turn times out or
+the worker disconnects, its outcome can be unknown. Check before resending.
+Kyoten never automatically retries a message.
+
 ### 7. Memory
 
 Personal memory (`pnpm memory`, `utils/memory/`) is machine-local and gitignored: `memory/` holds
