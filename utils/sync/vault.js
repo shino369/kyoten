@@ -2318,17 +2318,12 @@ function stageSeed(
         cursors.pushedOpIds ?? ids.slice(0, cursors.pushedLogOps)
       );
       const pendingIds = new Set();
+      const privateOps = beforeFirstShare(log.ops);
       /** @type {Map<string,Op>} */
       const last = new Map();
       log.ops.forEach((op, i) => {
         const id = String(op.note?.id ?? op.id);
-        // Promotion publishes a synthetic add under the update's opId.
-        // The original machine-only add intentionally never left this device.
-        const privateAdd =
-          op.op === 'add' &&
-          op.note?.scope === 'machine' &&
-          !isTaskDigest(op.note);
-        if (!privateAdd && !op.syncedAt && !published.has(ids[i]))
+        if (!privateOps.has(op) && !op.syncedAt && !published.has(ids[i]))
           pendingIds.add(id);
         const prev = last.get(id);
         if (
@@ -2360,7 +2355,11 @@ function stageSeed(
           note.id,
           cursors.legacyExportTags?.[note.id] ?? issuer.slice(0, 4)
         );
-        const origin = authors.find((d) => isNoteIdOwnedByPeer(id, d.deviceId));
+        // The owner attests to its accepted state. Retirement prevents new
+        // writes but does not erase the provenance of a previously shared note.
+        const origin = registry.devices.find((d) =>
+          isNoteIdOwnedByPeer(id, d.deviceId)
+        );
         const latest = last.get(note.id);
         if (!origin || origin.deviceId === deviceId || !latest) continue;
         // Explicit projection excludes deletion reasons, earlier revisions,
@@ -2626,6 +2625,33 @@ function digestRepoName(source, text) {
 }
 
 /**
+ * Until a machine note is first shared, every operation on it is private.
+ * The promoting update publishes a synthetic add containing its current
+ * fields. Earlier drafts must neither travel nor count as pending edits.
+ * @param {Op[]} ops
+ */
+function beforeFirstShare(ops) {
+  const local = new Set();
+  const hidden = new Set();
+  for (const op of ops) {
+    const id = op.op === 'add' ? op.note?.id : op.id;
+    if (
+      op.op === 'add' &&
+      op.note?.scope === 'machine' &&
+      !isTaskDigest(op.note)
+    )
+      local.add(id);
+    if (
+      op.op === 'update' &&
+      (op.set?.scope === 'user' || op.set?.scope === 'repo')
+    )
+      local.delete(id);
+    if (local.has(id)) hidden.add(op);
+  }
+  return hidden;
+}
+
+/**
  * @param {string} rootDir
  * @param {SyncConfig} config
  * @param {SyncCursors} cursors
@@ -2748,9 +2774,14 @@ function collectOutgoing(rootDir, config, cursors, now = new Date()) {
     return true;
   };
 
+  const privateOps = beforeFirstShare(ops);
   ops.forEach((op, idx) => {
     const opId = opIds[idx];
     if (pushedSet.has(opId)) return;
+    if (privateOps.has(op)) {
+      nextPushedOpIds.add(opId);
+      return;
+    }
     // Do not re-export ops that arrived via remote sync pull.
     if (typeof op.syncedAt === 'string') {
       nextPushedOpIds.add(opId);
@@ -2819,7 +2850,6 @@ function collectOutgoing(rootDir, config, cursors, now = new Date()) {
     }
 
     if (op.op === 'add' && op.note) {
-      if (op.note.scope === 'machine' && !isDigest) return;
       const exportedOp = {
         ...op,
         opId,
@@ -3600,8 +3630,6 @@ function pullSyncUnlocked(
           const origin = seed
             ? registry.devices.find(
                 (d) =>
-                  !d.revokedAt &&
-                  d.mode === 'full' &&
                   d.deviceId !== config.deviceId &&
                   isNoteIdOwnedByPeer(op.note.id, d.deviceId)
               )

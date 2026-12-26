@@ -65,6 +65,57 @@ function setup() {
 }
 
 describe('device bootstrap', { timeout: TIMEOUT }, () => {
+  test('a replacement inherits accepted notes but never unpulled writes from a retired author', () => {
+    const { home, join } = setup();
+    const old = join('retired', 'full');
+    enrollDevice(home, { pubkey: old.publicDevice, mode: 'full' });
+    const dir = memoryDir(old.root);
+    const n = addNote(dir, {
+      scope: 'user',
+      type: 'fact',
+      text: 'Approved before retirement.',
+    }).note;
+    pushSync(old.root);
+    pullSync(home);
+    updateNote(dir, n.id, { text: 'Unaccepted revision.' });
+    pushSync(old.root);
+    revokeDevice(home, old.config.deviceId);
+    const replacement = join('replacement');
+    enrollDevice(home, { pubkey: replacement.publicDevice, withCurrent: true });
+    const pulled = pullSync(replacement.root);
+    expect(pulled.refused).toBeGreaterThanOrEqual(2);
+    expect(loadNotes(memoryDir(replacement.root)).notes).toEqual([n]);
+  });
+
+  test('private edits before promotion never travel with a shared note or block its snapshot', () => {
+    const { home, join, dir } = setup();
+    const early = join('early');
+    enrollDevice(home, { pubkey: early.publicDevice });
+    const n = addNote(dir, {
+      scope: 'machine',
+      type: 'fact',
+      text: 'Local draft.',
+    }).note;
+    setPinned(dir, n.id, true);
+    updateNote(dir, n.id, { text: 'Private intermediate draft.' });
+    updateNote(dir, n.id, { scope: 'user', text: 'Final shared text.' });
+    pushSync(home);
+    pullSync(early.root);
+    const late = join('late');
+    enrollDevice(home, { pubkey: late.publicDevice, withCurrent: true });
+    pullSync(late.root);
+    for (const device of [late, early]) {
+      const target = memoryDir(device.root);
+      expect(loadNotes(target).notes[0]).toMatchObject({
+        id: n.id,
+        text: 'Final shared text.',
+        pinned: true,
+      });
+      expect(
+        fs.readFileSync(path.join(target, 'log.jsonl'), 'utf8')
+      ).not.toContain('draft');
+    }
+  });
   test('a concurrent deletion aborts enrollment without leaving a stale snapshot to publish later', () => {
     const { home, dir, join } = setup();
     const peer = join('writer', 'full');
