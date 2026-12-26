@@ -5,7 +5,7 @@ import { startOwner, runPair } from '../pair/cli.js';
 import { storeCredential, ownerState, getCredential } from '../pair/owner.js';
 import { remoteAPI, join, prepareDevice } from '../pair/client.js';
 import { createController } from '../pair/controller.js';
-import { syncDir } from '../vault.js';
+import { syncDir, reserveDevice } from '../vault.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
@@ -167,6 +167,14 @@ test(
     storeCredential(home, state, origin, key);
     const { call } = createController(home, { origin });
     await expect(
+      join(remote, {
+        vault,
+        origin,
+        call: async () => ({ ...state, epoch: 0 }),
+      })
+    ).rejects.toThrow(/owner/);
+    expect(syncStatus(remote).initialized).toBe(false);
+    await expect(
       join(remote, { vault, origin, call: async () => ({}) })
     ).rejects.toThrow();
     expect(() =>
@@ -222,6 +230,72 @@ test.each([
   ).rejects.toThrow();
 });
 
+test('EOF at the fingerprint prompt releases the workspace', async () => {
+  const rootDir = makeWorkspace('eof');
+  const { PassThrough } = await import('node:stream');
+  const input = new PassThrough();
+  const stdin = vi
+    .spyOn(process, 'stdin', 'get')
+    .mockReturnValue(
+      /** @type {typeof process.stdin} */ (/** @type {unknown} */ (input))
+    );
+  const stop = new AbortController();
+  const ended = runPair(['--vault', 'local'], {
+    rootDir,
+    out: vi.fn(),
+    signal: stop.signal,
+  });
+  const deadline = setTimeout(() => stop.abort(), 500);
+  try {
+    input.end();
+    await expect(ended).rejects.toThrow(/abort|closed/i);
+    expect(stop.signal.aborted).toBe(false);
+    expect(fs.existsSync(path.join(syncDir(rootDir), 'joining', 'pid'))).toBe(
+      false
+    );
+  } finally {
+    clearTimeout(deadline);
+    stdin.mockRestore();
+  }
+});
+
+test('direct pairing interrupt aborts pending HTTP and releases the workspace', async () => {
+  const rootDir = makeWorkspace('direct-interrupt');
+  const file = path.join(syncDir(rootDir), 'joining', 'pid');
+  const network = vi
+    .spyOn(globalThis, 'fetch')
+    .mockImplementation(async (_url, init) => {
+      expect(fs.existsSync(file)).toBe(true);
+      const cancel = process
+        .listeners('SIGTERM')
+        .find((fn) => fn.name === 'cancelPairing');
+      cancel?.('SIGTERM');
+      expect(init?.signal?.aborted).toBe(true);
+      throw new Error('cancelled by test');
+    });
+  try {
+    await expect(
+      runPair(['--via', 'https://main.example.ts.net', '--vault', 'example'], {
+        rootDir,
+        out: vi.fn(),
+      })
+    ).rejects.toThrow(/cancelled/);
+    expect(fs.existsSync(file)).toBe(false);
+  } finally {
+    network.mockRestore();
+  }
+});
+
+test('a stale releaser never removes a replacement reservation', () => {
+  const rootDir = makeWorkspace('replacement');
+  const reservation = reserveDevice(rootDir);
+  const file = path.join(syncDir(rootDir), 'joining', 'pid');
+  fs.writeFileSync(file, '91001');
+  reservation.release();
+  reservation.release();
+  expect(fs.readFileSync(file, 'utf8')).toBe('91001');
+});
+
 test('a dead reservation can be recovered but an invalid PID is never signalled', async () => {
   const rootDir = makeWorkspace('locks');
   const dir = path.join(syncDir(rootDir), 'joining');
@@ -237,6 +311,11 @@ test('a dead reservation can be recovered but an invalid PID is never signalled'
     await expect(runPair(args, deps)).rejects.toThrow(/reservation/);
     expect(signal).not.toHaveBeenCalled();
     fs.writeFileSync(file, '999999');
+    signal.mockImplementationOnce(() => {
+      throw Object.assign(new Error('private pid'), { code: 'EPERM' });
+    });
+    await expect(runPair(args, deps)).rejects.toThrow(/already in progress/);
+    expect(fs.readFileSync(file, 'utf8')).toBe('999999');
     await expect(runPair(args, deps)).rejects.toThrow(/fingerprint/);
     expect(signal).toHaveBeenCalledWith(999999, 0);
     expect(fs.existsSync(file)).toBe(false);

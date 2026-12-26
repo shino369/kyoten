@@ -28,6 +28,23 @@ function publicKey(encoded, type) {
   return encoded;
 }
 
+/** @param {Owner} owner */
+export function checkedOwner(owner) {
+  if (
+    !Number.isSafeInteger(owner?.epoch) ||
+    owner.epoch < 1 ||
+    typeof owner.ownerId !== 'string' ||
+    !/^[a-f0-9]{8}$/.test(owner.ownerId) ||
+    typeof owner.hash !== 'string' ||
+    !/^[a-f0-9]{64}$/.test(owner.hash) ||
+    typeof owner.rootPublicKey !== 'string'
+  )
+    throw new Error('Invalid pairing owner.');
+  const { ownerId, epoch, hash } = owner;
+  const rootPublicKey = publicKey(owner.rootPublicKey, 'ed25519');
+  return { ownerId, epoch, hash, rootPublicKey };
+}
+
 /** Project only fields the owner will actually sign.
  * @param {Owner} owner @param {any} raw @param {unknown} withCurrent @param {string} origin */
 export function proposal(owner, raw, withCurrent, origin) {
@@ -57,7 +74,12 @@ export function proposal(owner, raw, withCurrent, origin) {
     createdAt: new Date(raw.createdAt).toISOString(),
     revokedAt: null,
   };
-  return { owner, origin, device, withCurrent };
+  return {
+    owner: checkedOwner(owner),
+    origin,
+    device,
+    withCurrent,
+  };
 }
 
 /** @param {Proposal} request */

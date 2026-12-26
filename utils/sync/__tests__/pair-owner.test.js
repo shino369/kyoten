@@ -28,6 +28,7 @@ import {
   publish,
 } from '../pair/owner.js';
 import { proposal, challenge, checkProof } from '../pair/proof.js';
+import { prepareDevice } from '../pair/client.js';
 useVaultTmp();
 const origin = 'https://main.example.ts.net';
 const key = { id: 'test', counter: 0, publicKey: 'example' };
@@ -53,6 +54,42 @@ function setup() {
   return { vault, home, remote, init, state, request, saved };
 }
 describe('passkey owner boundary', { timeout: TIMEOUT }, () => {
+  test('a conflicting encryption key is rejected on both fresh and cached retries', () => {
+    const { home, remote, request, state, vault } = setup();
+    const other = generateDeviceIdentity({ name: 'different' }).publicDevice;
+    enrollDevice(home, {
+      pubkey: { ...request.device, x25519PublicKey: other.x25519PublicKey },
+    });
+    for (let i = 0; i < 2; i++) {
+      expect(() =>
+        prepareDevice(remote, {
+          vault,
+          mode: 'receive',
+          rootPublicKey: state.rootPublicKey,
+        })
+      ).toThrow(/conflicting/);
+      expect(syncStatus(remote).config?.mode).toBe('off');
+    }
+  });
+  test('interrupted approval is recognized after refreshing either pairing route', () => {
+    const { home, remote, request, state, saved, vault } = setup();
+    publish(home, state, saved, request, 1, Date.now() + 60000);
+    expect(syncStatus(remote).devices).toHaveLength(1);
+    for (const pin of [
+      { rootPublicKey: state.rootPublicKey },
+      { rootFingerprint: syncStatus(home).rootFingerprint },
+    ]) {
+      expect(() =>
+        prepareDevice(remote, {
+          ...pin,
+          mode: 'receive',
+          name: 'Laptop',
+          vault,
+        })
+      ).toThrow(/already.*sync device list.*sync pull/i);
+      expect(syncStatus(remote).config?.mode).toBe('off');
+    }
+  });
   test('applies the first pull inside completion and never imports a revoked enrollment', () => {
     const { home, remote, request, state, saved } = setup();
     addNote(memoryDir(home), {
@@ -203,11 +240,24 @@ describe('passkey owner boundary', { timeout: TIMEOUT }, () => {
 test('normalizes new requests without accepting unknown device keys, display spoofing or mode changes', () => {
   const d = generateDeviceIdentity({ name: 'test' }).publicDevice;
   const state = {
-    rootPublicKey: 'root',
-    ownerId: 'abcd',
+    rootPublicKey: d.ed25519PublicKey,
+    ownerId: 'abcd0123',
     epoch: 1,
-    hash: 'hash',
+    hash: 'a'.repeat(64),
   };
+  for (const change of [
+    { epoch: undefined },
+    { epoch: 0 },
+    { epoch: '1' },
+    { ownerId: 'bad' },
+    { hash: 'bad' },
+    { rootPublicKey: d.x25519PublicKey },
+  ])
+    expect(() =>
+      proposal(/** @type {any} */ ({ ...state, ...change }), d, false, origin)
+    ).toThrow();
+  const extended = { ...state, ignored: true };
+  expect(proposal(extended, d, false, origin).owner).toEqual(state);
   for (const patch of [
     { mode: 'admin' },
     { name: 'A\u202e.' },

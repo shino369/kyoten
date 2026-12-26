@@ -127,8 +127,10 @@ pnpm sync pair serve --origin https://main.example.ts.net:9443 --setup
 ```
 
 3. Open that exact address on your phone and bookmark it. Enter the single-use setup code
-   from the main PC within five minutes. Create a passkey and compare the credential suffix
-   shown on your phone with the one on the main PC. Type `YES` on the PC only if they match.
+   from the main PC. Create a passkey and compare the credential suffix shown on your
+   phone with the one on the main PC. Type `YES` on the PC only if they match. Complete
+   all three steps within five minutes of starting setup. If the phone disconnects,
+   check the main PC for `Passkey registered.` before starting over.
 4. Keep the owner command running while pairing devices. On subsequent starts use the same
    command without `--setup`. The listener binds to `127.0.0.1` on port 8734 by default.
    Use `--port` to change that internal port and adjust the proxy target. HTTP localhost
@@ -166,7 +168,9 @@ confirm the additional permission on the phone.
 `--via https://main.example.ts.net:9443` instead of entering the vault fingerprint.
 The exact HTTPS address must already be trusted. Enter the resulting eight-character
 code under **Use a direct connection code** on the phone. A short code selects a request.
-Approval still requires the passkey.
+Approval still requires the passkey. The new PC has one minute to prove that it holds
+the device keys. The five-minute approval window starts after this proof. Direct
+requests have their own limits so the owner can still scan a QR code.
 
 ### Stop, reset and recover
 
@@ -179,6 +183,8 @@ Approval still requires the passkey.
 - If you lose access to the phone or change origins, stop the listener, run
   `pnpm sync pair reset --yes` locally on the owner and repeat setup. Reset does not
   revoke devices. Check `pnpm sync device list` and revoke any unwanted devices separately.
+- Ctrl+C cancels the local wait on either route. Check the signed device list if the
+  owner may have already approved. Cancellation cannot revoke a grant.
 - Only one `sync init` or `sync pair` can set up the same workspace at a time.
   An unconfirmed join stays in `off` mode and keeps its device identity for retry.
   If the initial pull fails after enrollment, sync returns to `off`. Fix the pull error

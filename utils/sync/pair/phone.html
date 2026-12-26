@@ -425,9 +425,9 @@
       el('enroll').onsubmit = (e) => {
         e.preventDefault();
         run(async () => {
-          const options = await api('register', {
-            code: el('setup-code').value,
-          });
+          const code = el('setup-code').value;
+          const options = await api('register', { code });
+          el('setup-code').value = '';
           let key;
           try {
             key = await navigator.credentials.create({
@@ -443,7 +443,7 @@
             'Confirm the matching credential ending on your main PC.\n' +
               key.id.slice(-10)
           );
-          await api('finish', { response: key.toJSON() });
+          await api('finish', { code, response: key.toJSON() });
           await home();
           notice('Passkey registered. You can now approve a computer.');
         });
@@ -473,9 +473,11 @@
       const canvas = document.createElement('canvas');
       const ctx = canvas.getContext('2d', { willReadFrequently: true });
       function readQR(img, w, h) {
+        if (!w || !h) return null;
         const scale = Math.min(1, 1400 / Math.max(w, h));
         canvas.width = Math.floor(w * scale);
         canvas.height = Math.floor(h * scale);
+        if (!canvas.width || !canvas.height) return null;
         ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
         return jsQR(
           ctx.getImageData(0, 0, canvas.width, canvas.height).data,
@@ -487,11 +489,16 @@
       el('image').onchange = () =>
         run(async () => {
           const input = el('image');
-          if (!input.files[0]) return;
-          const img = await createImageBitmap(input.files[0]);
+          const file = input.files[0];
           input.value = '';
-          const qr = readQR(img, img.width, img.height);
-          img.close();
+          if (!file) return;
+          const img = await createImageBitmap(file);
+          let qr;
+          try {
+            qr = readQR(img, img.width, img.height);
+          } finally {
+            img.close();
+          }
           if (!qr)
             throw new Error('No readable QR code found. Try a clearer image.');
           await review({ qr });
@@ -511,9 +518,24 @@
           v.hidden = false;
           el('scan').textContent = 'Stop camera';
           await v.play();
+          let failures = 0;
           function next() {
             if (!stream) return;
-            const qr = readQR(v, v.videoWidth, v.videoHeight);
+            let qr;
+            try {
+              if (v.readyState >= 2) {
+                qr = readQR(v, v.videoWidth, v.videoHeight);
+                failures = 0;
+              }
+            } catch {
+              if (++failures >= 5) {
+                stopCamera();
+                notice(
+                  'Cannot read camera frames. Restart the camera or choose a QR image.'
+                );
+                return;
+              }
+            }
             if (qr && !busy) run(() => review({ qr }));
             else frame = setTimeout(next, 250);
           }

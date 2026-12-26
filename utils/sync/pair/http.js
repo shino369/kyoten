@@ -15,6 +15,7 @@ export function listenPairing({ origin, port, html, scanner, call }) {
       res.setHeader('Cache-Control', 'no-store');
       res.setHeader('X-Content-Type-Options', 'nosniff');
       res.setHeader('X-Frame-Options', 'DENY');
+      res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
       res.setHeader('Referrer-Policy', 'no-referrer');
       res.setHeader(
         'Permissions-Policy',
@@ -72,6 +73,9 @@ export function listenPairing({ origin, port, html, scanner, call }) {
         const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
         if (!body || typeof body !== 'object' || Array.isArray(body))
           throw new Error('Invalid body');
+        // The owner can take the rest of the five-minute setup window to
+        // confirm. Only this response needs longer than the usual idle limit.
+        if (route === 'finish') req.socket.setTimeout(315000);
         res.end(JSON.stringify(await call(route, body)));
       } catch {
         res.statusCode = 400;

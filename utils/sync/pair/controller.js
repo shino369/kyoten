@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { keyFingerprint } from '../crypto.js';
 import {
   approvalOrigin,
@@ -18,6 +18,14 @@ import { proposal, challenge, checkProof, summary } from './proof.js';
 import { readQR } from './qr.js';
 
 export const LIFETIME = 5 * 60_000;
+const PROOF_WINDOW = 60_000;
+/** @param {string|undefined} expected @param {unknown} supplied */
+function matches(expected, supplied) {
+  if (!expected || typeof supplied !== 'string') return false;
+  const value = Buffer.from(supplied);
+  const target = Buffer.from(expected);
+  return value.length === target.length && timingSafeEqual(value, target);
+}
 const code = (size = 4) => randomBytes(size).toString('hex').toUpperCase();
 /** @param {string} input */
 const normalize = (input) => String(input).toUpperCase().replace(/[ -]/g, '');
@@ -26,7 +34,7 @@ const normalize = (input) => String(input).toUpperCase().replace(/[ -]/g, '');
 
 /** No root material or raw vault URLs cross the HTTP boundary.
  * @param {string} rootDir
- * @param {{origin:string,setup?:boolean,confirm?:(fingerprint:string)=>Promise<boolean>}} options */
+ * @param {{origin:string,setup?:boolean,confirm?:(fingerprint:string,signal:AbortSignal)=>Promise<boolean>}} options */
 export function createController(rootDir, { origin, setup = false, confirm }) {
   origin = approvalOrigin(origin);
   const initial = ownerState(rootDir);
@@ -55,6 +63,8 @@ export function createController(rootDir, { origin, setup = false, confirm }) {
   const pending = new Map();
   let windowEnd = 0,
     attempts = 0;
+  let requestWindow = 0,
+    requests = 0;
   /** @param {string} route @param {any} body @returns {Promise<any>} */
   async function call(route, body) {
     const now = Date.now();
@@ -78,7 +88,7 @@ export function createController(rootDir, { origin, setup = false, confirm }) {
       if (
         route === 'register' &&
         !started &&
-        normalize(body.code) === setupCode
+        matches(setupCode, normalize(body.code))
       ) {
         started = true;
         const options = await registration(
@@ -88,11 +98,23 @@ export function createController(rootDir, { origin, setup = false, confirm }) {
         registrationChallenge = options.challenge;
         return options;
       }
-      if (route === 'finish' && registrationChallenge) {
+      if (
+        route === 'finish' &&
+        registrationChallenge &&
+        matches(setupCode, normalize(body.code))
+      ) {
         const step = registrationChallenge;
         registrationChallenge = '';
         const key = await verifyRegistration(origin, step, body.response);
-        if (!(await confirm?.(key.id.slice(-10))) || Date.now() >= deadline)
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) throw new Error('Setup expired.');
+        if (
+          !(await confirm?.(
+            key.id.slice(-10),
+            AbortSignal.timeout(remaining)
+          )) ||
+          Date.now() >= deadline
+        )
           throw new Error('Owner confirmation required.');
         storeCredential(rootDir, initial, origin, key);
         registering = false;
@@ -102,15 +124,30 @@ export function createController(rootDir, { origin, setup = false, confirm }) {
     }
     if (route === 'status') {
       const item = pending.get(body.id);
-      if (!item || item.secret !== body.secret)
+      if (!item || !matches(item.secret, body.secret))
         throw new Error('Unknown pairing request.');
       return { state: item.state };
     }
     if (route === 'info' || route === 'request') {
+      if (route === 'request') {
+        if (now >= requestWindow) {
+          requests = 0;
+          requestWindow = now + PROOF_WINDOW;
+        }
+        if (++requests > 16) throw new Error('Too many requests.');
+        // Reserve capacity for scanned QR codes even if all direct clients
+        // finish their key proofs. Never evict a previously reviewed QR.
+        const items = [...pending.values()];
+        if (
+          items.length >= 16 ||
+          items.filter((p) => p.state === 'unproven').length >= 8 ||
+          items.filter((p) => p.state === 'unproven' || p.code).length >= 12
+        )
+          throw new Error('Pairing inbox full.');
+      }
       credential();
       const owner = ownerState(rootDir);
       if (route === 'info') return owner;
-      if (pending.size >= 16) throw new Error('Pairing inbox full.');
       const request = proposal(owner, body.device, body.withCurrent, origin);
       const { envelope, issuer, secret } = challenge(request);
       const id = randomUUID();
@@ -118,7 +155,7 @@ export function createController(rootDir, { origin, setup = false, confirm }) {
         request,
         secret,
         state: 'unproven',
-        expires: now + LIFETIME,
+        expires: now + PROOF_WINDOW,
         code: '',
       });
       return { id, envelope, issuer };
@@ -132,6 +169,7 @@ export function createController(rootDir, { origin, setup = false, confirm }) {
       )
         throw new Error('Device proof rejected.');
       item.state = 'pending';
+      item.expires = now + LIFETIME;
       do {
         item.code = code();
       } while (
@@ -177,7 +215,7 @@ export function createController(rootDir, { origin, setup = false, confirm }) {
     }
     if (route === 'decide') {
       const item = [...pending.values()].find(
-        (p) => p.state === 'reviewing' && p.ticket === body.id
+        (p) => p.state === 'reviewing' && matches(p.ticket, body.id)
       );
       if (!item?.challenge || !item.saved) throw new Error('Approval expired.');
       if (body.action === 'deny') {

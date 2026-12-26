@@ -72,6 +72,9 @@ test('phone passkey authorizes the scanned PC with only Git access', async ({
   });
   /** @type {Promise<number>|undefined} */
   let result;
+  const cancel = new AbortController();
+  /** @type {Promise<unknown>[]} */
+  const joining = [];
   try {
     await page.goto(origin);
     await page.locator('#setup-code').fill(setupCode);
@@ -94,8 +97,9 @@ test('phone passkey authorizes the scanned PC with only Git access', async ({
         '--root-fingerprint',
         init.rootFingerprint,
       ],
-      { rootDir: remote, out: () => {} }
+      { rootDir: remote, out: () => {}, signal: cancel.signal }
     );
+    joining.push(result.catch(() => {}));
     await expect.poll(() => fs.existsSync(image)).toBe(true);
     // Scan a rasterized image of the CLI's actual SVG through the phone file input.
     const qr = await context.newPage();
@@ -103,6 +107,59 @@ test('phone passkey authorizes the scanned PC with only Git access', async ({
     await qr.setContent(fs.readFileSync(image, 'utf8'));
     const buffer = await qr.locator('svg').screenshot();
     await qr.close();
+    // Exercise the video loop with the real QR, an unready first frame and
+    // one transient draw failure. Keep the request for the file path below.
+    await page.evaluate(async (data) => {
+      // This callback runs in the page, while the E2E project uses Node types.
+      const browser = /** @type {any} */ (globalThis);
+      const img = await browser.createImageBitmap(
+        new Blob([Uint8Array.from(atob(data), (c) => c.charCodeAt(0))], {
+          type: 'image/png',
+        })
+      );
+      const canvas = browser.document.createElement('canvas');
+      canvas.width = img.width;
+      canvas.height = img.height;
+      browser.navigator.mediaDevices.getUserMedia = async () => {
+        const stream = canvas.captureStream(5);
+        const tick = setInterval(() => {
+          if (stream.active) canvas.getContext('2d').drawImage(img, 0, 0);
+          else {
+            clearInterval(tick);
+            img.close();
+          }
+        }, 100);
+        return stream;
+      };
+      const video = browser.document.querySelector('video');
+      let attempts = 0;
+      Object.defineProperty(video, 'videoWidth', {
+        get: () => {
+          attempts++;
+          if (attempts === 1) return 0;
+          if (attempts === 2)
+            throw new DOMException('Frame lost', 'InvalidStateError');
+          return canvas.width;
+        },
+      });
+    }, buffer.toString('base64'));
+    await page.route(
+      '**/api/review',
+      (route) => route.fulfill({ status: 400 }),
+      { times: 1 }
+    );
+    const camera = page.waitForRequest('**/api/review', { timeout: 7000 });
+    await page.locator('#scan').click();
+    expect((await camera).postDataJSON().qr).toMatch(/^KYT1\./);
+    await expect(page.locator('#notice')).toContainText('unavailable');
+    await expect(page.locator('#video')).toBeHidden();
+    await page.locator('#image').setInputFiles({
+      name: 'corrupt.png',
+      mimeType: 'image/png',
+      buffer: Buffer.from('invalid'),
+    });
+    await expect(page.locator('#image')).toHaveValue('');
+    await expect(page.locator('#choose')).toBeEnabled();
     const [chooser] = await Promise.all([
       page.waitForEvent('filechooser', { timeout: 4000 }),
       page.getByText('Choose QR image').press('Enter'),
@@ -140,6 +197,7 @@ test('phone passkey authorizes the scanned PC with only Git access', async ({
       ],
       {
         rootDir: second,
+        signal: cancel.signal,
         out(line) {
           if (line.startsWith('Enter ')) code = line.split(' ')[1];
         },
@@ -148,6 +206,7 @@ test('phone passkey authorizes the scanned PC with only Git access', async ({
       () => '',
       (error) => String(error)
     );
+    joining.push(denied);
     await expect.poll(() => code).toMatch(/^[A-F0-9]{8}$/);
     await page.locator('summary').click();
     await page.locator('#code').fill(code);
@@ -161,6 +220,8 @@ test('phone passkey authorizes the scanned PC with only Git access', async ({
     expect(syncStatus(home).devices).toHaveLength(2);
     expect(syncStatus(second).config?.mode).toBe('off');
   } finally {
+    cancel.abort();
+    await Promise.allSettled(joining);
     await service.close();
     await cdp.send('WebAuthn.removeVirtualAuthenticator', { authenticatorId });
     fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 3 });

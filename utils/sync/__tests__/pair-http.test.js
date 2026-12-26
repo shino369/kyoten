@@ -37,8 +37,14 @@ function send(port, path, { headers = {}, body = '{}', method = 'POST' } = {}) {
   });
 }
 test('loopback HTTP strictly gates the mobile API, limits payloads and never relays internal errors', async () => {
+  let finishTimeout;
+  /** @type {import('node:net').Socket} */
+  let socket;
   const called = vi.fn(async (route) => {
-    if (route === 'finish') throw new Error('sensitive diagnostics');
+    if (route === 'finish') {
+      finishTimeout = socket.timeout;
+      throw new Error('sensitive diagnostics');
+    }
     return { route };
   });
   const server = listenPairing({
@@ -55,7 +61,11 @@ test('loopback HTTP strictly gates the mobile API, limits payloads and never rel
     expect(address).toBe('127.0.0.1');
     expect(await send(port, '/', { method: 'GET', body: '' })).toMatchObject({
       code: 200,
-      headers: { 'cache-control': 'no-store', 'x-frame-options': 'DENY' },
+      headers: {
+        'cache-control': 'no-store',
+        'x-frame-options': 'DENY',
+        'cross-origin-resource-policy': 'same-origin',
+      },
     });
     for (const headers of [
       { origin: 'https://elsewhere.example.ts.net' },
@@ -80,7 +90,11 @@ test('loopback HTTP strictly gates the mobile API, limits payloads and never rel
       code: 200,
       data: '{"route":"review"}',
     });
+    server.once('request', (req) => {
+      socket = req.socket;
+    });
     const failed = await send(port, '/api/finish');
+    expect(finishTimeout).toBeGreaterThan(300000);
     expect(failed.code).toBe(400);
     expect(failed.data).not.toContain('sensitive');
   } finally {

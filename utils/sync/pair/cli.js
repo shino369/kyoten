@@ -14,18 +14,27 @@ import { join } from './client.js';
 import { joinByQR } from './qr.js';
 
 /** @typedef {(line:string)=>void} Out */
-/** @param {string} prompt */
-async function ask(prompt) {
+/** @param {string} prompt @param {AbortSignal} signal */
+async function ask(prompt, signal) {
   const io = createInterface({ input: process.stdin, output: process.stdout });
+  const cancel = new AbortController();
+  const interrupt = () => cancel.abort();
+  io.once('SIGINT', interrupt);
+  io.once('close', interrupt);
   try {
-    return (await io.question(prompt)).trim();
+    return (
+      await io.question(prompt, {
+        signal: AbortSignal.any([signal, cancel.signal]),
+      })
+    ).trim();
   } finally {
+    io.off('close', interrupt);
     io.close();
   }
 }
 
 /** @param {string} rootDir
- * @param {{origin:string,port?:number,setup?:boolean,out:Out,confirm?:(label:string)=>Promise<boolean>}} options */
+ * @param {{origin:string,port?:number,setup?:boolean,out:Out,confirm?:(label:string,signal:AbortSignal)=>Promise<boolean>}} options */
 export async function startOwner(
   rootDir,
   { origin, port, setup = false, out, confirm }
@@ -41,25 +50,38 @@ export async function startOwner(
     (local && bind !== Number(url.port))
   )
     throw new Error('Expected a matching loopback port from 1024 to 65535.');
+  const stopped = new AbortController();
   const { call, setupCode } = createController(rootDir, {
     origin,
     setup,
-    confirm:
-      confirm ??
-      (async (label) => {
+    confirm: async (label, deadline) => {
+      const signal = AbortSignal.any([deadline, stopped.signal]);
+      if (confirm) return (await confirm(label, signal)) && !signal.aborted;
+      try {
         out(
           'Check your own phone. Its credential ID must end in ' + label + '.'
         );
         return (
-          (await ask('Type YES to register this passkey on the owner PC: ')) ===
-          'YES'
+          (await ask(
+            'Type YES to register this passkey on the owner PC: ',
+            signal
+          )) === 'YES'
         );
-      }),
+      } catch (error) {
+        // Readline receives Ctrl+C itself while a question is active.
+        if (!signal.aborted) await close();
+        throw error;
+      }
+    },
   });
   const server = await startListener({
     origin,
     port: bind,
-    call,
+    async call(route, body) {
+      const response = await call(route, body);
+      if (route === 'finish') out('Passkey registered.');
+      return response;
+    },
     html: fs.readFileSync(new URL('./phone.html', import.meta.url), 'utf8'),
     scanner: fs.readFileSync(new URL(import.meta.resolve('jsqr')), 'utf8'),
   });
@@ -70,7 +92,13 @@ export async function startOwner(
     );
     out('Setup code ' + setupCode);
   }
-  return server;
+  async function close() {
+    stopped.abort();
+    await server.close();
+  }
+  const cancelPrompt = () => stopped.abort();
+  void server.ended.then(cancelPrompt, cancelPrompt);
+  return { ...server, close };
 }
 
 /** @param {ReturnType<typeof import('./proof.js').summary>} info @param {Out} out */
@@ -87,8 +115,8 @@ function describe(info, out) {
   );
 }
 
-/** @param {string[]} args @param {{rootDir:string,out:Out}} deps @returns {Promise<number>} */
-export async function runPair(args, { rootDir, out }) {
+/** @param {string[]} args @param {{rootDir:string,out:Out,signal?:AbortSignal}} deps @returns {Promise<number>} */
+export async function runPair(args, { rootDir, out, signal }) {
   if (args[0] === 'reset') {
     if (args.length !== 2 || args[1] !== '--yes')
       throw new Error(
@@ -148,7 +176,16 @@ export async function runPair(args, { rootDir, out }) {
       'Use pair --vault <url> with the fingerprint on your phone, or add --via <trusted HTTPS origin>.'
     );
   const reservation = reserveDevice(rootDir);
+  const interrupt = new AbortController();
+  function cancelPairing() {
+    interrupt.abort();
+  }
+  process.once('SIGINT', cancelPairing);
+  process.once('SIGTERM', cancelPairing);
   const common = {
+    signal: signal
+      ? AbortSignal.any([signal, interrupt.signal])
+      : interrupt.signal,
     reservation,
     vault: v.vault,
     mode: v.mode,
@@ -156,6 +193,7 @@ export async function runPair(args, { rootDir, out }) {
     withCurrent: v['with-current'],
   };
   try {
+    common.signal.throwIfAborted();
     let result;
     if (v.via !== undefined) {
       result = await join(rootDir, {
@@ -174,20 +212,14 @@ export async function runPair(args, { rootDir, out }) {
       const rootFingerprint =
         v['root-fingerprint'] ??
         (await ask(
-          'Vault fingerprint from your trusted phone page (16 hex digits): '
+          'Vault fingerprint from your trusted phone page (16 hex digits): ',
+          common.signal
         ));
       const file = path.join(syncDir(rootDir), 'pair.svg');
       let written = false;
-      const interrupt = new AbortController();
-      function cancelPairing() {
-        interrupt.abort();
-      }
-      process.once('SIGINT', cancelPairing);
-      process.once('SIGTERM', cancelPairing);
       try {
         result = await joinByQR(rootDir, {
           ...common,
-          signal: interrupt.signal,
           ownerId: v['owner-id'],
           rootFingerprint,
           ready: ({ qr, summary }) => {
@@ -207,8 +239,6 @@ export async function runPair(args, { rootDir, out }) {
           },
         });
       } finally {
-        process.off('SIGINT', cancelPairing);
-        process.off('SIGTERM', cancelPairing);
         if (written) fs.rmSync(file, { force: true });
       }
     }
@@ -222,6 +252,8 @@ export async function runPair(args, { rootDir, out }) {
       );
     return 0;
   } finally {
+    process.off('SIGINT', cancelPairing);
+    process.off('SIGTERM', cancelPairing);
     reservation.release();
   }
 }

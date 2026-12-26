@@ -15,7 +15,11 @@ import {
 import { createController } from '../pair/controller.js';
 import { join } from '../pair/client.js';
 import { joinByQR } from '../pair/qr.js';
-import { runPair } from '../pair/cli.js';
+import { runPair, startOwner } from '../pair/cli.js';
+import { createServer } from 'node:net';
+import { once } from 'node:events';
+import { createInterface } from 'node:readline/promises';
+import { PassThrough } from 'node:stream';
 import fs from 'node:fs';
 import path from 'node:path';
 import { generateDeviceIdentity } from '../crypto.js';
@@ -33,6 +37,7 @@ import {
   authentication,
   verifyApproval,
 } from '../pair/passkey.js';
+vi.mock('node:readline/promises', { spy: true });
 const origin = 'https://main.example.ts.net:9443';
 const rp = 'main.example.ts.net';
 const id = randomBytes(32).toString('base64url');
@@ -155,17 +160,17 @@ test('rejects different challenge, RP, port, framing and missing UV or UP', asyn
 });
 
 /** @param {string} challenge */
-function attestation(challenge) {
+function attestation(challenge, site = origin) {
   const json = Buffer.from(
     JSON.stringify({
       type: 'webauthn.create',
-      origin,
+      origin: site,
       challenge,
       crossOrigin: false,
     })
   );
   const authData = Buffer.concat([
-    hash(rp),
+    hash(new URL(site).hostname),
     Buffer.from([69, 0, 0, 0, 0]),
     Buffer.alloc(16),
     Buffer.from([0, 32]),
@@ -206,7 +211,10 @@ describe('passkey approval round trip', { timeout: TIMEOUT }, () => {
     const { call, setupCode } = controller;
     async function register() {
       const options = await call('register', { code: setupCode });
-      return call('finish', { response: attestation(options.challenge) });
+      return call('finish', {
+        code: setupCode,
+        response: attestation(options.challenge),
+      });
     }
     return { home, vault, remote, controller, register, call, setupCode };
   }
@@ -261,6 +269,130 @@ describe('passkey approval round trip', { timeout: TIMEOUT }, () => {
     expect(syncStatus(remote).config?.mode).toBe('off');
     expect(syncStatus(home).devices).toHaveLength(1);
   });
+  test.each(['interrupt', 'shutdown'])(
+    'owner confirmation stops with its listener on %s',
+    async (action) => {
+      const { home } = fixture();
+      const probe = createServer().listen(0, '127.0.0.1');
+      await once(probe, 'listening');
+      const port = /** @type {import('node:net').AddressInfo} */ (
+        probe.address()
+      ).port;
+      probe.close();
+      await once(probe, 'close');
+      const site = 'http://localhost:' + port;
+      let code = '';
+      const service = await startOwner(home, {
+        origin: site,
+        setup: true,
+        out: (line) => {
+          if (line.startsWith('Setup code ')) code = line.slice(11);
+        },
+      });
+      const cli = vi.mocked(createInterface);
+      const input = new PassThrough();
+      const stdin = vi
+        .spyOn(process, 'stdin', 'get')
+        .mockReturnValue(
+          /** @type {typeof process.stdin} */ (/** @type {unknown} */ (input))
+        );
+      const post = async (
+        /** @type {string} */ route,
+        /** @type {object} */ body
+      ) =>
+        fetch(site + '/api/' + route, {
+          method: 'POST',
+          headers: {
+            'x-kyoten-pair': 'phone',
+            origin: site,
+            'content-type': 'application/json',
+          },
+          body: JSON.stringify(body),
+        });
+      try {
+        const opts = /** @type {{challenge:string}} */ (
+          await (await post('register', { code })).json()
+        );
+        const finish = post('finish', {
+          code,
+          response: attestation(opts.challenge, site),
+        }).catch(() => undefined);
+        await vi.waitFor(() => expect(cli).toHaveBeenCalled(), {
+          timeout: 3000,
+        });
+        const io = cli.mock.results[0].value;
+        const closed = vi.fn();
+        io.once('close', closed);
+        if (action === 'interrupt') io.emit('SIGINT');
+        else await service.close();
+        const stopped = vi.fn();
+        void service.ended.then(stopped);
+        try {
+          await vi.waitFor(
+            () => {
+              expect(stopped).toHaveBeenCalled();
+              expect(closed).toHaveBeenCalled();
+            },
+            { timeout: 2000 }
+          );
+          expect(() => getCredential(home)).toThrow();
+        } finally {
+          if (!closed.mock.calls.length) io.emit('SIGINT');
+        }
+        await finish;
+      } finally {
+        cli.mockClear();
+        stdin.mockRestore();
+        input.destroy();
+        await service.close();
+      }
+    }
+  );
+
+  test('a finish without the setup code cannot consume the registration', async () => {
+    const { call, setupCode } = fixture();
+    const options = await call('register', { code: setupCode });
+    await expect(call('finish', {})).rejects.toThrow();
+    await expect(call('finish', { code: 'incorrect' })).rejects.toThrow();
+    await expect(
+      call('finish', {
+        code: setupCode,
+        response: attestation(options.challenge),
+      })
+    ).resolves.toEqual({ state: 'registered' });
+  });
+
+  test('owner confirmation gets only the time left for setup and cannot register late', async () => {
+    const { home } = fixture();
+    const clock = vi.spyOn(Date, 'now');
+    const start = Date.now();
+    const timeout = vi.spyOn(AbortSignal, 'timeout');
+    try {
+      const { call, setupCode } = createController(home, {
+        origin,
+        setup: true,
+        confirm: async (_label, signal) => {
+          expect(signal.aborted).toBe(false);
+          clock.mockReturnValue(start + 301000);
+          return true;
+        },
+      });
+      const options = await call('register', { code: setupCode });
+      clock.mockReturnValue(start + 180000);
+      await expect(
+        call('finish', {
+          code: setupCode,
+          response: attestation(options.challenge),
+        })
+      ).rejects.toThrow(/confirmation/);
+      expect(timeout.mock.calls.at(-1)?.[0]).toBeLessThan(125000);
+      expect(() => getCredential(home)).toThrow();
+    } finally {
+      timeout.mockRestore();
+      clock.mockRestore();
+    }
+  });
+
   test('caps setup attempts, expires setup, rejects proof guesses and limits outstanding requests', async () => {
     const { register, call, setupCode } = fixture();
     for (let i = 0; i < 10; i++)
@@ -282,13 +414,28 @@ describe('passkey approval round trip', { timeout: TIMEOUT }, () => {
     }
     await expect(call('other', {})).rejects.toThrow();
     const device = generateDeviceIdentity({ name: 'New device' }).publicDevice;
-    for (let i = 0; i < 16; i++) {
+    for (let i = 0; i < 8; i++) {
       const { id } = await call('request', { device, withCurrent: false });
       await expect(call('prove', { id, signature: 'wrong' })).rejects.toThrow();
     }
     await expect(
       call('request', { device, withCurrent: false })
     ).rejects.toThrow(/full/);
+    for (let i = 0; i < 7; i++)
+      await expect(
+        call('request', { device, withCurrent: false })
+      ).rejects.toThrow(/full/);
+    await expect(
+      call('request', { device, withCurrent: false })
+    ).rejects.toThrow(/Too many/);
+    const later = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 61000);
+    try {
+      await expect(
+        call('request', { device, withCurrent: false })
+      ).resolves.toHaveProperty('id');
+    } finally {
+      later.mockRestore();
+    }
   });
   test('CLI direct mode verifies the enrollment after polling through a pending response', async () => {
     const { home, remote, vault, register, call } = fixture();
@@ -365,6 +512,14 @@ describe('passkey approval round trip', { timeout: TIMEOUT }, () => {
       const { home, remote, vault, call, register } = fixture();
       await register();
       const page = await call('page', {});
+      if (mode === 'receive') {
+        const device = generateDeviceIdentity({ name: 'Other' }).publicDevice;
+        for (let i = 0; i < 8; i++)
+          await call('request', { device, withCurrent: false });
+        await expect(
+          call('request', { device, withCurrent: false })
+        ).rejects.toThrow(/full/);
+      }
       const network = vi
         .spyOn(globalThis, 'fetch')
         .mockRejectedValue(new Error('No tailnet from remote'));

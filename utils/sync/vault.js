@@ -1327,7 +1327,7 @@ function rehomeNotesForRekey(
 }
 
 /** Keep the reservation across asynchronous polling. Use a short filesystem
- * lock only to claim it or recover from an interrupted command.
+ * lock to claim, recover or release the reservation.
  * @param {string} rootDir */
 export function reserveDevice(rootDir) {
   const dir = path.join(syncDir(rootDir), 'joining');
@@ -1342,8 +1342,9 @@ export function reserveDevice(rootDir) {
         process.kill(pid, 0);
         throw new Error('Pairing already in progress.');
       } catch (error) {
-        if (/** @type {NodeJS.ErrnoException} */ (error).code !== 'ESRCH')
-          throw error;
+        const code = /** @type {NodeJS.ErrnoException} */ (error).code;
+        if (code === 'EPERM') throw new Error('Pairing already in progress.');
+        if (code !== 'ESRCH') throw error;
       }
     }
     writeFileAtomic(lease, String(process.pid));
@@ -1356,10 +1357,28 @@ export function reserveDevice(rootDir) {
     },
     release() {
       if (!active) return;
+      withLock(dir, () => {
+        if (
+          fs.existsSync(lease) &&
+          fs.readFileSync(lease, 'utf8') === String(process.pid)
+        )
+          fs.rmSync(lease, { force: true });
+      });
       active = false;
-      fs.rmSync(lease, { force: true });
     },
   };
+}
+
+/** Check a signed enrollment against both locally held keys, even on retries.
+ * @param {string} rootDir @param {PublicDevice} device */
+export function matchesDeviceIdentity(rootDir, device) {
+  const identity = readIdentity(rootDir);
+  return (
+    device.deviceId === identity.deviceId &&
+    device.ed25519PublicKey ===
+      deriveEd25519PublicKey(identity.ed25519PrivateKey) &&
+    device.x25519PublicKey === deriveX25519PublicKey(identity.x25519PrivateKey)
+  );
 }
 
 /** @typedef {ReturnType<typeof reserveDevice>} DeviceReservation */

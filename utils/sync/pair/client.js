@@ -3,13 +3,29 @@ import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import {
   initSync,
+  matchesDeviceIdentity,
   provePairing,
   completePairing,
   syncDir,
   syncStatus,
 } from '../vault.js';
 import { approvalOrigin } from './passkey.js';
-import { proposal, summary } from './proof.js';
+import { checkedOwner, proposal, summary } from './proof.js';
+
+/** @param {string} rootDir @param {ReturnType<typeof syncStatus>} status */
+function checkExisting(rootDir, status) {
+  const existing = status.devices?.find(
+    (d) => d.deviceId === status.config?.deviceId
+  );
+  if (!existing) return;
+  if (existing.revokedAt || !matchesDeviceIdentity(rootDir, existing))
+    throw new Error(
+      'Revoked or conflicting device. Check pnpm sync device list with the owner.'
+    );
+  throw new Error(
+    `Device ${existing.deviceId} is already registered. Check pnpm sync device list with the owner. Verify both keys and the granted ${existing.mode} access before enabling sync and running pnpm sync pull.`
+  );
+}
 
 /** @param {string} rootDir @param {{vault:string,name?:string,mode:string,rootPublicKey?:string,rootFingerprint?:string,reservation?:import('../vault.js').DeviceReservation}} input */
 export function prepareDevice(
@@ -25,10 +41,10 @@ export function prepareDevice(
       prior.isOwner ||
       (rootPublicKey
         ? prior.rootPublicKey !== rootPublicKey
-        : prior.rootFingerprint !== rootFingerprint) ||
-      prior.devices?.some((d) => d.deviceId === prior.config?.deviceId))
+        : prior.rootFingerprint !== rootFingerprint))
   )
     throw new Error('Refusing to replace a configured device.');
+  checkExisting(rootDir, prior);
   if (
     !prior.initialized &&
     fs.existsSync(path.join(syncDir(rootDir), 'identity.json'))
@@ -41,11 +57,16 @@ export function prepareDevice(
     rootPublicKey,
     rootFingerprint,
   };
-  return reservation ? reservation.init(options) : initSync(rootDir, options);
+  const init = reservation
+    ? reservation.init(options)
+    : initSync(rootDir, options);
+  // Approval may have reached Git after a cancelled client last polled.
+  checkExisting(rootDir, syncStatus(rootDir));
+  return init;
 }
 
-/** @param {string} origin */
-export function remoteAPI(origin) {
+/** @param {string} origin @param {AbortSignal} [signal] */
+export function remoteAPI(origin, signal) {
   const trusted = approvalOrigin(origin);
   return async (/** @type {string} */ route, /** @type {object} */ body) => {
     const response = await fetch(trusted + '/api/' + route, {
@@ -55,7 +76,9 @@ export function remoteAPI(origin) {
         'x-kyoten-pair': 'device',
       },
       redirect: 'error',
-      signal: AbortSignal.timeout(30000),
+      signal: signal
+        ? AbortSignal.any([signal, AbortSignal.timeout(30000)])
+        : AbortSignal.timeout(30000),
       body: JSON.stringify(body),
     });
     if (!response.ok)
@@ -67,7 +90,7 @@ export function remoteAPI(origin) {
 }
 
 /** @typedef {{origin:string,vault:string,name?:string,mode?:string,withCurrent?:boolean,
- * reservation?:import('../vault.js').DeviceReservation,
+ * reservation?:import('../vault.js').DeviceReservation,signal?:AbortSignal,
  * call?:(route:string,body:object)=>Promise<any>,ready?:(details:{code:string,summary:ReturnType<typeof summary>})=>Promise<void>|void}} JoinOptions */
 
 /** @param {string} rootDir @param {JoinOptions} input */
@@ -80,13 +103,15 @@ export async function join(
     name,
     mode = 'receive',
     withCurrent = false,
-    call = remoteAPI(origin),
+    signal,
+    call = remoteAPI(origin, signal),
     ready,
   }
 ) {
   origin = approvalOrigin(origin);
-  const owner = await call('info', {});
-  if (!owner?.rootPublicKey || !vault || !['full', 'receive'].includes(mode))
+  const owner = checkedOwner(await call('info', {}));
+  signal?.throwIfAborted();
+  if (!vault || !['full', 'receive'].includes(mode))
     throw new Error('Missing vault or invalid pairing request.');
   // An interrupted enrollment leaves the same identity available for retry,
   // but never activates automatic pulls or pushes without a signed grant.
@@ -116,7 +141,9 @@ export async function join(
   await ready?.({ code, summary: summary(request) });
   const deadline = Math.min(expires, Date.now() + 300000);
   while (Date.now() < deadline) {
+    signal?.throwIfAborted();
     const { state } = await call('status', { id, secret: proof.secret });
+    signal?.throwIfAborted();
     if (state === 'approved') {
       const config = completePairing(rootDir, request);
       if (!config) throw new Error('Missing signed enrollment.');
@@ -128,7 +155,7 @@ export async function join(
           ? 'Pairing denied.'
           : 'Pairing failed. Check the owner registry before retrying.'
       );
-    await delay(2000);
+    await delay(2000, undefined, { signal });
   }
   throw new Error('Pairing expired.');
 }
