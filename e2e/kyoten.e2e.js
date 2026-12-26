@@ -174,6 +174,12 @@ test('a packed workspace keeps one live agent across CLI calls and releases it o
   expect(
     kyoten(['init', '--no-setup'], { env: { KYOTEN_HOME: cwd } }).status
   ).toBe(0);
+  // init --no-setup deliberately skips dependency installation.
+  fs.symlinkSync(
+    path.join(ROOT, 'node_modules'),
+    path.join(cwd, 'node_modules'),
+    'junction'
+  );
   fs.writeFileSync(
     path.join(cwd, 'worker.cjs'),
     `
@@ -191,8 +197,8 @@ test('a packed workspace keeps one live agent across CLI calls and releases it o
         timeout: 20000,
       })
     );
+  client(['start', 'agy', '--name', 'reviewer', '--bin', 'node worker.cjs']);
   try {
-    client(['start', 'agy', '--name', 'reviewer', '--bin', 'node worker.cjs']);
     for (const prompt of ['first', 'follow-up']) {
       expect(client(['send', 'reviewer', prompt, '--wait']).answer).toBe(
         'first'
