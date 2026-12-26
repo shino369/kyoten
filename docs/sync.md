@@ -179,8 +179,10 @@ Approval still requires the passkey.
 - If you lose access to the phone or change origins, stop the listener, run
   `pnpm sync pair reset --yes` locally on the owner and repeat setup. Reset does not
   revoke devices. Check `pnpm sync device list` and revoke any unwanted devices separately.
-- An unconfirmed join stays in `off` mode and keeps its device identity for retry.
-  If the connection or Git push fails, check the signed device list before retrying.
+- Only one `sync init` or `sync pair` can set up the same workspace at a time.
+  An unconfirmed join stays in `off` mode and keeps its device identity for retry.
+  If the initial pull fails after enrollment, sync returns to `off`. Fix the pull error
+  and check the signed device list before retrying. Check this list after a failed push too.
   If enrollment succeeded, verify the keys and scope, set the granted mode with
   `pnpm sync mode receive` or `pnpm sync mode full` and run `pnpm sync pull`.
   If the registry changed, refresh the owner with `pnpm sync pull` and generate a fresh

@@ -103,9 +103,11 @@ test('phone passkey authorizes the scanned PC with only Git access', async ({
     await qr.setContent(fs.readFileSync(image, 'utf8'));
     const buffer = await qr.locator('svg').screenshot();
     await qr.close();
-    await page
-      .locator('#image')
-      .setInputFiles({ name: 'qr.png', mimeType: 'image/png', buffer });
+    const [chooser] = await Promise.all([
+      page.waitForEvent('filechooser', { timeout: 4000 }),
+      page.getByText('Choose QR image').press('Enter'),
+    ]);
+    await chooser.setFiles({ name: 'qr.png', mimeType: 'image/png', buffer });
     await expect(page.locator('#name')).toHaveText('Office');
     await expect(page.locator('#scope')).toContainText('Current');
     await page.screenshot({

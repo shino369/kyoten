@@ -291,7 +291,9 @@
             >Scan QR code
           </button>
           <video id="video" muted playsinline hidden></video>
-          <label class="upload" for="image" tabindex="0">Choose QR image</label>
+          <button type="button" class="upload" id="choose">
+            Choose QR image
+          </button>
           <input type="file" accept="image/*" id="image" hidden />
           <details>
             <summary>Use a direct connection code</summary>
@@ -481,6 +483,7 @@
           canvas.height
         )?.data;
       }
+      el('choose').onclick = () => el('image').click();
       el('image').onchange = () =>
         run(async () => {
           const input = el('image');

@@ -1,4 +1,8 @@
 import { generateDeviceIdentity } from '../crypto.js';
+import fs from 'node:fs';
+import path from 'node:path';
+import { vi } from 'vitest';
+import { mutateBareVault } from './support/vault.js';
 import { addNote, loadNotes, memoryDir } from '../../memory/store.js';
 import {
   initSync,
@@ -74,13 +78,54 @@ describe('passkey owner boundary', { timeout: TIMEOUT }, () => {
     pushSync(home);
     const current = { ...request, withCurrent: true };
     publish(home, state, saved, current, 1, Date.now() + 60000);
-    expect(completePairing(remote, current)).toMatchObject({
-      mode: 'receive',
-      pull: { applied: 1, missing: 0 },
-    });
+    const read = vi.spyOn(fs, 'readFileSync');
+    try {
+      expect(completePairing(remote, current)).toMatchObject({
+        mode: 'receive',
+        pull: { applied: 1, missing: 0 },
+      });
+      expect(
+        read.mock.calls.filter(
+          ([file]) => path.basename(String(file)) === 'devices.json'
+        )
+      ).toHaveLength(1);
+    } finally {
+      read.mockRestore();
+    }
     expect(loadNotes(memoryDir(remote)).notes[0].text).toBe(
       'Published content.'
     );
+  });
+  test('a missing promised batch leaves the signed device off with recovery guidance', () => {
+    const { vault, home, remote, request, state, saved } = setup();
+    const current = { ...request, withCurrent: true };
+    const { device } = publish(
+      home,
+      state,
+      saved,
+      current,
+      1,
+      Date.now() + 60000
+    );
+    const { issuer, seq } = /** @type {{issuer:string,seq:number}} */ (
+      device.initialSnapshot
+    );
+    mutateBareVault(vault, (clone) =>
+      fs.renameSync(
+        path.join(
+          clone,
+          'ops',
+          issuer,
+          String(seq).padStart(6, '0') + '.enc.json'
+        ),
+        path.join(clone, 'omitted')
+      )
+    );
+    expect(() => completePairing(remote, current)).toThrow(
+      /enrolled.*off[\s\S]*pnpm sync pull/i
+    );
+    expect(syncStatus(remote).config?.mode).toBe('off');
+    expect(syncStatus(home).devices).toHaveLength(2);
   });
   test('an owner can disable phone approvals while sync is off', () => {
     const { home } = setup();

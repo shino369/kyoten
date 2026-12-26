@@ -12,6 +12,7 @@ const TTL = 300000;
  * the vault. It cannot learn a rejection until the user sees it on the phone.
  * @param {string} rootDir
  * @param {{vault:string,name?:string,mode?:string,withCurrent?:boolean,ownerId?:string,rootFingerprint:string,signal?:AbortSignal,
+ * reservation?:import('../vault.js').DeviceReservation,
  * ready:(details:{qr:string,summary:ReturnType<typeof summary>})=>void|Promise<void>}} options */
 export async function joinByQR(
   rootDir,
@@ -23,6 +24,7 @@ export async function joinByQR(
     ownerId,
     rootFingerprint,
     signal,
+    reservation,
     ready,
   }
 ) {
@@ -32,6 +34,7 @@ export async function joinByQR(
       'Enter the vault fingerprint from the trusted approval page.'
     );
   const init = prepareDevice(rootDir, {
+    reservation,
     vault,
     name,
     mode,

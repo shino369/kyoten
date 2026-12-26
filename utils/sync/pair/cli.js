@@ -5,8 +5,7 @@ import { pathToFileURL } from 'node:url';
 import { createInterface } from 'node:readline/promises';
 import { renderSVG } from 'uqr';
 import { writePrivate } from '../../kyoten/dscc.js';
-import { withLock } from '../../task/store.js';
-import { syncDir } from '../vault.js';
+import { syncDir, reserveDevice } from '../vault.js';
 import { createController } from './controller.js';
 import { clearCredential } from './owner.js';
 import { approvalOrigin } from './passkey.js';
@@ -88,31 +87,6 @@ function describe(info, out) {
   );
 }
 
-/** Keep the reservation across asynchronous polling. Use a short filesystem
- * lock only to claim it or recover from an interrupted command.
- * @param {string} rootDir */
-function reserve(rootDir) {
-  const dir = path.join(syncDir(rootDir), 'joining');
-  const lease = path.join(dir, 'pid');
-  fs.mkdirSync(dir, { recursive: true });
-  withLock(dir, () => {
-    if (fs.existsSync(lease)) {
-      const pid = Number(fs.readFileSync(lease, 'utf8'));
-      if (!Number.isSafeInteger(pid) || pid < 1)
-        throw new Error('Invalid pairing reservation.');
-      try {
-        process.kill(pid, 0);
-        throw new Error('Pairing already in progress.');
-      } catch (error) {
-        if (/** @type {NodeJS.ErrnoException} */ (error).code !== 'ESRCH')
-          throw error;
-      }
-    }
-    writePrivate(lease, String(process.pid));
-  });
-  return () => fs.rmSync(lease, { force: true });
-}
-
 /** @param {string[]} args @param {{rootDir:string,out:Out}} deps @returns {Promise<number>} */
 export async function runPair(args, { rootDir, out }) {
   if (args[0] === 'reset') {
@@ -173,13 +147,14 @@ export async function runPair(args, { rootDir, out }) {
     throw new Error(
       'Use pair --vault <url> with the fingerprint on your phone, or add --via <trusted HTTPS origin>.'
     );
+  const reservation = reserveDevice(rootDir);
   const common = {
+    reservation,
     vault: v.vault,
     mode: v.mode,
     name: v.name,
     withCurrent: v['with-current'],
   };
-  const release = reserve(rootDir);
   try {
     let result;
     if (v.via !== undefined) {
@@ -247,6 +222,6 @@ export async function runPair(args, { rootDir, out }) {
       );
     return 0;
   } finally {
-    release();
+    reservation.release();
   }
 }

@@ -1326,6 +1326,54 @@ function rehomeNotesForRekey(
   );
 }
 
+/** Keep the reservation across asynchronous polling. Use a short filesystem
+ * lock only to claim it or recover from an interrupted command.
+ * @param {string} rootDir */
+export function reserveDevice(rootDir) {
+  const dir = path.join(syncDir(rootDir), 'joining');
+  const lease = path.join(dir, 'pid');
+  fs.mkdirSync(dir, { recursive: true });
+  withLock(dir, () => {
+    if (fs.existsSync(lease)) {
+      const pid = Number(fs.readFileSync(lease, 'utf8'));
+      if (!Number.isSafeInteger(pid) || pid < 1)
+        throw new Error('Invalid pairing reservation.');
+      try {
+        process.kill(pid, 0);
+        throw new Error('Pairing already in progress.');
+      } catch (error) {
+        if (/** @type {NodeJS.ErrnoException} */ (error).code !== 'ESRCH')
+          throw error;
+      }
+    }
+    writeFileAtomic(lease, String(process.pid));
+  });
+  let active = true;
+  return {
+    init(/** @type {Parameters<typeof initSyncUnlocked>[1]} */ options) {
+      if (!active) throw new SyncError('Device reservation has ended.');
+      return initSyncUnlocked(rootDir, options);
+    },
+    release() {
+      if (!active) return;
+      active = false;
+      fs.rmSync(lease, { force: true });
+    },
+  };
+}
+
+/** @typedef {ReturnType<typeof reserveDevice>} DeviceReservation */
+
+/** @param {string} rootDir @param {Parameters<typeof initSyncUnlocked>[1]} options */
+export function initSync(rootDir, options) {
+  const reservation = reserveDevice(rootDir);
+  try {
+    return reservation.init(options);
+  } finally {
+    reservation.release();
+  }
+}
+
 /**
  * Initialize `pnpm sync` for this workspace: generates Ed25519/X25519 device
  * keys (or preserves an existing local device identity and root key on re-init),
@@ -1351,7 +1399,7 @@ function rehomeNotesForRekey(
  *   mdmHint?: boolean,
  * }} options
  */
-export function initSync(
+function initSyncUnlocked(
   rootDir,
   {
     vault,
@@ -2174,8 +2222,16 @@ export function completePairing(rootDir, request, waitIfPending = false) {
     // Use the exact checkout that was just authenticated for the first
     // pull. No second Git refresh or lock gap may change the recipient.
     const paired = setSyncMode(rootDir, device.mode);
-    const pull = pullSyncUnlocked(rootDir, {}, verified);
-    return { mode: paired.mode, deviceId: paired.deviceId, pull };
+    try {
+      const pull = pullSyncUnlocked(rootDir, {}, verified);
+      return { mode: paired.mode, deviceId: paired.deviceId, pull };
+    } catch (error) {
+      setSyncMode(rootDir, 'off');
+      throw new SyncError(
+        `Device ${paired.deviceId} is enrolled but sync is off. Initial pull failed. ${/** @type {Error} */ (error).message}`,
+        `Verify the signed device and fix the vault, then run pnpm sync mode ${paired.mode} and pnpm sync pull.`
+      );
+    }
   });
 }
 

@@ -63,6 +63,16 @@ test(
         })
       ).rejects.toThrow(/already in progress/);
       expect(fs.readFileSync(file, 'utf8')).toBe(before);
+      expect(() =>
+        initSync(rootDir, {
+          vault: makeBareVault('fresh.git'),
+          name: 'Another',
+          mode: 'full',
+          bootstrap: true,
+          force: true,
+        })
+      ).toThrow(/already in progress/);
+      expect(syncStatus(rootDir).isOwner).toBe(false);
     } finally {
       const cancelPairing = process
         .listeners('SIGINT')

@@ -11,10 +11,10 @@ import {
 import { approvalOrigin } from './passkey.js';
 import { proposal, summary } from './proof.js';
 
-/** @param {string} rootDir @param {{vault:string,name?:string,mode:string,rootPublicKey?:string,rootFingerprint?:string}} input */
+/** @param {string} rootDir @param {{vault:string,name?:string,mode:string,rootPublicKey?:string,rootFingerprint?:string,reservation?:import('../vault.js').DeviceReservation}} input */
 export function prepareDevice(
   rootDir,
-  { vault, name, mode, rootPublicKey, rootFingerprint }
+  { vault, name, mode, rootPublicKey, rootFingerprint, reservation }
 ) {
   if (!vault || !['full', 'receive'].includes(mode))
     throw new Error('Invalid vault or mode.');
@@ -34,13 +34,14 @@ export function prepareDevice(
     fs.existsSync(path.join(syncDir(rootDir), 'identity.json'))
   )
     throw new Error('Existing device identity. Check sync status.');
-  return initSync(rootDir, {
+  const options = {
     name,
     mode: 'off',
     vault,
     rootPublicKey,
     rootFingerprint,
-  });
+  };
+  return reservation ? reservation.init(options) : initSync(rootDir, options);
 }
 
 /** @param {string} origin */
@@ -66,6 +67,7 @@ export function remoteAPI(origin) {
 }
 
 /** @typedef {{origin:string,vault:string,name?:string,mode?:string,withCurrent?:boolean,
+ * reservation?:import('../vault.js').DeviceReservation,
  * call?:(route:string,body:object)=>Promise<any>,ready?:(details:{code:string,summary:ReturnType<typeof summary>})=>Promise<void>|void}} JoinOptions */
 
 /** @param {string} rootDir @param {JoinOptions} input */
@@ -73,6 +75,7 @@ export async function join(
   rootDir,
   {
     origin,
+    reservation,
     vault,
     name,
     mode = 'receive',
@@ -88,6 +91,7 @@ export async function join(
   // An interrupted enrollment leaves the same identity available for retry,
   // but never activates automatic pulls or pushes without a signed grant.
   const init = prepareDevice(rootDir, {
+    reservation,
     name,
     mode,
     vault,
