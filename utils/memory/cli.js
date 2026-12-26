@@ -202,6 +202,7 @@ Extraction and consolidation
                                 or --force overrides once (--dry-run always previews without
                                 sending). --agent selects the CLI for a manual run (other
                                 harnesses cannot pass --agent agy)
+                                Receive mode derives a profile locally without editing notes.
   undo [--dry-run]              Revert the last extraction, consolidation, import, or persona
                                 compaction (notes saved since are kept)
 
@@ -1226,11 +1227,6 @@ export const COMMANDS = {
     const now = deps.now();
     /** @type {string[]} */
     const warnings = [];
-    if (syncMode === 'receive') {
-      warnings.push(
-        'Warning: This machine is in receive-only sync mode; consolidation changes will stay on this machine.'
-      );
-    }
     if (last.at && now.getTime() - Date.parse(last.at) < WEEK_MS) {
       const days = Math.max(
         0,
@@ -1238,7 +1234,7 @@ export const COMMANDS = {
       );
       const where = last.machine ? ` on ${last.machine}` : '';
       warnings.push(
-        `Warning: Last consolidation ran ${localTime(last.at)}${where} (${days} day(s) ago); running anyway.`
+        `Warning: Last consolidation ran ${localTime(last.at)}${where} (${days} day(s) ago)${syncMode === 'receive' ? '.' : '; running anyway.'}`
       );
     }
     const extractDeps = defaultExtractDeps({

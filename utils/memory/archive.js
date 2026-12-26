@@ -52,6 +52,7 @@ import {
   memoryDir,
   normalizeInput,
   parseLog,
+  protectReceived,
   replay,
 } from './store.js';
 import { TarError, gunzipLimited, packTar, unpackTar } from './tar.js';
@@ -798,6 +799,7 @@ export function applyImport(
 ) {
   const dir = memoryDir(rootDir);
   const notes = plan.notes?.add ?? [];
+  if (replace && plan.notes !== null) protectReceived(dir);
   const settings = plan.personalization?.set.length
     ? plan.personalization
     : null;

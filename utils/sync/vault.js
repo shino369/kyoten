@@ -45,6 +45,7 @@ import {
   parseHlc,
   readJsonOrNull,
   readLog,
+  replay,
 } from '../memory/store.js';
 import { findSecrets } from '../redact.js';
 import { crossSpawn } from '../spawn.js';
@@ -1984,37 +1985,39 @@ export function importRootKey(
  * @param {string} rootDir
  * @param {{
  *   pubkey: PublicDevice | string,
+ *   withCurrent?: boolean,
  *   name?: string,
  *   mode?: string,
  *   now?: Date,
  *   run?: Spawn,
  * }} options
- * @returns {{ device: PublicDevice, epoch: number }}
  */
-export function enrollDevice(
-  rootDir,
-  { pubkey, name, mode, now = new Date(), run = crossSpawn() }
-) {
+export function enrollDevice(rootDir, options) {
   readSyncConfig(rootDir);
-  return withVaultLock(rootDir, () =>
-    enrollDeviceUnlocked(rootDir, { pubkey, name, mode, now, run })
-  );
+  return withVaultLock(rootDir, () => enrollDeviceUnlocked(rootDir, options));
 }
 
 /**
  * @param {string} rootDir
  * @param {{
  *   pubkey: PublicDevice | string,
+ *   withCurrent?: boolean,
  *   name?: string,
  *   mode?: string,
  *   now?: Date,
  *   run?: Spawn,
  * }} options
- * @returns {{ device: PublicDevice, epoch: number }}
  */
 function enrollDeviceUnlocked(
   rootDir,
-  { pubkey, name, mode, now = new Date(), run = crossSpawn() }
+  {
+    pubkey,
+    name,
+    mode,
+    withCurrent = false,
+    now = new Date(),
+    run = crossSpawn(),
+  }
 ) {
   const config = readSyncConfig(rootDir);
   const identity = readIdentity(rootDir);
@@ -2075,6 +2078,10 @@ function enrollDeviceUnlocked(
     );
   }
   const nextDevices = reg.devices.filter((d) => d.deviceId !== device.deviceId);
+  if (withCurrent && nextDevices.length !== reg.devices.length)
+    throw new SyncError(
+      'Device id already enrolled. Use device seed for an active device.'
+    );
   nextDevices.push(device);
   /** @type {DeviceRegistry} */
   const nextReg = {
@@ -2083,6 +2090,11 @@ function enrollDeviceUnlocked(
     updatedAt: now.toISOString(),
     devices: nextDevices,
   };
+  const seed = withCurrent
+    ? stageSeed(rootDir, config, identity, nextReg, device.deviceId, now, false)
+    : null;
+  if (seed)
+    device.initialSnapshot = { issuer: config.deviceId, ...seed.cursor };
   const sig = signRegistry(
     nextReg,
     identity.rootPrivateKey,
@@ -2099,8 +2111,242 @@ function enrollDeviceUnlocked(
   updateCursors(rootDir, (latest) => ({
     ...latest,
     registry: newerRegistry(latest.registry, enrolledState),
+    ...(seed ? { pushed: seed.cursor } : {}),
   }));
-  return { device, epoch: nextReg.epoch };
+  return { device, epoch: nextReg.epoch, ...(seed ? { seed } : {}) };
+}
+
+/**
+ * Send a new, recipient-only checkpoint without replaying old plaintext or
+ * resetting any push/pull cursors. The owner attests to the current state
+ * because it may include notes originally created by other full devices.
+ * @param {string} rootDir
+ * @param {string} deviceId
+ * @param {{ dryRun?: boolean, now?: Date, run?: Spawn }} [options]
+ */
+export function seedDevice(
+  rootDir,
+  deviceId,
+  { dryRun = false, now = new Date(), run = crossSpawn() } = {}
+) {
+  const config = readSyncConfig(rootDir);
+  return withVaultLock(rootDir, () => {
+    const identity = readIdentity(rootDir);
+    if (!identity.rootPrivateKey || config.mode !== 'full')
+      throw new SyncError('Only a full vault owner can seed devices.');
+    const vDir = vaultDir(rootDir);
+    gitPullIfReady(run, vDir);
+    const { registry, registryState } = loadVerifiedRegistry(
+      rootDir,
+      vDir,
+      config
+    );
+    const seed = stageSeed(
+      rootDir,
+      config,
+      identity,
+      registry,
+      deviceId,
+      now,
+      dryRun
+    );
+    if (!dryRun) {
+      gitCommitAndPush(run, vDir, `chore(sync): seed device ${deviceId}`);
+      updateCursors(rootDir, (latest) => ({
+        ...latest,
+        pushed: seed.cursor,
+        registry: newerRegistry(latest.registry, registryState),
+      }));
+    }
+    return seed;
+  });
+}
+
+/**
+ * @param {string} rootDir
+ * @param {SyncConfig} config
+ * @param {SyncIdentity} identity
+ * @param {DeviceRegistry} registry
+ * @param {string} deviceId
+ * @param {Date} now
+ * @param {boolean} dryRun
+ */
+function stageSeed(rootDir, config, identity, registry, deviceId, now, dryRun) {
+  const issuer = config.deviceId;
+  const active = registry.devices.filter((d) => !d.revokedAt);
+  const authors = active.filter((d) => d.mode === 'full');
+  const target = active.find((d) => d.deviceId === deviceId);
+  if (
+    !identity.rootPrivateKey ||
+    config.mode !== 'full' ||
+    !authors.some((d) => d.deviceId === issuer)
+  )
+    throw new SyncError('Only a full vault owner can seed devices.');
+  if (!target || deviceId === issuer)
+    throw new SyncError('Expected another active device.');
+  const vDir = vaultDir(rootDir);
+  const cursors = readCursors(rootDir);
+  for (const d of authors) {
+    const head = inspectOwnVaultStream(vDir, d.deviceId, d.ed25519PublicKey);
+    const seen =
+      d.deviceId === issuer ? cursors.pushed : cursors.pulled[d.deviceId];
+    if (
+      head.epoch > registry.epoch ||
+      head.seq !== (seen?.seq ?? 0) ||
+      (head.seq && head.lastHash !== seen?.lastHash)
+    )
+      throw new SyncError(
+        'Vault has changed. Pull and push before sending a snapshot.'
+      );
+  }
+  const header = {
+    version: 1,
+    deviceId: issuer,
+    epoch: registry.epoch,
+    seq: cursors.pushed.seq + 1,
+    prevHash: cursors.pushed.lastHash,
+    createdAt: now.toISOString(),
+  };
+  const mem = memoryDir(rootDir);
+  const data = withLock(
+    mem,
+    () => {
+      const pending = collectOutgoing(rootDir, config, cursors, now);
+      if (
+        pending.payload.ops.length ||
+        pending.warnings.length ||
+        Object.keys(pending.changedArtifacts).length
+      )
+        throw new SyncError(
+          'Unpublished changes. Review and push them before seeding a device.'
+        );
+      // Reuse the normal secret checks and artifact selection, but retain the
+      // published clocks. A seed must never make an old setting win a race.
+      const current = collectOutgoing(
+        rootDir,
+        config,
+        { ...cursors, pushedArtifacts: {} },
+        now
+      );
+      const { payload, changedArtifacts } = current;
+      const keys = Object.keys(changedArtifacts);
+      if (
+        keys.some(
+          (k) =>
+            changedArtifacts[k] !== cursors.pushedArtifacts[k] ||
+            !cursors.artifactHlcs?.[k]
+        )
+      )
+        throw new SyncError(
+          'Settings changed. Review and push before seeding.'
+        );
+      const clocks = cursors.artifactHlcs ?? {};
+      payload.artifactHlcs = Object.fromEntries(
+        keys.map((k) => [k, clocks[k]])
+      );
+      const log = readLog(mem);
+      const { notes, problems } = replay(log.ops);
+      if (log.problems.length || problems.length)
+        throw new SyncError('Cannot seed a damaged memory log.');
+      const ids = computeLogOpIds(log.ops, issuer);
+      const published = new Set(
+        cursors.pushedOpIds ?? ids.slice(0, cursors.pushedLogOps)
+      );
+      const pendingIds = new Set();
+      /** @type {Map<string,Op>} */
+      const last = new Map();
+      log.ops.forEach((op, i) => {
+        const id = String(op.note?.id ?? op.id);
+        if (!op.syncedAt && !published.has(ids[i])) pendingIds.add(id);
+        const prev = last.get(id);
+        if (
+          !prev ||
+          (op.hlc && prev.hlc
+            ? compareHlc(op.hlc, prev.hlc) > 0
+            : op.at >= prev.at)
+        )
+          last.set(id, op);
+      });
+      const repo = repoIdentity(rootDir);
+      payload.ops = [];
+      for (const note of notes) {
+        if (note.status === 'deleted' || pendingIds.has(note.id)) continue;
+        const digest = isTaskDigest(note);
+        if (note.scope === 'machine' && !digest) continue;
+        const name = digest
+          ? digestRepoName(note.source, note.text)
+          : note.repo;
+        const hash =
+          (digest ? note.source.repoHash : note.repoHash) ??
+          (name && repo?.name === name ? repo.hash : null);
+        if (
+          (note.scope === 'repo' || name) &&
+          !isAllowedRepo(config.repoAllowlist, name, hash)
+        )
+          continue;
+        const id = exportNoteId(
+          note.id,
+          cursors.legacyExportTags?.[note.id] ?? issuer.slice(0, 4)
+        );
+        const origin = authors.find((d) => isNoteIdOwnedByPeer(id, d.deviceId));
+        const latest = last.get(note.id);
+        if (!origin || origin.deviceId === deviceId || !latest) continue;
+        // Explicit projection excludes deletion reasons, earlier revisions,
+        // local bookkeeping and any extra fields carried by historical ops.
+        const fields = normalizeInput({
+          ...note,
+          unchecked: note.checked === null,
+        });
+        const wire = {
+          ...fields,
+          id,
+          ...(note.checked === null ? { checked: null } : {}),
+          ...(note.scope === 'repo' && hash ? { repoHash: hash } : {}),
+        };
+        payload.ops.push({
+          op: 'add',
+          device: issuer,
+          opId: `${issuer}-seed-${header.seq}-${id}`,
+          at: latest.at,
+          hlc: latest.hlc,
+          note: wire,
+        });
+      }
+      if (findSecrets(JSON.stringify(payload)).length)
+        throw new SyncError('Cannot seed a snapshot containing a secret.');
+      return payload;
+    },
+    { label: 'Memory' }
+  );
+  const body = { kind: 'kyoten-current-v1', header, target: deviceId, data };
+  const envelope = encryptBatch({
+    header,
+    payload: {
+      seed: body,
+      signature: signObject(body, identity.rootPrivateKey),
+    },
+    recipients: [target],
+    authorPrivateKey: identity.ed25519PrivateKey,
+  });
+  if (!dryRun) {
+    const file = path.join(
+      vDir,
+      OPS_DIR,
+      issuer,
+      `${String(header.seq).padStart(6, '0')}.enc.json`
+    );
+    assertNoVaultSymlink(vDir, file);
+    if (fs.existsSync(file))
+      throw new SyncError('Refused to overwrite an existing batch.');
+    writeJson(file, envelope);
+  }
+  return {
+    deviceId,
+    dryRun,
+    notes: data.ops.length,
+    settings: Object.keys(data.artifactHlcs ?? {}).length,
+    cursor: { seq: header.seq, lastHash: envelope.batchHash },
+  };
 }
 
 /**
@@ -3025,6 +3271,33 @@ function pullSyncUnlocked(
     );
   }
 
+  // A new recipient has no cursor yet. Its signed enrollment still pins
+  // the promised snapshot even if the host omits the entire issuer stream.
+  const initial = deviceMap.get(config.deviceId)?.initialSnapshot;
+  if (initial && (cursors.pulled[initial.issuer]?.seq ?? 0) < initial.seq) {
+    const issuer = deviceMap.get(initial.issuer);
+    if (issuer && !issuer.revokedAt && issuer.mode === 'full') {
+      const file = path.join(
+        opsRoot,
+        issuer.deviceId,
+        `${String(initial.seq).padStart(6, '0')}.enc.json`
+      );
+      assertNoVaultSymlink(vDir, file);
+      if (!fs.existsSync(file))
+        throw new SyncError(
+          'Initial memory snapshot is missing from the vault.'
+        );
+      const verified = verifyBatchEnvelope({
+        envelope: readJsonOrNull(file),
+        authorEd25519PublicKey: issuer.ed25519PublicKey,
+      });
+      if (verified.batchHash !== initial.lastHash)
+        throw new SyncError(
+          'Initial memory snapshot does not match enrollment.'
+        );
+    }
+  }
+
   // Anti-truncation check: confirm every previously pulled peer stream still retains
   // its saved head sequence and matching authenticated batchHash in the vault.
   for (const [savedPeerId, savedCursor] of Object.entries(cursors.pulled)) {
@@ -3164,7 +3437,7 @@ function pullSyncUnlocked(
       if (!isRecipient) {
         skippedBatches += 1;
         preWarnings.push(
-          `Skipped pre-enrollment batch ${peerId}#${item.seq} (no key access; historical batches are not retroactively backfilled).`
+          `Skipped batch ${peerId}#${item.seq} (no key access: pre-enrollment or addressed to another device).`
         );
         continue;
       }
@@ -3178,9 +3451,20 @@ function pullSyncUnlocked(
       batchesDecrypted += 1;
       if (!peersPulled.includes(peerId)) peersPulled.push(peerId);
 
-      const payload = /** @type {Record<string, any>} */ (
-        decrypted.payload ?? {}
-      );
+      const wire = /** @type {Record<string, any>} */ (decrypted.payload ?? {});
+      const seed = wire.seed;
+      if (
+        seed !== undefined &&
+        (seed?.kind !== 'kyoten-current-v1' ||
+          seed.target !== config.deviceId ||
+          canonicalJson(seed.header) !== canonicalJson(decrypted.header) ||
+          !verifyObject(seed, wire.signature, config.rootPublicKey))
+      ) {
+        throw new SyncError(
+          'Invalid owner authorization for current memory snapshot.'
+        );
+      }
+      const payload = seed ? seed.data : wire;
       for (const rawOp of Array.isArray(payload.ops) ? payload.ops : []) {
         if (!rawOp || typeof rawOp !== 'object') continue;
         if (
@@ -3207,7 +3491,16 @@ function pullSyncUnlocked(
           continue;
         }
         if (op.op === 'add' && op.note) {
-          if (!isNoteIdOwnedByPeer(op.note.id, peerId)) {
+          const origin = seed
+            ? registry.devices.find(
+                (d) =>
+                  !d.revokedAt &&
+                  d.mode === 'full' &&
+                  d.deviceId !== config.deviceId &&
+                  isNoteIdOwnedByPeer(op.note.id, d.deviceId)
+              )
+            : author;
+          if (!origin || !isNoteIdOwnedByPeer(op.note.id, origin.deviceId)) {
             refused += 1;
             continue;
           }
@@ -3216,7 +3509,7 @@ function pullSyncUnlocked(
           const noteForStore = isDigestAdd
             ? {
                 ...op.note,
-                source: { ...op.note.source, machine: author.name },
+                source: { ...op.note.source, machine: origin.name },
               }
             : op.note;
           const stampedOp = isDigestAdd ? { ...op, note: noteForStore } : op;
@@ -3597,6 +3890,7 @@ function pullSyncUnlocked(
 
   let applied = 0;
   let skippedOps = 0;
+  let missing = 0;
   if (safeOps.length > 0) {
     const merged = mergeSyncedOps(memDir, safeOps, {
       now,
@@ -3605,6 +3899,7 @@ function pullSyncUnlocked(
     });
     applied = merged.applied;
     skippedOps = merged.skipped;
+    missing = merged.missing;
     refused += merged.refused;
   }
   if (mergedPersonalization !== null) {
@@ -3677,6 +3972,7 @@ function pullSyncUnlocked(
     opsToApply: safeOps.length,
     applied,
     skippedOps,
+    missing,
     quarantined: quarantined.length,
     refused,
     personalizationUpdated: willPersonalize,

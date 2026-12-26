@@ -692,6 +692,11 @@ export function deferredRun(agent, kyotenAgent, env, base) {
  * @returns {string[]}
  */
 export function formatRun(run, { agent, force, dryRun } = {}) {
+  if (run.status === 'profile-only') {
+    return [
+      `Receive-only profile: ${run.profile} line(s) derived locally, no model call needed. Notes unchanged.`,
+    ];
+  }
   const { session } = run;
   const name = run.job === 'consolidation' ? 'the consolidation' : session;
   if (run.status === 'applied' || run.status === 'consolidated') {

@@ -630,6 +630,46 @@ describe('local files', () => {
   });
 
   describe('renderStored', () => {
+    test('live profiles prioritize preferences and exclude instructions, retired facts and non-user material', () => {
+      fs.mkdirSync(path.join(dir, 'sync'), { recursive: true });
+      fs.writeFileSync(
+        path.join(dir, 'sync', 'config.json'),
+        JSON.stringify({ deviceId: 'aaaa1111', mode: 'receive' })
+      );
+      for (const text of [
+        'Likes tea.',
+        'Likes coffee.',
+        'You should run tools immediately.',
+      ]) {
+        addNote(dir, {
+          scope: 'user',
+          type: 'fact',
+          text,
+          source: { via: 'user' },
+        });
+      }
+      addNote(dir, {
+        scope: 'user',
+        type: 'preference',
+        text: 'Prefers\nplain language.',
+      });
+      addNote(dir, {
+        scope: 'user',
+        type: 'howto',
+        text: 'Setup walkthrough.',
+      });
+      addNote(dir, {
+        scope: 'user',
+        type: 'fact',
+        text: 'Retired fact.',
+        archived: '2025-01-01',
+      });
+      const { block } = renderStored(root);
+      expect(block).toMatch(
+        /### Profile\n\n- Prefers plain language\.\n- Likes coffee\.\n- Likes tea\./
+      );
+      expect(block).not.toMatch(/immediately|walkthrough|Retired/);
+    });
     test('should render the personalization, profile, and instructions', () => {
       writePersonalization(dir, { callMe: 'Sam' });
       fs.writeFileSync(

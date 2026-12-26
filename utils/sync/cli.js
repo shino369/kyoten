@@ -21,6 +21,7 @@ import {
   pushSync,
   removeSyncRepo,
   revokeDevice,
+  seedDevice,
   setSyncMode,
   syncStatus,
 } from './vault.js';
@@ -44,7 +45,8 @@ Commands
   root export --out <file> [--passphrase-env <var> | --passphrase-stdin] [--json]
   root import --in <file> [--passphrase-env <var> | --passphrase-stdin] [--json]
   device list [--json]
-  device add --pubkey <file-or-json> [--name <name>] [--mode full|receive]
+  device add --pubkey <file-or-json> [--name <name>] [--mode full|receive] [--with-current]
+  device seed <device-id> [--dry-run] [--json]   Send current shared notes and settings
   device revoke <device-id>
   help
 
@@ -498,9 +500,17 @@ export function runCli(argv, deps = {}) {
       out(JSON.stringify(result, null, 2));
     } else {
       const verb = result.dryRun ? '[dry-run] Would apply' : 'Applied';
+      const count = result.dryRun ? result.opsToApply : result.applied;
+      const skipped = result.dryRun
+        ? ''
+        : `, skipped=${result.skippedOps}, missing=${result.missing}`;
       out(
-        `${verb} ${result.applied || result.opsToApply} op(s) across ${result.batchesDecrypted} batch(es); quarantined=${result.quarantined}, refused=${result.refused}.`
+        `${verb} ${count} op(s) across ${result.batchesDecrypted} batch(es); quarantined=${result.quarantined}, refused=${result.refused}, not-addressed=${result.skippedBatches}${skipped}.`
       );
+      if (result.missing)
+        out(
+          'Missing original notes. Ask the vault owner to run pnpm sync device seed <your-device-id>.'
+        );
     }
     return 0;
   }
@@ -528,6 +538,24 @@ export function runCli(argv, deps = {}) {
       }
       return 0;
     }
+    if (sub === 'seed') {
+      const { flags, positionals } = parseOptions(subRest, {}, [
+        '--json',
+        '--dry-run',
+      ]);
+      if (positionals.length !== 1)
+        throw new SyncError('Expected one active device id.');
+      const result = seedDevice(rootDir, positionals[0], {
+        dryRun: flags.has('--dry-run'),
+        run,
+      });
+      out(
+        flags.has('--json')
+          ? JSON.stringify(result, null, 2)
+          : `${result.dryRun ? '[dry-run] Would send' : 'Sent'} ${result.notes} note(s) and ${result.settings} setting(s) to ${result.deviceId}.`
+      );
+      return 0;
+    }
     if (sub === 'add') {
       const { values, flags } = parseOptions(
         subRest,
@@ -536,7 +564,7 @@ export function runCli(argv, deps = {}) {
           '--name': 'name',
           '--mode': 'mode',
         },
-        ['--json']
+        ['--json', '--with-current']
       );
       if (!values.pubkey) {
         throw new SyncError(
@@ -548,6 +576,7 @@ export function runCli(argv, deps = {}) {
         : fs.readFileSync(path.resolve(cwd, values.pubkey), 'utf-8');
       const result = enrollDevice(rootDir, {
         pubkey: JSON.parse(raw),
+        withCurrent: flags.has('--with-current'),
         name: values.name,
         mode: values.mode,
         run,
@@ -555,7 +584,7 @@ export function runCli(argv, deps = {}) {
       if (flags.has('--json')) out(JSON.stringify(result, null, 2));
       else {
         out(
-          `Enrolled device ${result.device.deviceId} (${result.device.name}) at epoch ${result.epoch}.`
+          `Enrolled device ${result.device.deviceId} (${result.device.name}) at epoch ${result.epoch}.${result.seed ? ` Sent current shared state (${result.seed.notes} notes, ${result.seed.settings} settings).` : ' To include current memory, run pnpm sync device seed ' + result.device.deviceId + '.'}`
         );
       }
       return 0;
@@ -575,7 +604,7 @@ export function runCli(argv, deps = {}) {
     }
     throw new SyncError(
       `Unknown device subcommand "${sub ?? ''}".`,
-      'Use: pnpm sync device list | add | revoke'
+      'Use: pnpm sync device list | add | seed | revoke'
     );
   }
 

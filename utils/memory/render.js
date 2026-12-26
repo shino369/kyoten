@@ -22,19 +22,47 @@ import { findSecrets, redactSecrets } from '../redact.js';
 import { readIfExists, withLock, writeFileAtomic } from '../task/store.js';
 import { trashPaths } from '../task/trash.js';
 import { DEFAULT_CONFIG, readConfig } from './config.js';
+import { looksLikeInstruction } from './instructions.js';
 import {
   PERSONA_FILE,
   applyPersonaFile,
   readPersonalization,
   renderPersonalization,
 } from './personalize.js';
-import { MemoryError, compareNoteIds, loadNotes, memoryDir } from './store.js';
+import {
+  MemoryError,
+  compareNoteIds,
+  loadNotes,
+  localSyncDeviceId,
+  localSyncMode,
+  memoryDir,
+} from './store.js';
 
 /** Legacy: the file older checkouts kept the core block in. */
 export const AGENTS_LOCAL_FILE = 'AGENTS.local.md';
 /** Legacy: imported AGENTS.local.md for Claude Code. */
 export const CLAUDE_LOCAL_FILE = 'CLAUDE.local.md';
 export const PROFILE_FILE = 'profile.md';
+
+/** Bind generated profiles to this installation's sync identity. Existing
+ * unmarked profiles stay local until the next rewrite.
+ * @param {string} dir @param {string[]} lines */
+export function writeLocalProfile(dir, lines) {
+  const id = localSyncDeviceId(dir);
+  const marker = id ? `<!-- kyoten-device ${id} -->\n` : '';
+  writeFileAtomic(
+    path.join(dir, PROFILE_FILE),
+    marker + lines.map((line) => `- ${line}\n`).join('')
+  );
+}
+
+/** @param {string} dir */
+export function readLocalProfile(dir) {
+  const raw = readIfExists(path.join(dir, PROFILE_FILE));
+  if (raw === null || !raw.startsWith('<!-- kyoten-device ')) return raw;
+  const marker = `<!-- kyoten-device ${localSyncDeviceId(dir)} -->\n`;
+  return raw.startsWith(marker) ? raw.slice(marker.length) : null;
+}
 /** The user's own instructions for every agent (memory/instructions.md). */
 export const INSTRUCTIONS_FILE = 'instructions.md';
 export const INSTRUCTIONS_TEMPLATE = `<!--
@@ -89,6 +117,32 @@ const plural = (n, unit) => `${n} ${unit}${n === 1 ? '' : 's'}`;
 
 /** @param {Note} note */
 const isDigest = (note) => note.source.via === 'digest';
+
+/**
+ * A live, local projection for receivers and newly enrolled full devices.
+ * Do not copy another machine's free-form profile or repeat pinned notes.
+ * @param {Note[]} notes
+ */
+export function userProfileLines(notes) {
+  return notes
+    .filter(
+      (n) =>
+        n.scope === 'user' &&
+        n.status === 'active' &&
+        !n.pinned &&
+        (n.type === 'preference' || n.type === 'fact') &&
+        !isDigest(n)
+    )
+    .sort(
+      (a, b) =>
+        Number(b.type === 'preference') - Number(a.type === 'preference') ||
+        b.updated.localeCompare(a.updated) ||
+        compareNoteIds(b.id, a.id)
+    )
+    .map((n) => n.text.replace(/\s+/g, ' ').trim())
+    .filter((text) => !looksLikeInstruction(text) && !findSecrets(text).length)
+    .slice(0, PROFILE_LINES);
+}
 
 /**
  * @param {Note[]} notes
@@ -319,12 +373,16 @@ export function renderStored(rootDir, knownConfig, agentSettings = null) {
     safeInstructions = cleaned;
   }
   const budget = config.budget ?? CORE_BUDGET;
+  const notes = loadNotes(dir).notes;
+  const mode = localSyncMode(dir);
+  const stored = mode === 'receive' ? null : readLocalProfile(dir);
+  const derived = mode === 'receive' || (mode === 'full' && stored === null);
   const rendered = renderCore({
-    notes: loadNotes(dir).notes,
+    notes,
     personalization: config.personalizationEnabled
       ? (agentSettings ?? personalization)
       : {},
-    profile: readIfExists(path.join(dir, PROFILE_FILE)),
+    profile: derived ? userProfileLines(notes).join('\n') : stored,
     instructions: safeInstructions,
     budget,
   });

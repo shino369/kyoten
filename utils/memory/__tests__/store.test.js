@@ -1408,12 +1408,14 @@ describe('memory store', () => {
       expect(first.applied).toBe(1);
       expect(first.refused).toBe(2);
       expect(first.skipped).toBe(2);
+      expect(first.missing).toBe(1);
       expect(first.problems).toHaveLength(4);
 
       const second = mergeSyncedOps(dir, [validAdd], { now: LATER });
       expect(second).toEqual({
         applied: 0,
         skipped: 1,
+        missing: 0,
         refused: 0,
         problems: [],
       });

@@ -48,10 +48,13 @@ On the joining machine, pin the vault root using `--root-fingerprint` or `--root
 pnpm sync init --vault https://github.com/<you>/kyoten-vault.git --name work-mac --mode receive --root-fingerprint <16-hex-from-owner>
 ```
 
-Copy `memory/sync/device-pub.json` to a machine holding the root key and enroll it (enrollment defaults to `receive`; add `--mode full` only for trusted personal machines):
+On the full vault owner, pull first and publish any changes you want to share **before** enrolling the new device. Review the push preview before proceeding. Copy only the joining machine's `memory/sync/device-pub.json` to the owner and confirm the public keys and device identity with the person adding it. Enrollment defaults to `receive`. Choose `--mode full` only for trusted personal machines.
 
 ```bash
-pnpm sync device add --pubkey /path/to/device-pub.json --mode receive
+pnpm sync pull
+pnpm sync push --dry-run
+pnpm sync push
+pnpm sync device add --pubkey /path/to/device-pub.json --mode receive --with-current
 ```
 
 Then pull on the joining machine:
@@ -61,7 +64,22 @@ pnpm sync pull --dry-run
 pnpm sync pull
 ```
 
-A device enrolled after earlier batches skips historical batches it cannot decrypt and reads everything pushed after enrollment.
+Use `--with-current` to include the owner's current shared notes and settings in the same vault commit as enrollment. Omitting it keeps the original behavior of sharing future batches only. Update the owner and joining device before using this feature. Older readers can advance past a snapshot they do not understand.
+
+### Repair an already enrolled device
+
+If the original add was inaccessible, later edits can have a missing target. On the owner, pull and finish any pending push, then preview and send a fresh snapshot to the active device ID shown by `pnpm sync device list`.
+
+```bash
+pnpm sync device seed <device-id> --dry-run
+pnpm sync device seed <device-id>
+```
+
+Run `pnpm sync pull` on the recipient. This fills missing notes with their original IDs. Existing notes, including local deletions, are preserved. Repeating a seed does not create duplicates. Settings retain their published clocks and follow the usual conflict and quarantine checks. If the owner never received a note, it cannot supply that note. A seed cannot undo conflicting edits already made on a receiver.
+
+The owner signs a current-state snapshot and encrypts it to that device alone. The original encrypted history and its recipient lists stay intact. The snapshot includes eligible notes from active full authors, including archived notes and allowed task digests. It excludes deleted notes, prior versions, ordinary machine notes, the free-form profile, and repositories outside the owner's current allowlist. The snapshot is based on the owner's locally known, published state. Review sharing scopes on all full devices first. A change still private to another computer cannot be inferred by the owner.
+
+Normal future pushes continue to share changes with all active devices. Receive mode restricts writing. It does not limit the categories that a recipient can decrypt. A pull shows how many batches were addressed elsewhere, how many operations were skipped, and how many of those had missing targets. A dry run counts candidate operations before the final store checks.
 
 ## Modes and Automatic Triggers
 
@@ -93,8 +111,8 @@ pnpm sync repos rm kyoten
 
 - The last consolidation time is stored in signed per-device `consolidation/<deviceId>.json` records in the vault rather than tracked independently per machine.
 - On an automatic weekly run (`full` machines only), the worker pulls first, runs consolidation only if the last run anywhere is more than a week old, and pushes the updated notes and signed record right away.
-- `receive` machines never run automatic consolidation. Running `pnpm memory consolidate` manually there warns that the result stays local.
-- Manual `pnpm memory consolidate` always runs, printing a warning when a recent consolidation already ran locally or on another machine.
+- A receiver builds a profile directly from active user preferences and facts on each render. Pinned notes already have their own section. Machine notes stay local. Manual `pnpm memory consolidate` in receive mode reports the derived view without a model call or edits, even with `--force`. Local edits and automatic merges targeting received notes, and replacement imports over those notes, are blocked. Explicit undo of a pull remains available.
+- A full device with no local profile gets the same immediate fallback. Generated profiles carry the local sync device ID. A profile marked for a different device is ignored for display and future rewrites. Older unmarked files remain local until the next rewrite. Full devices keep their usual manual consolidation and recent-run warning.
 
 ## Root Key Backup and Re-Initialization
 

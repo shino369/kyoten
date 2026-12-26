@@ -512,13 +512,41 @@ function normalizeDeviceId(deviceId) {
  * @param {string} dir
  * @returns {string | undefined}
  */
-function localSyncDeviceId(dir) {
-  const cfg = /** @type {Record<string, unknown> | null} */ (
-    readJsonOrNull(path.join(dir, 'sync', 'config.json'))
-  );
+export function localSyncDeviceId(dir) {
+  const cfg = localSyncConfig(dir);
   if (!cfg || typeof cfg.deviceId !== 'string') return undefined;
   const normalized = cfg.deviceId.trim().toLowerCase();
   return DEVICE_HEX_RE.test(normalized) ? normalized : undefined;
+}
+
+/** @param {string} dir */
+function localSyncConfig(dir) {
+  return /** @type {Record<string, unknown> | null} */ (
+    readJsonOrNull(path.join(dir, 'sync', 'config.json'))
+  );
+}
+
+/** @param {string} dir */
+export function localSyncMode(dir) {
+  return localSyncConfig(dir)?.mode;
+}
+
+/** Check under the memory lock, including automatic edits and duplicate merges.
+ * @param {string} dir
+ * @param {string} [id] Omit to check replacement of the whole store.
+ */
+export function protectReceived(dir, id) {
+  if (localSyncMode(dir) !== 'receive') return;
+  if (
+    readLog(dir).ops.some(
+      (op) =>
+        typeof op.syncedAt === 'string' &&
+        (id === undefined || (op.note?.id ?? op.id) === id)
+    )
+  )
+    invalid(
+      'Synced notes are read-only in receive-only mode. Edit them on a full device.'
+    );
 }
 
 /**
@@ -1064,6 +1092,7 @@ function mutate(dir, fn) {
  * @returns {Note}
  */
 function commit(dir, notes, op) {
+  if (op.id && !op.syncedAt) protectReceived(dir, op.id);
   fs.appendFileSync(
     path.join(dir, LOG_FILE),
     `${JSON.stringify(op)}\n`,
@@ -1430,7 +1459,7 @@ function assertAdmittedFields(
  *   localDeviceId?: string,
  *   legacyDeviceTags?: string[],
  * }} [options]
- * @returns {{ applied: number, skipped: number, refused: number, problems: string[] }}
+ * @returns {{ applied: number, skipped: number, missing: number, refused: number, problems: string[] }}
  */
 export function mergeSyncedOps(
   dir,
@@ -1468,6 +1497,7 @@ export function mergeSyncedOps(
 
     let applied = 0;
     let skipped = 0;
+    let missing = 0;
     let refused = 0;
     /** @type {string[]} */
     const problems = [];
@@ -1535,6 +1565,7 @@ export function mergeSyncedOps(
           const note = notes.get(resolvedTargetId);
           if (!note) {
             problems.push(`${raw.opId}: target note missing`);
+            missing += 1;
             skipped += 1;
             continue;
           }
@@ -1617,7 +1648,7 @@ export function mergeSyncedOps(
       else applied += 1;
     }
 
-    return { applied, skipped, refused, problems };
+    return { applied, skipped, missing, refused, problems };
   });
 }
 
@@ -1771,7 +1802,10 @@ export function deleteNote(
   return mutate(dir, (notes) => {
     const note = activeNote(notes, id);
     protectBlockingNote(note, by);
-    if (merge) keepMergeMetadata(dir, notes, note, merge, at, by, device);
+    if (merge) {
+      protectReceived(dir, id);
+      keepMergeMetadata(dir, notes, note, merge, at, by, device);
+    }
     let baseTextHash;
     let keeperId;
     let keeperTextHash;
