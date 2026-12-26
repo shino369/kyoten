@@ -48,6 +48,7 @@ import {
   replay,
 } from '../memory/store.js';
 import { findSecrets } from '../redact.js';
+import { sharedFields, republishedFields, sharingHistory } from './sharing.js';
 import { crossSpawn } from '../spawn.js';
 import { readIfExists, withLock, writeFileAtomic } from '../task/store.js';
 import {
@@ -2318,7 +2319,7 @@ function stageSeed(
         cursors.pushedOpIds ?? ids.slice(0, cursors.pushedLogOps)
       );
       const pendingIds = new Set();
-      const privateOps = beforeFirstShare(log.ops);
+      const { hidden: privateOps } = sharingHistory(log.ops);
       /** @type {Map<string,Op>} */
       const last = new Map();
       log.ops.forEach((op, i) => {
@@ -2362,18 +2363,7 @@ function stageSeed(
         );
         const latest = last.get(note.id);
         if (!origin || origin.deviceId === deviceId || !latest) continue;
-        // Explicit projection excludes deletion reasons, earlier revisions,
-        // local bookkeeping and any extra fields carried by historical ops.
-        const fields = normalizeInput({
-          ...note,
-          unchecked: note.checked === null,
-        });
-        const wire = {
-          ...fields,
-          id,
-          ...(note.checked === null ? { checked: null } : {}),
-          ...(note.scope === 'repo' && hash ? { repoHash: hash } : {}),
-        };
+        const wire = sharedFields(note, id, hash);
         payload.ops.push({
           op: 'add',
           device: issuer,
@@ -2625,39 +2615,19 @@ function digestRepoName(source, text) {
 }
 
 /**
- * Until a machine note is first shared, every operation on it is private.
- * The promoting update publishes a synthetic add containing its current
- * fields. Earlier drafts must neither travel nor count as pending edits.
- * @param {Op[]} ops
- */
-function beforeFirstShare(ops) {
-  const local = new Set();
-  const hidden = new Set();
-  for (const op of ops) {
-    const id = op.op === 'add' ? op.note?.id : op.id;
-    if (
-      op.op === 'add' &&
-      op.note?.scope === 'machine' &&
-      !isTaskDigest(op.note)
-    )
-      local.add(id);
-    if (
-      op.op === 'update' &&
-      (op.set?.scope === 'user' || op.set?.scope === 'repo')
-    )
-      local.delete(id);
-    if (local.has(id)) hidden.add(op);
-  }
-  return hidden;
-}
-
-/**
  * @param {string} rootDir
  * @param {SyncConfig} config
  * @param {SyncCursors} cursors
  * @param {Date} [now]
+ * @param {boolean} [repair] Include bases missing from earlier snapshots on a normal push.
  */
-function collectOutgoing(rootDir, config, cursors, now = new Date()) {
+function collectOutgoing(
+  rootDir,
+  config,
+  cursors,
+  now = new Date(),
+  repair = false
+) {
   const memDir = memoryDir(rootDir);
   const { ops } = readLog(memDir);
   const dev4 = config.deviceId.slice(0, 4);
@@ -2699,6 +2669,7 @@ function collectOutgoing(rootDir, config, cursors, now = new Date()) {
   );
   /** @type {Set<string>} */
   const nextPushedOpIds = new Set(pushedSet);
+  const { hidden: privateOps, promotions, recoveries } = sharingHistory(ops);
 
   for (let i = 0; i < ops.length; i += 1) {
     const op = ops[i];
@@ -2731,6 +2702,8 @@ function collectOutgoing(rootDir, config, cursors, now = new Date()) {
         exportedIds.add(op.note.id);
       }
     } else if (op.op === 'update' && typeof op.id === 'string' && op.set) {
+      // A promotion is published under the update's ID as a synthetic add.
+      if (promotions.has(op) && pushedSet.has(opIds[i])) exportedIds.add(op.id);
       if (typeof op.set.scope === 'string') scopeById.set(op.id, op.set.scope);
       if (typeof op.set.text === 'string') textById.set(op.id, op.set.text);
       if (op.set.repo !== undefined) {
@@ -2774,29 +2747,36 @@ function collectOutgoing(rootDir, config, cursors, now = new Date()) {
     return true;
   };
 
-  const privateOps = beforeFirstShare(ops);
   ops.forEach((op, idx) => {
-    const opId = opIds[idx];
+    const recovery =
+      repair &&
+      op.id &&
+      recoveries.get(op.id) === op &&
+      (op.syncedAt || pushedSet.has(opIds[idx])) &&
+      activeNoteById.get(op.id)?.status === 'active';
+    const opId = recovery ? `${opIds[idx]}-recovered` : opIds[idx];
     if (pushedSet.has(opId)) return;
     if (privateOps.has(op)) {
       nextPushedOpIds.add(opId);
       return;
     }
     // Do not re-export ops that arrived via remote sync pull.
-    if (typeof op.syncedAt === 'string') {
+    if (!recovery && typeof op.syncedAt === 'string') {
       nextPushedOpIds.add(opId);
       return;
     }
     const rawId = op.op === 'add' ? /** @type {string} */ (op.note?.id) : op.id;
     if (typeof rawId !== 'string') return;
     const scope = scopeById.get(rawId);
+    const current = activeNoteById.get(rawId);
     const isDigest =
       digestIds.has(rawId) || (op.op === 'add' && isTaskDigest(op.note));
     // Machine-scoped notes never leave the machine, except verified task digests.
-    if (!scope || (scope === 'machine' && !isDigest)) {
-      nextPushedOpIds.add(opId);
+    if (
+      !scope ||
+      ((scope === 'machine' || current?.scope === 'machine') && !isDigest)
+    )
       return;
-    }
     const repo = repoById.get(rawId) ?? null;
     const resolvedRepoHash =
       repoHashById.get(rawId) ??
@@ -2867,37 +2847,64 @@ function collectOutgoing(rootDir, config, cursors, now = new Date()) {
       return;
     }
 
-    // If a note was promoted from machine -> user/repo after initial creation,
-    // synthesize its full `add` op so peers receive a valid complete note.
-    if (!exportedIds.has(rawId)) {
-      const current = activeNoteById.get(rawId);
-      if (!current || current.status === 'deleted') return;
-      const synthRepoHash = current.repoHash ?? resolvedRepoHash;
-      const exportedOp = {
-        op: 'add',
-        at: op.at,
-        opId,
-        device: config.deviceId,
-        hlc: opHlc,
-        note: {
-          id: mappedId,
-          text: current.text,
-          scope: current.scope,
-          repo: current.repo,
-          type: current.type,
-          tags: current.tags,
-          triggers: current.triggers,
-          source: current.source,
-          pinned: current.pinned,
-          supersedes: current.supersedes,
-          ...(current.checked === null ? { checked: null } : {}),
-          ...(scope === 'repo' && synthRepoHash
-            ? { repoHash: synthRepoHash }
-            : {}),
-        },
-      };
-      if (pushOutgoingOp(exportedOp, opId)) exportedIds.add(rawId);
-      return;
+    const promoted = promotions.has(op);
+    const restored = op.op === 'restore' && op.undelete === true;
+    const published = exportedIds.has(rawId);
+    if (!published || promoted || restored || recovery) {
+      if (
+        current &&
+        current.status !== 'deleted' &&
+        (current.scope !== 'machine' || isTaskDigest(current))
+      ) {
+        const note = sharedFields(
+          current,
+          mappedId,
+          current.repoHash ?? resolvedRepoHash
+        );
+        const meta = {
+          at: recovery ? `${current.updated}T00:00:00.000Z` : op.at,
+          device: config.deviceId,
+          hlc: opHlc,
+        };
+        // A device enrolled during the private/deleted interval lacks the
+        // original add. Only the ID owner can supply that base as a normal op.
+        if (isNoteIdOwnedByPeer(mappedId, config.deviceId)) {
+          const base = {
+            ...meta,
+            op: 'add',
+            opId: published ? `${opId}-base` : opId,
+            note,
+          };
+          if (!pushOutgoingOp(base, opId)) return;
+          exportedIds.add(rawId);
+          if (!published) return;
+        }
+        if (recovery) return;
+        if (promoted) {
+          // Existing copies skip duplicate adds, so refresh them as well.
+          pushOutgoingOp(
+            {
+              ...meta,
+              op: 'update',
+              id: mappedId,
+              opId,
+              set: republishedFields(note),
+            },
+            opId
+          );
+          pushOutgoingOp(
+            {
+              ...meta,
+              op: 'pin',
+              id: mappedId,
+              opId: `${opId}-pin`,
+              pinned: note.pinned,
+            },
+            opId
+          );
+          return;
+        }
+      } else if (!published) return;
     }
 
     pushOutgoingOp(
@@ -3103,7 +3110,7 @@ function pushSyncUnlocked(
     changedArtifacts,
     changedArtifactHlcs,
     nextLastHlc,
-  } = collectOutgoing(rootDir, config, cursors, now);
+  } = collectOutgoing(rootDir, config, cursors, now, true);
 
   const hasChanges =
     payload.ops.length > 0 ||
@@ -3707,10 +3714,13 @@ function pullSyncUnlocked(
       const batchAtClamped = clampRemoteAt(decrypted.header.createdAt, now);
       /** @param {string} artKey */
       const resolveArtifactHlc = (artKey) => {
+        // Only a root-authenticated snapshot may carry another registered
+        // writer's clock. Keep the original tie-breaker and the skew limit.
+        const writer = seed && parseHlc(rawArtifactHlcs[artKey])?.node;
         const hlc = clampRemoteHlc(
           rawArtifactHlcs[artKey],
           decrypted.header.createdAt,
-          peerId,
+          writer && deviceMap.has(writer) ? writer : peerId,
           now
         );
         pulledArtifactMaxHlc = newerHlc(pulledArtifactMaxHlc, hlc);

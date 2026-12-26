@@ -754,7 +754,7 @@ describe('memory store', () => {
     });
 
     test.each([
-      ['of another version', JSON.stringify({ version: 0 })],
+      ['of the previous replay version', JSON.stringify({ version: 1 })],
       ['that is corrupt', '{not json'],
     ])('should rebuild from a cache %s', (_label, content) => {
       addNote(dir, input());
@@ -764,7 +764,7 @@ describe('memory store', () => {
       const { notes } = loadNotes(dir);
 
       expect(notes.map((note) => note.id)).toEqual(['m1']);
-      expect(JSON.parse(fs.readFileSync(cacheFile(), 'utf-8')).version).toBe(1);
+      expect(JSON.parse(fs.readFileSync(cacheFile(), 'utf-8')).version).toBe(2);
     });
 
     test('should not cache a log that grew while it was read', () => {

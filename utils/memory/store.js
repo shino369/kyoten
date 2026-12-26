@@ -56,7 +56,7 @@ export const DUPLICATE_SIMILARITY = 0.8;
 /** Days after which an unchecked fact or how-to counts as stale. */
 export const STALE_DAYS = 90;
 
-const CACHE_VERSION = 1;
+const CACHE_VERSION = 2;
 const DAY_MS = 86_400_000;
 export const ID_RE = /^[mt](?:[1-9]\d*|-[0-9a-f]{4,8}-[1-9]\d*)$/;
 const LEGACY_ID_RE = /^([mt])([1-9]\d*)$/;
@@ -753,12 +753,10 @@ function applyOp(notes, op, lww) {
         status: fields.archived === undefined ? 'active' : 'archived',
       });
       if (lww) {
-        lww.set(
-          id,
-          Object.fromEntries(
-            LWW_FIELDS.map((field) => [field, op.seedStamps?.[field] ?? stamp])
-          )
-        );
+        lww.set(id, {
+          ...Object.fromEntries(LWW_FIELDS.map((field) => [field, stamp])),
+          ...op.seedStamps,
+        });
       }
       return null;
     }
@@ -790,17 +788,38 @@ function applyOp(notes, op, lww) {
         : `${label}: the note is deleted`;
     }
     if (op.op === 'update') {
-      if (
+      const guarded =
         op.source?.via === 'consolidate' &&
         typeof op.baseTextHash === 'string' &&
+        typeof op.set?.text === 'string';
+      // In a seeded replica the merged text is already present at add time.
+      // An offline edit between the pre-merge value and the guarded update
+      // would have invalidated that update in a full replay. Re-open the
+      // affected fields without transferring the old body to the new peer.
+      const intervenes =
+        noteStamps?.beforeMerge &&
         typeof op.set?.text === 'string' &&
-        textHash(note.text) !== op.baseTextHash
+        !newer('text') &&
+        stamp > noteStamps.beforeMerge;
+      if (
+        guarded &&
+        (intervenes ? noteStamps.mergeBaseHash : textHash(note.text)) !==
+          op.baseTextHash
       ) {
         // Guard against overlapping consolidations overwriting a note whose text
         // already changed (e.g. another machine merged a different note into it).
         return null;
       }
       const candidateChanges = normalizeChanges(op.set);
+      if (
+        intervenes &&
+        textHash(String(candidateChanges.text)) !== noteStamps.mergeBaseHash
+      ) {
+        if (noteStamps.checked === noteStamps.text)
+          noteStamps.checked = noteStamps.beforeCheck;
+        noteStamps.text = noteStamps.beforeMerge;
+        note.updated = noteStamps.beforeUpdate;
+      }
       /** @type {Record<string, unknown>} */
       const filtered = {};
       for (const [key, value] of Object.entries(candidateChanges)) {
@@ -824,6 +843,22 @@ function applyOp(notes, op, lww) {
         repoHash,
       } = normalizeInput(baseForNormalize);
       if (Object.keys(filtered).length > 0) {
+        if (noteStamps && typeof filtered.text === 'string') {
+          if (guarded) {
+            // Preserve the start of a chain of model edits, never prior text.
+            noteStamps.beforeMerge ??= noteStamps.text;
+            noteStamps.beforeCheck ??= noteStamps.checked;
+            noteStamps.beforeUpdate ??= note.updated;
+            noteStamps.mergeBaseHash ??= /** @type {string} */ (
+              op.baseTextHash
+            );
+          } else {
+            delete noteStamps.beforeMerge;
+            delete noteStamps.beforeCheck;
+            delete noteStamps.beforeUpdate;
+            delete noteStamps.mergeBaseHash;
+          }
+        }
         Object.assign(note, {
           text,
           tags,
@@ -879,10 +914,16 @@ function applyOp(notes, op, lww) {
     } else if (op.op === 'pin') {
       if (newer('pinned')) {
         note.pinned = op.pinned === true;
+        // A concurrent explicit pin takes precedence over automatic archival.
+        if (note.pinned && note.status === 'archived') {
+          note.status = 'active';
+          delete note.archived;
+          if (noteStamps) noteStamps.status = stamp;
+        }
         if (noteStamps) noteStamps.pinned = stamp;
       }
     } else if (op.op === 'archive') {
-      if (newer('status')) {
+      if (!note.pinned && newer('status')) {
         note.status = 'archived';
         note.archived = day;
         if (noteStamps) noteStamps.status = stamp;

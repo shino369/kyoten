@@ -81,6 +81,12 @@ The owner signs a current-state snapshot and encrypts it to that device alone. T
 
 Normal future pushes continue to share changes with all active devices. Receive mode restricts writing. It does not limit the categories that a recipient can decrypt. A pull shows how many batches were addressed elsewhere, how many operations were skipped, and how many of those had missing targets. A dry run counts candidate operations before the final store checks.
 
+### Changes after enrollment
+
+- Switching a note to `machine` keeps subsequent drafts local. It cannot retract copies already shared. When the note returns to a shared scope, its current fields, including cues and blocking triggers, are published under its existing ID. Updates and deletions then follow that ID.
+- A snapshot preserves the clocks of individual fields and the preconditions of consolidated text. An earlier offline correction can still invalidate a merge. An explicit pin wins against concurrent automatic archival.
+- If undo or a late correction brings back a previously deleted note, the device that owns the note ID can supply its current contents on its next push. For an undo performed elsewhere, let the original device pull and push. If it is unavailable, an active owner that has the restored note can use `device seed` to fill a missing ID.
+
 ## Modes and Automatic Triggers
 
 Switch a machine's local mode at any time with `pnpm sync mode full|receive|off`:
