@@ -723,61 +723,92 @@ function opOrderKey(op) {
 }
 
 /**
- * A correction can invalidate a run of consolidated rewrites. If a later
- * precondition matches it, the final text still holds. Keep that suffix
- * and rebase its first precondition without copying any earlier bodies.
- * @param {MergeGuard[]} history
- * @param {MergeGuard} interval
- * @param {Note} note
- * @param {Record<string,string>} clocks
- * @param {string} stamp
- * @param {string} day
- * @param {string} hash
+ * Reject a run of conditional rewrites. Independent checks and metadata
+ * updates survive even if the text they accompanied did not.
+ * @param {MergeGuard[]} history @param {MergeGuard} interval
+ * @param {Note} note @param {Record<string,string>} clocks
  */
-function reconcileMerges(history, interval, note, clocks, stamp, day, hash) {
-  if (hash === interval.baseHash) return;
-  const start = history.indexOf(interval);
-  const match = history.findIndex((g, i) => i > start && g.baseHash === hash);
-  const retained = history[match];
-  const removed = history.splice(
-    start,
-    (retained ? match : history.length) - start
-  );
-  const dates = retained
-    ? { ...retained }
-    : {
-        checked: clocks.checked,
-        checkedDay: note.checked,
-        updatedStamp: clocks.updated,
-        updated: note.updated,
-      };
-  // An independent check or metadata edit survives earlier rewrites.
-  for (const guard of removed.reverse()) {
-    if (dates.checked === guard.until) {
-      dates.checked = guard.checked;
-      dates.checkedDay = guard.checkedDay;
+function invalidateMerges(history, interval, note, clocks) {
+  for (const guard of history.splice(history.indexOf(interval)).reverse()) {
+    if (clocks.checked === guard.until) {
+      clocks.checked = guard.checked;
+      if (guard.checkedDay !== undefined) note.checked = guard.checkedDay;
     }
-    if (dates.updatedStamp === guard.until) {
-      dates.updatedStamp = guard.updatedStamp ?? guard.before;
-      dates.updated = guard.updated;
+    if (clocks.updated === guard.until) {
+      clocks.updated = guard.updatedStamp ?? guard.before;
+      note.updated = guard.updated;
     }
   }
-  if (retained) {
-    if (dates.checked < stamp) {
-      dates.checked = stamp;
-      dates.checkedDay = day;
-    }
-    if (!dates.updatedStamp || dates.updatedStamp < stamp) {
-      dates.updatedStamp = stamp;
-      dates.updated = day;
-    }
-    history[start] = { ...retained, ...dates, before: stamp };
-  } else {
-    clocks.text = interval.before;
-    clocks.checked = dates.checked;
-    if (dates.checkedDay !== undefined) note.checked = dates.checkedDay;
-    clocks.updated = dates.updatedStamp ?? interval.before;
+  clocks.text = interval.before;
+}
+
+/**
+ * Keep the original signed guards available throughout replay. Successive
+ * offline edits can first invalidate a merge, then satisfy a later one.
+ * Only the final seeded text and precondition hashes are needed.
+ * @param {Op} seed @param {Note} note @param {Record<string,string>} clocks
+ * @param {Map<string, MergeGuard[]>} guards
+ */
+function matchSeedSuffix(seed, note, clocks, guards) {
+  const { seedGuards: history, seedDates: dates, seedStamps: saved } = seed;
+  if (!history || !dates || !saved || saved.text <= clocks.text) return;
+  const hash = textHash(note.text);
+  const index = history.findIndex(
+    (g) => g.until > clocks.text && g.baseHash === hash
+  );
+  if (index < 0) return;
+  const first = { ...history[index], before: clocks.text };
+  // A preceding invalidated rewrite cannot own the dates of the new base.
+  const removed = new Set(history.slice(0, index).map((g) => g.until));
+  if (removed.has(first.checked) || first.checked < clocks.checked) {
+    first.checked = clocks.checked;
+    first.checkedDay = note.checked;
+  }
+  if (
+    !first.updatedStamp ||
+    removed.has(first.updatedStamp) ||
+    first.updatedStamp < clocks.updated
+  ) {
+    first.updatedStamp = clocks.updated;
+    first.updated = note.updated;
+  }
+  guards.set(note.id, [first, ...history.slice(index + 1)]);
+  note.text = String(seed.note?.text);
+  clocks.text = saved.text;
+  if (saved.updated > clocks.updated) {
     note.updated = dates.updated;
+    clocks.updated = saved.updated;
+  }
+  if (saved.checked > clocks.checked) {
+    note.checked = dates.checked;
+    clocks.checked = saved.checked;
+  }
+}
+
+/**
+ * A late unpin can make a suppressed archive effective. A late pin can
+ * clear an archive even when a newer unpin owns the final pinned field.
+ * @param {Note} note @param {Record<string,string>} clocks
+ */
+function reconcileArchive(note, clocks) {
+  const day = clocks.pendingArchive ?? note.archived;
+  if (!day) return;
+  const afterPin = !clocks.pinSince || clocks.status > clocks.pinSince;
+  const released =
+    !clocks.pinSince ||
+    Object.entries(clocks).some(
+      ([key, end]) =>
+        key.startsWith('unpin:') && end > clocks.pinSince && end < clocks.status
+    );
+  if (afterPin && released && !note.pinned) {
+    note.status = 'archived';
+    note.archived = day;
+    delete clocks.pendingArchive;
+  } else {
+    note.status = 'active';
+    delete note.archived;
+    if (afterPin) clocks.pendingArchive = day;
+    else delete clocks.pendingArchive;
   }
 }
 
@@ -790,9 +821,10 @@ function reconcileMerges(history, interval, note, clocks, stamp, day, hash) {
  * @param {Op} op
  * @param {Map<string, Record<string, string>>} [lww]
  * @param {Map<string, MergeGuard[]>} [guards]
+ * @param {Map<string, Op>} [seeds] original snapshot adds with conditional text
  * @returns {string | null}
  */
-function applyOp(notes, op, lww, guards) {
+function applyOp(notes, op, lww, guards, seeds) {
   if (!isObject(op) || typeof op.at !== 'string') return 'an op without a time';
   const label = `${op.op} ${op.id ?? op.note?.id ?? '?'} at ${op.at}`;
   if (!OPS.includes(op.op)) return `${label}: unknown op`;
@@ -818,11 +850,26 @@ function applyOp(notes, op, lww, guards) {
       });
       if (lww) {
         if (Array.isArray(op.seedGuards)) guards?.set(id, [...op.seedGuards]);
-        lww.set(id, {
+        if (op.seedGuards?.length) seeds?.set(id, op);
+        /** @type {Record<string,string>} */
+        const clocks = {
           ...Object.fromEntries(LWW_FIELDS.map((field) => [field, stamp])),
           updated: stamp,
           ...op.seedStamps,
-        });
+          ...(fields.pinned
+            ? { pinSince: op.seedStamps?.pinned ?? stamp }
+            : {}),
+        };
+        // Earlier snapshots encoded completed pin intervals as start → end.
+        for (const [key, end] of Object.entries(op.seedStamps ?? {})) {
+          if (!key.startsWith('pinUntil:')) continue;
+          const start = key.slice('pinUntil:'.length);
+          if (!clocks.pinSince || start > clocks.pinSince)
+            clocks.pinSince = start;
+          clocks['unpin:' + end] = end;
+          delete clocks[key];
+        }
+        lww.set(id, clocks);
       }
       return null;
     }
@@ -890,16 +937,13 @@ function applyOp(notes, op, lww, guards) {
         delete candidateChanges.text;
         if (!Object.keys(candidateChanges).length) return null;
       }
-      if (interval && noteStamps && typeof candidateChanges.text === 'string') {
-        reconcileMerges(
-          history,
-          interval,
-          note,
-          noteStamps,
-          stamp,
-          day,
-          textHash(candidateChanges.text)
-        );
+      if (
+        interval &&
+        noteStamps &&
+        typeof candidateChanges.text === 'string' &&
+        textHash(candidateChanges.text) !== interval.baseHash
+      ) {
+        invalidateMerges(history, interval, note, noteStamps);
       }
       /** @type {Record<string, unknown>} */
       const filtered = {};
@@ -938,7 +982,13 @@ function applyOp(notes, op, lww, guards) {
             guards?.set(note.id, history);
           } else guards?.delete(note.id);
         }
-        if (publication && newer('pinned')) note.pinned = publication.pinned;
+        if (publication && newer('pinned')) {
+          note.pinned = publication.pinned;
+          if (noteStamps) {
+            if (note.pinned) noteStamps.pinSince = stamp;
+            else delete noteStamps.pinSince;
+          }
+        }
         if (publication && newer('status')) {
           const archived = !note.pinned && publication.archived;
           note.status = archived ? 'archived' : 'active';
@@ -993,6 +1043,9 @@ function applyOp(notes, op, lww, guards) {
               ? stamp + '-metadata'
               : stamp;
       }
+      const seed = seeds?.get(note.id);
+      if (seed && guards && noteStamps?.text === stamp && !publication)
+        matchSeedSuffix(seed, note, noteStamps, guards);
     } else if (op.op === 'delete') {
       if (!newer('undeleted')) return null;
       if (op.source?.via === 'consolidate') {
@@ -1029,66 +1082,41 @@ function applyOp(notes, op, lww, guards) {
         if (op.syncedAt) noteStamps.remoteDelete = stamp;
       }
     } else if (op.op === 'pin') {
-      // A redundant unpin may arrive before the one seen in a snapshot.
-      // The first unpin after the last pin ends its protection.
-      if (
-        noteStamps &&
-        !newer('pinned') &&
-        !note.pinned &&
-        (!noteStamps.pinSince || stamp > noteStamps.pinSince)
-      ) {
-        if (op.pinned) {
+      if (noteStamps) {
+        // A pin supersedes all older archives. A later archive is valid
+        // only if the pin had already been released at that clock. Keep
+        // redundant unpins until a newer pin makes them irrelevant.
+        if (op.pinned && newer('pinSince')) {
           noteStamps.pinSince = stamp;
-          if (!noteStamps.pinUntil || noteStamps.pinUntil < stamp)
-            noteStamps.pinUntil = noteStamps.pinned;
-        } else if (noteStamps.pinUntil && stamp < noteStamps.pinUntil) {
-          noteStamps.pinUntil = stamp;
+          for (const key of Object.keys(noteStamps)) {
+            if (key.startsWith('unpin:') && noteStamps[key] < stamp)
+              delete noteStamps[key];
+          }
+        } else if (!op.pinned && newer('pinSince')) {
+          noteStamps['unpin:' + stamp] = stamp;
         }
-      }
-      if (newer('pinned')) {
-        // Pinning reactivates earlier archives. Unpinning never brings
-        // them back, including archives that predate the pin itself.
-        if (noteStamps && note.pinned && !op.pinned) {
-          noteStamps.pinSince = noteStamps.pinned;
-          noteStamps.pinUntil = stamp;
+        if (newer('pinned')) {
+          note.pinned = op.pinned === true;
+          noteStamps.pinned = stamp;
         }
+        reconcileArchive(note, noteStamps);
+      } else {
         note.pinned = op.pinned === true;
-        // Keep a later seeded archive pending until the pin state at its
-        // clock is known. A pin and unpin both before it cancel each other.
         if (note.pinned && note.status === 'archived') {
-          if (noteStamps && !newer('status') && note.archived)
-            noteStamps.pendingArchive = note.archived;
           note.status = 'active';
           delete note.archived;
-        } else if (
-          !note.pinned &&
-          noteStamps?.pendingArchive &&
-          !newer('status')
-        ) {
-          note.status = 'archived';
-          note.archived = noteStamps.pendingArchive;
-        }
-        if (noteStamps) {
-          if (newer('status')) delete noteStamps.pendingArchive;
-          noteStamps.pinned = stamp;
         }
       }
     } else if (op.op === 'archive') {
       if (newer('status')) {
-        if (
-          noteStamps &&
-          (!newer('pinUntil') ||
-            // Snapshots from earlier builds stored one key per interval.
-            Object.entries(noteStamps).some(
-              ([key, end]) => key.startsWith('pinUntil:') && stamp < end
-            ))
-        )
-          return null;
-        if (!note.pinned) {
+        if (noteStamps) {
+          noteStamps.status = stamp;
+          noteStamps.pendingArchive = day;
+          reconcileArchive(note, noteStamps);
+        } else if (!note.pinned) {
           note.status = 'archived';
           note.archived = day;
-        } else if (noteStamps) noteStamps.pendingArchive = day;
-        if (noteStamps) noteStamps.status = stamp;
+        }
       }
     } else if (op.op === 'restore') {
       if (newer('status')) {
@@ -1178,8 +1206,9 @@ export function replay(ops, stamps, guards = new Map()) {
   });
   /** @type {Map<string, Record<string, string>>} */
   const lww = stamps ?? new Map();
+  const seeds = new Map();
   for (const { op } of ordered) {
-    const problem = applyOp(notes, op, lww, guards);
+    const problem = applyOp(notes, op, lww, guards, seeds);
     if (problem) problems.push(problem);
   }
   return { notes: [...notes.values()], problems };

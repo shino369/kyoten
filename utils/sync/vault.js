@@ -3276,6 +3276,49 @@ function validSeedDay(day, now) {
   );
 }
 
+/** A signed snapshot is accepted as a unit, including its settings.
+ * @param {unknown} payload */
+function validateSnapshot(payload) {
+  if (!isSnapshotRecord(payload) || !Array.isArray(payload.ops))
+    throw new SyncError('Invalid memory snapshot payload.');
+  const ids = new Set();
+  const opIds = new Set();
+  for (const op of payload.ops) {
+    if (opIds.has(op?.opId) || ids.has(op?.note?.id))
+      throw new SyncError('Duplicate identity in memory snapshot.');
+    opIds.add(op?.opId);
+    ids.add(op?.note?.id);
+  }
+  const { instructions, personas, artifactHlcs } = payload;
+  const settings = new Set();
+  if (instructions !== undefined) {
+    if (typeof instructions !== 'string' || findSecrets(instructions).length)
+      throw new SyncError('Invalid instructions in memory snapshot.');
+    settings.add('instructions');
+  }
+  if (payload.personalization !== undefined) settings.add('personalization');
+  if (personas !== undefined) {
+    if (!isSnapshotRecord(personas))
+      throw new SyncError('Invalid personas in memory snapshot.');
+    for (const [key, value] of Object.entries(personas)) {
+      if (
+        !PERSONA_KEYS.includes(/** @type {any} */ (key)) ||
+        (value !== null &&
+          (typeof value !== 'string' || findSecrets(value).length))
+      )
+        throw new SyncError('Invalid persona in memory snapshot.');
+      settings.add('persona:' + key);
+    }
+  }
+  const clocks = artifactHlcs === undefined ? {} : artifactHlcs;
+  if (
+    !isSnapshotRecord(clocks) ||
+    Object.keys(clocks).length !== settings.size ||
+    [...settings].some((key) => !parseHlc(clocks[key]))
+  )
+    throw new SyncError('Invalid settings clocks in memory snapshot.');
+}
+
 const SNAPSHOT_CLOCKS = new Set([
   ...EDITABLE,
   'pinned',
@@ -3312,6 +3355,12 @@ function validSnapshotOp(op, now) {
         if (!validSeedDay(value, now)) return false;
         continue;
       }
+      if (
+        key.startsWith('unpin:') &&
+        key === 'unpin:' + value &&
+        validClock(value)
+      )
+        continue;
       const legacyPin =
         key.startsWith('pinUntil:') &&
         validClock(key.slice('pinUntil:'.length));
@@ -3629,8 +3678,7 @@ function pullSyncUnlocked(
         );
       }
       const payload = seed ? seed.data : wire;
-      if (seed && (!isSnapshotRecord(payload) || !Array.isArray(payload.ops)))
-        throw new SyncError('Invalid memory snapshot payload.');
+      if (seed) validateSnapshot(payload);
       for (const rawOp of Array.isArray(payload.ops) ? payload.ops : []) {
         if (seed && !validSnapshotOp(rawOp, now))
           throw new SyncError(
@@ -3813,6 +3861,8 @@ function pullSyncUnlocked(
             }
           }
         } catch {
+          if (seed)
+            throw new SyncError('Invalid personalization in memory snapshot.');
           refused += 1;
         }
       }

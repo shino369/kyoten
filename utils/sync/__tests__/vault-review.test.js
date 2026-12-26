@@ -74,6 +74,30 @@ function fixture() {
 }
 
 describe('review regressions', { timeout: TIMEOUT }, () => {
+  test('a pending replacement hides superseded drafts even if the repo is allowed again before push', () => {
+    const { owner, dir, join } = fixture();
+    const early = join('early', 'receive', false);
+    addSyncRepo(owner, 'internal');
+    const { id } = addNote(dir, {
+      scope: 'repo',
+      repo: 'internal',
+      type: 'fact',
+      text: 'Original.',
+    }).note;
+    pushSync(owner);
+    pullSync(early);
+    removeSyncRepo(owner, 'internal');
+    updateNote(dir, id, { text: 'Private draft.' });
+    updateNote(dir, id, { scope: 'user', repo: null, text: 'Approved.' });
+    addSyncRepo(owner, 'internal');
+    pushSync(owner);
+    pullSync(early);
+    expect(notes(early)[0].text).toBe('Approved.');
+    expect(JSON.stringify(readLog(memoryDir(early)).ops)).not.toContain(
+      'Private draft.'
+    );
+  });
+
   test('re-enabling a repo cannot send drafts superseded by a publication', () => {
     const { owner, dir, add, join } = fixture();
     const early = join('early', 'receive', false);
@@ -165,25 +189,40 @@ describe('review regressions', { timeout: TIMEOUT }, () => {
     expect(notes(late)).toEqual(notes(owner));
   });
 
-  test('a matching later consolidation still applies after an offline correction', () => {
-    const { owner, dir, add, join } = fixture();
-    const writer = join('writer', 'full', false);
-    const id = add('Server one.');
-    pushSync(owner);
-    pullSync(writer);
-    const source = { via: 'consolidate' };
-    updateNote(memoryDir(writer), id, { text: 'Server two.' }, { now: at(24) });
-    updateNote(dir, id, { text: 'Server two.' }, { now: at(48), source });
-    updateNote(dir, id, { text: 'Server three.' }, { now: at(72), source });
-    pushSync(owner);
-    const late = join('late');
-    pullSync(late);
-    pushSync(writer);
-    pullSync(owner);
-    pullSync(late);
-    expect(notes(owner)[0].text).toBe('Server three.');
-    expect(notes(late)).toEqual(notes(owner));
-  });
+  test.each([true, false])(
+    'a matching later consolidation still applies after offline corrections (intermediate=%s)',
+    (intermediate) => {
+      const { owner, dir, add, join } = fixture();
+      const writer = join('writer', 'full', false);
+      const id = add('Server one.');
+      pushSync(owner);
+      pullSync(writer);
+      const source = { via: 'consolidate' };
+      if (intermediate)
+        updateNote(
+          memoryDir(writer),
+          id,
+          { text: 'Temporary correction.' },
+          { now: at(12) }
+        );
+      updateNote(
+        memoryDir(writer),
+        id,
+        { text: 'Server two.' },
+        { now: at(24) }
+      );
+      updateNote(dir, id, { text: 'Server two.' }, { now: at(48), source });
+      updateNote(dir, id, { text: 'Server three.' }, { now: at(72), source });
+      pushSync(owner);
+      const late = join('late');
+      pullSync(late);
+      pushSync(writer);
+      pullSync(owner);
+      pullSync(late);
+      expect(notes(owner)[0].text).toBe('Server three.');
+      expect(notes(late)).toEqual(notes(owner));
+    }
+  );
 
   test('removing repository access does not erase a previous publication', () => {
     const { owner, dir, join, add } = fixture();

@@ -75,7 +75,7 @@ export function sharingHistory(ops, allowed, published) {
     const id = op.op === 'add' ? op.note?.id : op.id;
     if (!id) continue;
     if (replaced.has(id) && !published(i)) hidden.add(op);
-    if (published(i) && (op.republished || promotions.has(op)))
+    if (!hidden.has(op) && (op.republished || promotions.has(op)))
       replaced.add(id);
   }
   return { hidden, promotions, recoveries, privateIds };

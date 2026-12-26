@@ -1729,6 +1729,58 @@ describe('memory store', () => {
       ).toThrow(/cannot pin/);
     });
 
+    test.each(['unpin', 'pin'])(
+      'a delayed %s reconciles an archive between concurrent unpins',
+      (late) => {
+        const id = 'm-aaaa-1';
+        const event = (/** @type {number} */ month) => ({
+          at: new Date(Date.UTC(2025, month - 1, 1)).toISOString(),
+          opId: 'aaaa-' + month,
+        });
+        const add = {
+          ...event(1),
+          op: 'add',
+          note: { id, scope: 'user', type: 'fact', text: 'Fact.' },
+        };
+        const pin = { ...event(2), id, op: 'pin', pinned: true };
+        const early = { ...event(5), id, op: 'pin', pinned: false };
+        const archive = { ...event(6), id, op: 'archive' };
+        const later = { ...event(7), id, op: 'pin', pinned: true };
+        const unpin = { ...event(8), id, op: 'pin', pinned: false };
+        const initial = [add, pin, archive, unpin];
+        if (late === 'pin') initial.push(early);
+        const delayed = late === 'pin' ? later : early;
+        const clocks = new Map();
+        const note = replay(initial, clocks).notes[0];
+        const seed = { ...add, note: { ...note }, seedStamps: clocks.get(id) };
+        const expected = replay([...initial, delayed]).notes[0];
+        expect(expected.status).toBe(late === 'pin' ? 'active' : 'archived');
+        expect(replay([seed, delayed]).notes[0]).toEqual(expected);
+      }
+    );
+
+    test('older snapshots with pinUntil intervals still supersede delayed archives', () => {
+      const id = 'm-aaaa-1';
+      const stamp = (/** @type {number} */ month) =>
+        formatHlc(Date.UTC(2025, month - 1, 1), 0, 'aaaa') + '\0aaaa-' + month;
+      const seed = {
+        op: 'add',
+        opId: 'seed',
+        at: '2025-01-01T00:00:00Z',
+        note: { id, type: 'fact', scope: 'user', text: 'Old snapshot.' },
+        seedStamps: { pinned: stamp(8), ['pinUntil:' + stamp(6)]: stamp(8) },
+      };
+      for (const month of [5, 7]) {
+        const archive = {
+          op: 'archive',
+          id,
+          opId: 'bbbb-1',
+          at: new Date(Date.UTC(2025, month - 1, 1)).toISOString(),
+        };
+        expect(replay([seed, archive]).notes[0].status).toBe('active');
+      }
+    });
+
     test('an older delete cannot mark the next edit in the same pull as skipped', () => {
       const id = 'm-aaaa-1';
       const op = (/** @type {number} */ day) => ({

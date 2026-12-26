@@ -148,6 +148,11 @@ describe('device bootstrap', { timeout: TIMEOUT }, () => {
     ['invalid guards', /snapshot/],
     ['invalid guard entry', /snapshot/],
     ['invalid second note', /snapshot/],
+    ['duplicate op id', /snapshot/],
+    ['duplicate note id', /snapshot/],
+    ['invalid instructions', /snapshot/],
+    ['invalid personas', /snapshot/],
+    ['invalid settings clocks', /snapshot/],
     ['ordinary batch', null],
   ])(
     'checks snapshot boundaries for %s before storing notes',
@@ -203,6 +208,13 @@ describe('device bootstrap', { timeout: TIMEOUT }, () => {
         ...(kind === 'invalid guard entry' && { seedGuards: [{ before: 1 }] }),
       };
       const ops = [op];
+      if (kind === 'duplicate op id')
+        ops.push({
+          ...op,
+          note: { ...add.note, id: 'm-' + device.slice(0, 4) + '-2' },
+        });
+      if (kind === 'duplicate note id')
+        ops.push({ ...op, opId: device + '-2' });
       if (kind === 'invalid second note')
         ops.push({
           ...op,
@@ -218,7 +230,16 @@ describe('device bootstrap', { timeout: TIMEOUT }, () => {
             ? null
             : kind === 'missing ops'
               ? {}
-              : { ops },
+              : {
+                  ops,
+                  ...(kind === 'invalid instructions' && { instructions: [] }),
+                  ...(kind === 'invalid personas' && {
+                    personas: { codex: [] },
+                  }),
+                  ...(kind === 'invalid settings clocks' && {
+                    artifactHlcs: { instructions: 'bad' },
+                  }),
+                },
       };
       const payload =
         kind === 'ordinary batch'
