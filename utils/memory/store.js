@@ -165,6 +165,8 @@ export function isTaskDigest(note) {
  * @property {string} [syncedAt] local sync pull timestamp (sync v2)
  * @property {{created: string, updated: string, checked: string | null}} [seedDates] validated dates from a signed current-state add
  * @property {Record<string, string>} [seedStamps] per-field replay clocks from a signed current-state add
+ * @property {boolean} [republished] request a missing base from the original author
+ * @property {MergeGuard[]} [seedGuards] conditional text updates, no earlier bodies
  * @property {Record<string, unknown>} [note] add
  * @property {Record<string, unknown>} [set] update
  * @property {string} [why] delete
@@ -177,6 +179,7 @@ export function isTaskDigest(note) {
  * @property {Source} [source] update, delete
  *
  * @typedef {{ hits: number, lastHit: string }} Usage
+ * @typedef {{ before:string, until:string, baseHash:string, updated:string, checked:string, day:string }} MergeGuard
  */
 
 export class MemoryError extends Error {
@@ -726,9 +729,10 @@ function opOrderKey(op) {
  * @param {Map<string, Note>} notes
  * @param {Op} op
  * @param {Map<string, Record<string, string>>} [lww]
+ * @param {Map<string, MergeGuard[]>} [guards]
  * @returns {string | null}
  */
-function applyOp(notes, op, lww) {
+function applyOp(notes, op, lww, guards) {
   if (!isObject(op) || typeof op.at !== 'string') return 'an op without a time';
   const label = `${op.op} ${op.id ?? op.note?.id ?? '?'} at ${op.at}`;
   if (!OPS.includes(op.op)) return `${label}: unknown op`;
@@ -753,6 +757,7 @@ function applyOp(notes, op, lww) {
         status: fields.archived === undefined ? 'active' : 'archived',
       });
       if (lww) {
+        if (op.seedGuards) guards?.set(id, [...op.seedGuards]);
         lww.set(id, {
           ...Object.fromEntries(LWW_FIELDS.map((field) => [field, stamp])),
           ...op.seedStamps,
@@ -762,6 +767,9 @@ function applyOp(notes, op, lww) {
     }
     const note = notes.get(/** @type {string} */ (op.id));
     if (!note) return `${label}: unknown note`;
+    // Offline edits must not rewrite a private interval during replay.
+    if (op.syncedAt && note.scope === 'machine' && !isTaskDigest(note))
+      return null;
     const noteStamps = lww?.get(note.id);
     const newer = (/** @type {string} */ field) =>
       !noteStamps ||
@@ -796,29 +804,25 @@ function applyOp(notes, op, lww) {
       // An offline edit between the pre-merge value and the guarded update
       // would have invalidated that update in a full replay. Re-open the
       // affected fields without transferring the old body to the new peer.
-      const intervenes =
-        noteStamps?.beforeMerge &&
-        typeof op.set?.text === 'string' &&
-        !newer('text') &&
-        stamp > noteStamps.beforeMerge;
-      if (
-        guarded &&
-        (intervenes ? noteStamps.mergeBaseHash : textHash(note.text)) !==
-          op.baseTextHash
-      ) {
-        // Guard against overlapping consolidations overwriting a note whose text
-        // already changed (e.g. another machine merged a different note into it).
-        return null;
-      }
+      const history = guards?.get(note.id) ?? [];
+      const interval =
+        typeof op.set?.text === 'string' && !newer('text')
+          ? history.find((g) => g.before < stamp && stamp < g.until)
+          : undefined;
+      const expected = interval?.baseHash ?? textHash(note.text);
+      if (guarded && expected !== op.baseTextHash) return null;
       const candidateChanges = normalizeChanges(op.set);
       if (
-        intervenes &&
-        textHash(String(candidateChanges.text)) !== noteStamps.mergeBaseHash
+        interval &&
+        noteStamps &&
+        textHash(String(candidateChanges.text)) !== interval.baseHash
       ) {
+        const latest = history[history.length - 1];
         if (noteStamps.checked === noteStamps.text)
-          noteStamps.checked = noteStamps.beforeCheck;
-        noteStamps.text = noteStamps.beforeMerge;
-        note.updated = noteStamps.beforeUpdate;
+          noteStamps.checked = interval.checked;
+        if (note.updated === latest.day) note.updated = interval.updated;
+        noteStamps.text = interval.before;
+        history.splice(history.indexOf(interval));
       }
       /** @type {Record<string, unknown>} */
       const filtered = {};
@@ -844,20 +848,23 @@ function applyOp(notes, op, lww) {
       } = normalizeInput(baseForNormalize);
       if (Object.keys(filtered).length > 0) {
         if (noteStamps && typeof filtered.text === 'string') {
-          if (guarded) {
-            // Preserve the start of a chain of model edits, never prior text.
-            noteStamps.beforeMerge ??= noteStamps.text;
-            noteStamps.beforeCheck ??= noteStamps.checked;
-            noteStamps.beforeUpdate ??= note.updated;
-            noteStamps.mergeBaseHash ??= /** @type {string} */ (
-              op.baseTextHash
-            );
-          } else {
-            delete noteStamps.beforeMerge;
-            delete noteStamps.beforeCheck;
-            delete noteStamps.beforeUpdate;
-            delete noteStamps.mergeBaseHash;
-          }
+          if (guarded && typeof op.baseTextHash === 'string') {
+            history.push({
+              before: noteStamps.text,
+              until: stamp,
+              baseHash: op.baseTextHash,
+              updated: note.updated,
+              checked: noteStamps.checked,
+              day,
+            });
+            guards?.set(note.id, history);
+          } else guards?.delete(note.id);
+        }
+        // Publishing a private note commits its complete state at this clock,
+        // matching the replacement delivered to existing and new readers.
+        if (noteStamps && note.scope === 'machine' && scope !== 'machine') {
+          for (const key of LWW_FIELDS) noteStamps[key] = stamp;
+          guards?.delete(note.id);
         }
         Object.assign(note, {
           text,
@@ -914,22 +921,37 @@ function applyOp(notes, op, lww) {
     } else if (op.op === 'pin') {
       if (newer('pinned')) {
         note.pinned = op.pinned === true;
-        // A concurrent explicit pin takes precedence over automatic archival.
+        // Keep a later seeded archive pending until the pin state at its
+        // clock is known. A pin and unpin both before it cancel each other.
         if (note.pinned && note.status === 'archived') {
+          if (noteStamps && !newer('status') && note.archived)
+            noteStamps.pendingArchive = note.archived;
           note.status = 'active';
           delete note.archived;
-          if (noteStamps) noteStamps.status = stamp;
+        } else if (
+          !note.pinned &&
+          noteStamps?.pendingArchive &&
+          !newer('status')
+        ) {
+          note.status = 'archived';
+          note.archived = noteStamps.pendingArchive;
         }
-        if (noteStamps) noteStamps.pinned = stamp;
+        if (noteStamps) {
+          if (newer('status')) delete noteStamps.pendingArchive;
+          noteStamps.pinned = stamp;
+        }
       }
     } else if (op.op === 'archive') {
-      if (!note.pinned && newer('status')) {
-        note.status = 'archived';
-        note.archived = day;
+      if (newer('status')) {
+        if (!note.pinned) {
+          note.status = 'archived';
+          note.archived = day;
+        } else if (noteStamps) noteStamps.pendingArchive = day;
         if (noteStamps) noteStamps.status = stamp;
       }
     } else if (op.op === 'restore') {
       if (newer('status')) {
+        if (noteStamps) delete noteStamps.pendingArchive;
         note.status = 'active';
         delete note.archived;
         if (day > note.updated) note.updated = day;
@@ -959,9 +981,10 @@ function applyOp(notes, op, lww) {
  *
  * @param {Op[]} ops
  * @param {Map<string, Record<string,string>>} [stamps] Collect field clocks for a snapshot.
+ * @param {Map<string, MergeGuard[]>} [guards] Collect conditional text preconditions.
  * @returns {{ notes: Note[], problems: string[] }}
  */
-export function replay(ops, stamps) {
+export function replay(ops, stamps, guards = new Map()) {
   /** @type {Map<string, Note>} */
   const notes = new Map();
   /** @type {string[]} */
@@ -1011,7 +1034,7 @@ export function replay(ops, stamps) {
   /** @type {Map<string, Record<string, string>>} */
   const lww = stamps ?? new Map();
   for (const { op } of ordered) {
-    const problem = applyOp(notes, op, lww);
+    const problem = applyOp(notes, op, lww, guards);
     if (problem) problems.push(problem);
   }
   return { notes: [...notes.values()], problems };

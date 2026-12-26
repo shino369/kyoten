@@ -36,7 +36,6 @@ import {
   compareHlc,
   formatHlc,
   isTaskDigest,
-  loadNotes,
   maxHlcFromOps,
   memoryDir,
   mergeSyncedOps,
@@ -2311,7 +2310,9 @@ function stageSeed(
       const log = readLog(mem);
       /** @type {Map<string,Record<string,string>>} */
       const stamps = new Map();
-      const { notes, problems } = replay(log.ops, stamps);
+      /** @type {Map<string,import('../memory/store.js').MergeGuard[]>} */
+      const guards = new Map();
+      const { notes, problems } = replay(log.ops, stamps, guards);
       if (log.problems.length || problems.length)
         throw new SyncError('Cannot seed a damaged memory log.');
       const ids = computeLogOpIds(log.ops, issuer);
@@ -2319,7 +2320,10 @@ function stageSeed(
         cursors.pushedOpIds ?? ids.slice(0, cursors.pushedLogOps)
       );
       const pendingIds = new Set();
-      const { hidden: privateOps } = sharingHistory(log.ops);
+      const { hidden: privateOps } = sharingHistory(
+        log.ops,
+        repoAllowedFor(config, rootDir)
+      );
       /** @type {Map<string,Op>} */
       const last = new Map();
       log.ops.forEach((op, i) => {
@@ -2369,6 +2373,7 @@ function stageSeed(
           device: issuer,
           opId: `${issuer}-seed-${header.seq}-${id}`,
           seedStamps: stamps.get(note.id),
+          seedGuards: guards.get(note.id),
           seedDates: {
             created: note.created,
             updated: note.updated,
@@ -2433,6 +2438,17 @@ export function revokeDevice(
   return withVaultLock(rootDir, () =>
     revokeDeviceUnlocked(rootDir, targetDeviceId, { now, run })
   );
+}
+
+/** @param {SyncConfig} config @param {string} rootDir */
+function repoAllowedFor(config, rootDir) {
+  const repo = repoIdentity(rootDir);
+  return (/** @type {string|null} */ name, /** @type {string|null} */ hash) =>
+    isAllowedRepo(
+      config.repoAllowlist,
+      name,
+      hash ?? (name && repo?.name === name ? repo.hash : null)
+    );
 }
 
 /**
@@ -2642,18 +2658,6 @@ function collectOutgoing(
     currentHlc = newerHlc(currentHlc, artHlc);
   }
 
-  /** @type {Map<string, string>} */
-  const scopeById = new Map();
-  /** @type {Set<string>} */
-  const digestIds = new Set();
-  /** @type {Map<string, string | null>} */
-  const repoById = new Map();
-  /** @type {Map<string, string | null>} */
-  const repoHashById = new Map();
-  /** @type {Map<string, import('../memory/store.js').Source>} */
-  const sourceById = new Map();
-  /** @type {Map<string, string>} */
-  const textById = new Map();
   /** @type {Set<string>} */
   const exportedIds = new Set();
 
@@ -2669,59 +2673,24 @@ function collectOutgoing(
   );
   /** @type {Set<string>} */
   const nextPushedOpIds = new Set(pushedSet);
-  const { hidden: privateOps, promotions, recoveries } = sharingHistory(ops);
-
-  for (let i = 0; i < ops.length; i += 1) {
-    const op = ops[i];
-    if (op.op === 'add' && typeof op.note?.id === 'string') {
-      const s = String(op.note.scope ?? 'machine');
-      scopeById.set(op.note.id, s);
-      const isDigest = isTaskDigest(op.note);
-      if (isDigest) digestIds.add(op.note.id);
-      if (op.note.source && typeof op.note.source === 'object') {
-        sourceById.set(
-          op.note.id,
-          /** @type {import('../memory/store.js').Source} */ (op.note.source)
-        );
-      }
-      if (typeof op.note.text === 'string') {
-        textById.set(op.note.id, op.note.text);
-      }
-      repoById.set(
-        op.note.id,
-        typeof op.note.repo === 'string' ? op.note.repo : null
-      );
-      repoHashById.set(
-        op.note.id,
-        typeof op.note.repoHash === 'string' ? op.note.repoHash : null
-      );
-      if (
-        (s !== 'machine' || isDigest) &&
-        (pushedSet.has(opIds[i]) || typeof op.syncedAt === 'string')
-      ) {
-        exportedIds.add(op.note.id);
-      }
-    } else if (op.op === 'update' && typeof op.id === 'string' && op.set) {
-      // A promotion is published under the update's ID as a synthetic add.
-      if (promotions.has(op) && pushedSet.has(opIds[i])) exportedIds.add(op.id);
-      if (typeof op.set.scope === 'string') scopeById.set(op.id, op.set.scope);
-      if (typeof op.set.text === 'string') textById.set(op.id, op.set.text);
-      if (op.set.repo !== undefined) {
-        repoById.set(
-          op.id,
-          typeof op.set.repo === 'string' ? op.set.repo : null
-        );
-      }
-      if (op.set.repoHash !== undefined) {
-        repoHashById.set(
-          op.id,
-          typeof op.set.repoHash === 'string' ? op.set.repoHash : null
-        );
-      }
-    }
+  const {
+    hidden: privateOps,
+    promotions,
+    recoveries,
+  } = sharingHistory(ops, repoAllowedFor(config, rootDir));
+  for (const [i, op] of ops.entries()) {
+    if (!pushedSet.has(opIds[i]) && !op.syncedAt) continue;
+    if (
+      op.op === 'add' &&
+      typeof op.note?.id === 'string' &&
+      (op.note.scope !== 'machine' || isTaskDigest(op.note))
+    )
+      exportedIds.add(op.note.id);
+    if (op.id && promotions.has(op)) exportedIds.add(op.id);
   }
+  // Decide eligibility and project contents from exactly the same log.
   const activeNoteById = new Map(
-    loadNotes(memDir).notes.map((note) => [note.id, note])
+    replay(ops).notes.map((note) => [note.id, note])
   );
 
   /** @type {{ ops: Op[], personalization?: unknown, personas?: Record<string, string | null>, instructions?: string, artifactHlcs?: Record<string, string> }} */
@@ -2756,10 +2725,7 @@ function collectOutgoing(
       activeNoteById.get(op.id)?.status === 'active';
     const opId = recovery ? `${opIds[idx]}-recovered` : opIds[idx];
     if (pushedSet.has(opId)) return;
-    if (privateOps.has(op)) {
-      nextPushedOpIds.add(opId);
-      return;
-    }
+    if (privateOps.has(op)) return;
     // Do not re-export ops that arrived via remote sync pull.
     if (!recovery && typeof op.syncedAt === 'string') {
       nextPushedOpIds.add(opId);
@@ -2767,37 +2733,22 @@ function collectOutgoing(
     }
     const rawId = op.op === 'add' ? /** @type {string} */ (op.note?.id) : op.id;
     if (typeof rawId !== 'string') return;
-    const scope = scopeById.get(rawId);
     const current = activeNoteById.get(rawId);
-    const isDigest =
-      digestIds.has(rawId) || (op.op === 'add' && isTaskDigest(op.note));
-    // Machine-scoped notes never leave the machine, except verified task digests.
-    if (
-      !scope ||
-      ((scope === 'machine' || current?.scope === 'machine') && !isDigest)
-    )
-      return;
-    const repo = repoById.get(rawId) ?? null;
+    if (!current) return;
+    const { scope, repo } = current;
+    const isDigest = isTaskDigest(current);
+    if (scope === 'machine' && !isDigest) return;
     const resolvedRepoHash =
-      repoHashById.get(rawId) ??
-      (scope === 'repo' && repoId?.name === repo && repoId.hash
-        ? repoId.hash
+      current.repoHash ??
+      (scope === 'repo' && repoId?.name === repo
+        ? (repoId?.hash ?? null)
         : null);
-    const digestSource =
-      op.op === 'add' && op.note?.source && typeof op.note.source === 'object'
-        ? /** @type {import('../memory/store.js').Source} */ (op.note.source)
-        : sourceById.get(rawId);
     const digestRepo = isDigest
-      ? digestRepoName(
-          digestSource,
-          op.op === 'add' && typeof op.note?.text === 'string'
-            ? op.note.text
-            : textById.get(rawId)
-        )
+      ? digestRepoName(current.source, current.text)
       : null;
     const digestRepoHash = digestRepo
-      ? (digestSource?.repoHash ??
-        (repoId?.name === digestRepo && repoId.hash ? repoId.hash : null))
+      ? (current.source.repoHash ??
+        (repoId?.name === digestRepo ? repoId.hash : null))
       : null;
     if (scope === 'repo' || digestRepo) {
       // Repo notes and repo task digests require explicit opt-in via repoAllowlist.
@@ -2889,6 +2840,7 @@ function collectOutgoing(
               id: mappedId,
               opId,
               set: republishedFields(note),
+              republished: true,
             },
             opId
           );
@@ -2899,6 +2851,18 @@ function collectOutgoing(
               id: mappedId,
               opId: `${opId}-pin`,
               pinned: note.pinned,
+            },
+            opId
+          );
+          pushOutgoingOp(
+            {
+              ...meta,
+              op: note.archived ? 'archive' : 'restore',
+              ...(note.archived
+                ? { at: note.archived + 'T00:00:00.000Z' }
+                : {}),
+              id: mappedId,
+              opId: opId + '-status',
             },
             opId
           );
@@ -3605,7 +3569,8 @@ function pullSyncUnlocked(
           }
         } else if (
           rawOp.seedDates !== undefined ||
-          rawOp.seedStamps !== undefined
+          rawOp.seedStamps !== undefined ||
+          rawOp.seedGuards !== undefined
         ) {
           refused += 1;
           continue;
