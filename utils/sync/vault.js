@@ -34,6 +34,7 @@ import {
   MemoryError,
   NOTES_CACHE_FILE,
   assertNoSecrets,
+  assertSpecificBlockingTriggers,
   compareHlc,
   formatHlc,
   isTaskDigest,
@@ -2335,7 +2336,8 @@ function stageSeed(
       const pendingIds = new Set();
       const { hidden: privateOps, privateIds } = sharingHistory(
         log.ops,
-        repoAllowedFor(config, rootDir)
+        repoAllowedFor(config, rootDir),
+        (i) => published.has(ids[i])
       );
       /** @type {Map<string,Op>} */
       const last = new Map();
@@ -2697,7 +2699,9 @@ function collectOutgoing(
     privateIds,
     promotions,
     recoveries,
-  } = sharingHistory(ops, repoAllowedFor(config, rootDir));
+  } = sharingHistory(ops, repoAllowedFor(config, rootDir), (i) =>
+    pushedSet.has(opIds[i])
+  );
   for (const [i, op] of ops.entries()) {
     if (!pushedSet.has(opIds[i]) && !op.syncedAt) continue;
     const id = publishedNoteId(op);
@@ -2848,14 +2852,8 @@ function collectOutgoing(
         }
         if (recovery) return;
         if (promoted) {
-          // Existing copies skip duplicate adds. Restore first, even after
-          // a concurrent deletion. The unsuffixed id sorts before all
-          // other ops at this HLC, including an optional final archive.
-          const state = op.publication ?? note;
-          pushOutgoingOp(
-            { ...meta, op: 'restore', undelete: true, id: mappedId, opId },
-            opId
-          );
+          // Existing readers skip duplicate adds. Admit the replacement,
+          // its undelete and its pin state together, including in quarantine.
           pushOutgoingOp(
             {
               ...meta,
@@ -2864,30 +2862,13 @@ function collectOutgoing(
               opId: opId + '-set',
               set: op.publication ? op.set : republishedFields(note),
               republished: true,
-            },
-            opId
-          );
-          pushOutgoingOp(
-            {
-              ...meta,
-              op: 'pin',
-              id: mappedId,
-              opId: `${opId}-pin`,
-              pinned: state.pinned,
-            },
-            opId
-          );
-          if (state.archived)
-            pushOutgoingOp(
-              {
-                ...meta,
-                op: 'archive',
-                at: state.archived + 'T00:00:00.000Z',
-                id: mappedId,
-                opId: opId + '-status',
+              publication: op.publication ?? {
+                pinned: note.pinned,
+                archived: note.archived,
               },
-              opId
-            );
+            },
+            opId
+          );
           return;
         }
       } else if (!published) return;
@@ -3303,6 +3284,7 @@ const SNAPSHOT_CLOCKS = new Set([
   'status',
   'undeleted',
   'pinUntil',
+  'pinSince',
 ]);
 
 /** Validate replay metadata before any part of the batch reaches the log.
@@ -3669,10 +3651,15 @@ function pullSyncUnlocked(
           typeof rawOp.opId !== 'string' ||
           !rawOp.opId.startsWith(`${peerId}-`)
         ) {
+          if (seed)
+            throw new SyncError(
+              'Invalid operation identity in memory snapshot.'
+            );
           refused += 1;
           continue;
         }
         if (findSecrets(JSON.stringify(rawOp)).length > 0) {
+          if (seed) throw new SyncError('Refused a secret in memory snapshot.');
           refused += 1;
           continue;
         }
@@ -3684,6 +3671,7 @@ function pullSyncUnlocked(
         const scope = op.op === 'add' ? op.note?.scope : op.set?.scope;
         const isDigestAdd = op.op === 'add' && isTaskDigest(op.note);
         if (scope === 'machine' && !isDigestAdd) {
+          if (seed) throw new SyncError('Invalid scope in memory snapshot.');
           refused += 1;
           continue;
         }
@@ -3696,6 +3684,8 @@ function pullSyncUnlocked(
               )
             : author;
           if (!origin || !isNoteIdOwnedByPeer(op.note.id, origin.deviceId)) {
+            if (seed)
+              throw new SyncError('Invalid note identity in memory snapshot.');
             refused += 1;
             continue;
           }
@@ -3714,6 +3704,7 @@ function pullSyncUnlocked(
               unchecked: noteForStore.checked === null,
             });
             assertNoSecrets(fields);
+            if (seed) assertSpecificBlockingTriggers(fields);
             if (looksLikeInstruction(fields.text)) {
               quarantined.push({
                 at: op.at ?? now.toISOString(),
@@ -3726,6 +3717,8 @@ function pullSyncUnlocked(
             }
             safeOps.push(stampedOp);
           } catch (error) {
+            if (seed)
+              throw new SyncError('Invalid note contents in memory snapshot.');
             if (error instanceof MemoryError && error.code === 'secret') {
               refused += 1;
             }

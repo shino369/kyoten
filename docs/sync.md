@@ -86,6 +86,7 @@ If the owner's local vault has uncommitted changes or commits missing from the r
 ### Changes after enrollment
 
 - Switching a note to `machine` keeps subsequent drafts local. It cannot retract copies already shared. When the note returns to a shared scope or moves out of a repository, the publication includes its pin and archive state, cues and blocking triggers. It supersedes earlier offline deletions under the same ID. Later edits and deletions still apply.
+- Re-enabling repository sharing does not publish drafts superseded by an approved replacement. If a replacement goes into quarantine, its pin and restore actions stay unapplied too. Upgrade all devices before relying on these re-publication rules.
 - A snapshot preserves the clocks of individual fields and the preconditions of consolidated text. An earlier offline correction can still invalidate a merge. An explicit pin wins against concurrent automatic archival.
 - If undo or a late correction brings back a previously deleted note, the device that owns the note ID can supply its current contents on its next push. For an undo performed elsewhere, let the original device pull and push. If it is unavailable, an active owner that has the restored note can use `device seed` to fill a missing ID.
 

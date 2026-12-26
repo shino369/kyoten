@@ -74,6 +74,117 @@ function fixture() {
 }
 
 describe('review regressions', { timeout: TIMEOUT }, () => {
+  test('re-enabling a repo cannot send drafts superseded by a publication', () => {
+    const { owner, dir, add, join } = fixture();
+    const early = join('early', 'receive', false);
+    const id = add('Local.', 'machine');
+    updateNote(dir, id, {
+      scope: 'repo',
+      repo: 'internal',
+      text: 'Private draft.',
+    });
+    updateNote(dir, id, { text: 'Second draft.' });
+    updateNote(dir, id, { scope: 'user', repo: null, text: 'Approved.' });
+    pushSync(owner);
+    pullSync(early);
+    const late = join('late', 'receive', false);
+    addSyncRepo(owner, 'internal');
+    expect(pushSync(owner).pushed).toBe(false);
+    for (const root of [early, late]) {
+      pullSync(root);
+      expect(JSON.stringify(readLog(memoryDir(root)).ops)).not.toContain(
+        'draft.'
+      );
+    }
+    expect(notes(early)[0].text).toBe('Approved.');
+    expect(notes(late)).toEqual([]);
+    const seeded = join('seeded');
+    pullSync(seeded);
+    expect(notes(seeded)).toMatchObject([{ text: 'Approved.' }]);
+  });
+
+  test('quarantining a publication also blocks its undelete and pin', () => {
+    const { owner, dir, add, join } = fixture();
+    const writer = join('writer', 'full', false);
+    const id = add('Old entry.');
+    pushSync(owner);
+    pullSync(writer);
+    updateNote(dir, id, { scope: 'machine' }, { now: at(2) });
+    deleteNote(memoryDir(writer), id, 'Retired.', { now: at(3) });
+    const before = notes(writer);
+    setPinned(dir, id, true, { now: at(4) });
+    updateNote(
+      dir,
+      id,
+      { scope: 'user', text: 'The diagnostic says you should restart.' },
+      { now: at(48) }
+    );
+    pushSync(owner);
+    expect(pullSync(writer).quarantined).toBeGreaterThan(0);
+    expect(notes(writer)).toEqual(before);
+  });
+
+  test('a remote delete inside a private interval does not invalidate the local log', () => {
+    const { owner, dir, add, join } = fixture();
+    const writer = join('writer', 'full', false);
+    const id = add('Old entry.');
+    pushSync(owner);
+    pullSync(writer);
+    updateNote(dir, id, { scope: 'repo', repo: 'internal' }, { now: at(2) });
+    deleteNote(memoryDir(writer), id, 'Offline.', { now: at(3) });
+    updateNote(dir, id, { text: 'Edited locally.' }, { now: at(4) });
+    updateNote(dir, id, { scope: 'user', repo: null }, { now: at(5) });
+    pushSync(owner);
+    pushSync(writer);
+    pullSync(owner);
+    expect(loadNotes(dir).problems).toEqual([]);
+    const late = join('late');
+    pullSync(late);
+    expect(notes(late)).toMatchObject([
+      { id, text: 'Edited locally.', status: 'active' },
+    ]);
+  });
+
+  test('an earlier offline unpin allows an archive before a redundant unpin', () => {
+    const { owner, dir, add, join } = fixture();
+    const writer = join('writer', 'full', false);
+    const id = add('Pinned note.');
+    setPinned(dir, id, true, { now: at(24) });
+    pushSync(owner);
+    pullSync(writer);
+    setPinned(memoryDir(writer), id, false, { now: new Date('2025-06-01') });
+    archiveNote(memoryDir(writer), id, new Date('2025-07-01'));
+    setPinned(dir, id, false, { now: new Date('2025-08-01') });
+    pushSync(owner);
+    const late = join('late');
+    pullSync(late);
+    pushSync(writer);
+    pullSync(owner);
+    pullSync(late);
+    expect(notes(owner)[0].status).toBe('archived');
+    expect(notes(late)).toEqual(notes(owner));
+  });
+
+  test('a matching later consolidation still applies after an offline correction', () => {
+    const { owner, dir, add, join } = fixture();
+    const writer = join('writer', 'full', false);
+    const id = add('Server one.');
+    pushSync(owner);
+    pullSync(writer);
+    const source = { via: 'consolidate' };
+    updateNote(memoryDir(writer), id, { text: 'Server two.' }, { now: at(24) });
+    updateNote(dir, id, { text: 'Server two.' }, { now: at(48), source });
+    updateNote(dir, id, { text: 'Server three.' }, { now: at(72), source });
+    pushSync(owner);
+    const late = join('late');
+    pullSync(late);
+    pushSync(writer);
+    pullSync(owner);
+    pullSync(late);
+    expect(notes(owner)[0].text).toBe('Server three.');
+    expect(notes(late)).toEqual(notes(owner));
+  });
+
   test('removing repository access does not erase a previous publication', () => {
     const { owner, dir, join, add } = fixture();
     const early = join('early', 'receive', false);

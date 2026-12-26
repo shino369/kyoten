@@ -147,6 +147,7 @@ describe('device bootstrap', { timeout: TIMEOUT }, () => {
     ['reserved field', /snapshot/],
     ['invalid guards', /snapshot/],
     ['invalid guard entry', /snapshot/],
+    ['invalid second note', /snapshot/],
     ['ordinary batch', null],
   ])(
     'checks snapshot boundaries for %s before storing notes',
@@ -201,6 +202,13 @@ describe('device bootstrap', { timeout: TIMEOUT }, () => {
         ...(kind === 'invalid guards' && { seedGuards: {} }),
         ...(kind === 'invalid guard entry' && { seedGuards: [{ before: 1 }] }),
       };
+      const ops = [op];
+      if (kind === 'invalid second note')
+        ops.push({
+          ...op,
+          opId: device + '-2',
+          note: { ...add.note, text: '', id: 'm-' + device.slice(0, 4) + '-2' },
+        });
       const seed = {
         kind: 'kyoten-current-v1',
         header: kind === 'wrong header' ? { ...header, seq: 2 } : header,
@@ -210,7 +218,7 @@ describe('device bootstrap', { timeout: TIMEOUT }, () => {
             ? null
             : kind === 'missing ops'
               ? {}
-              : { ops: [op] },
+              : { ops },
       };
       const payload =
         kind === 'ordinary batch'

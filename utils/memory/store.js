@@ -406,7 +406,7 @@ export function isSpecificCue(cue) {
 }
 
 /** @param {Pick<NoteFields, 'triggers' | 'triggerMode'>} note */
-function assertSpecificBlockingTriggers({ triggers, triggerMode }) {
+export function assertSpecificBlockingTriggers({ triggers, triggerMode }) {
   if (triggerMode !== 'block') return;
   const vague = triggers.find((trigger) => !isSpecificBlockingTrigger(trigger));
   if (vague !== undefined) {
@@ -723,6 +723,65 @@ function opOrderKey(op) {
 }
 
 /**
+ * A correction can invalidate a run of consolidated rewrites. If a later
+ * precondition matches it, the final text still holds. Keep that suffix
+ * and rebase its first precondition without copying any earlier bodies.
+ * @param {MergeGuard[]} history
+ * @param {MergeGuard} interval
+ * @param {Note} note
+ * @param {Record<string,string>} clocks
+ * @param {string} stamp
+ * @param {string} day
+ * @param {string} hash
+ */
+function reconcileMerges(history, interval, note, clocks, stamp, day, hash) {
+  if (hash === interval.baseHash) return;
+  const start = history.indexOf(interval);
+  const match = history.findIndex((g, i) => i > start && g.baseHash === hash);
+  const retained = history[match];
+  const removed = history.splice(
+    start,
+    (retained ? match : history.length) - start
+  );
+  const dates = retained
+    ? { ...retained }
+    : {
+        checked: clocks.checked,
+        checkedDay: note.checked,
+        updatedStamp: clocks.updated,
+        updated: note.updated,
+      };
+  // An independent check or metadata edit survives earlier rewrites.
+  for (const guard of removed.reverse()) {
+    if (dates.checked === guard.until) {
+      dates.checked = guard.checked;
+      dates.checkedDay = guard.checkedDay;
+    }
+    if (dates.updatedStamp === guard.until) {
+      dates.updatedStamp = guard.updatedStamp ?? guard.before;
+      dates.updated = guard.updated;
+    }
+  }
+  if (retained) {
+    if (dates.checked < stamp) {
+      dates.checked = stamp;
+      dates.checkedDay = day;
+    }
+    if (!dates.updatedStamp || dates.updatedStamp < stamp) {
+      dates.updatedStamp = stamp;
+      dates.updated = day;
+    }
+    history[start] = { ...retained, ...dates, before: stamp };
+  } else {
+    clocks.text = interval.before;
+    clocks.checked = dates.checked;
+    if (dates.checkedDay !== undefined) note.checked = dates.checkedDay;
+    clocks.updated = dates.updatedStamp ?? interval.before;
+    note.updated = dates.updated;
+  }
+}
+
+/**
  * Apply one op to the notes. Returns a problem, or null when applied.
  * When `lww` is provided (v2 opId/hlc replay), per-field LWW prevents older remote
  * edits from overwriting newer field values.
@@ -777,10 +836,10 @@ function applyOp(notes, op, lww, guards) {
       !noteStamps ||
       !noteStamps[field] ||
       asciiCompare(stamp, noteStamps[field]) >= 0;
-    // A local publication expands to an explicit undelete and field updates
-    // on the wire. A delayed delete must not suppress the local transition.
+    // A publication is an atomic replacement. Never restore a deleted
+    // body separately from the approved fields.
     const publication =
-      op.op === 'update' && !op.syncedAt ? op.publication : undefined;
+      op.op === 'update' && op.republished ? op.publication : undefined;
     if (note.status === 'deleted' && !publication) {
       if (op.op === 'restore' && op.undelete === true) {
         if (newer('status')) {
@@ -792,6 +851,7 @@ function applyOp(notes, op, lww, guards) {
           if (noteStamps) {
             noteStamps.status = stamp;
             noteStamps.undeleted = stamp;
+            delete noteStamps.remoteDelete;
             noteStamps.updated = stamp;
           }
         }
@@ -801,7 +861,8 @@ function applyOp(notes, op, lww, guards) {
         }
         return null;
       }
-      return typeof op.syncedAt === 'string'
+      // Locally valid edits may sort after an unseen peer deletion.
+      return typeof op.syncedAt === 'string' || noteStamps?.remoteDelete
         ? null
         : `${label}: the note is deleted`;
     }
@@ -829,27 +890,16 @@ function applyOp(notes, op, lww, guards) {
         delete candidateChanges.text;
         if (!Object.keys(candidateChanges).length) return null;
       }
-      if (
-        interval &&
-        noteStamps &&
-        typeof candidateChanges.text === 'string' &&
-        textHash(String(candidateChanges.text)) !== interval.baseHash
-      ) {
-        // Unwind each date only while the discarded merge owns its clock.
-        // An independent check or metadata edit survives earlier rewrites.
-        for (const guard of history
-          .splice(history.indexOf(interval))
-          .reverse()) {
-          if (noteStamps.checked === guard.until) {
-            noteStamps.checked = guard.checked;
-            if (guard.checkedDay !== undefined) note.checked = guard.checkedDay;
-          }
-          if (noteStamps.updated === guard.until) {
-            note.updated = guard.updated;
-            noteStamps.updated = guard.updatedStamp ?? guard.before;
-          }
-        }
-        noteStamps.text = interval.before;
+      if (interval && noteStamps && typeof candidateChanges.text === 'string') {
+        reconcileMerges(
+          history,
+          interval,
+          note,
+          noteStamps,
+          stamp,
+          day,
+          textHash(candidateChanges.text)
+        );
       }
       /** @type {Record<string, unknown>} */
       const filtered = {};
@@ -888,15 +938,17 @@ function applyOp(notes, op, lww, guards) {
             guards?.set(note.id, history);
           } else guards?.delete(note.id);
         }
-        if (publication) {
-          note.pinned = publication.pinned;
-          note.status = publication.archived ? 'archived' : 'active';
-          if (publication.archived) note.archived = publication.archived;
+        if (publication && newer('pinned')) note.pinned = publication.pinned;
+        if (publication && newer('status')) {
+          const archived = !note.pinned && publication.archived;
+          note.status = archived ? 'archived' : 'active';
+          if (archived) note.archived = archived;
           else delete note.archived;
           delete note.deleted;
           delete note.why;
           if (noteStamps) {
             noteStamps.undeleted = stamp;
+            delete noteStamps.remoteDelete;
             delete noteStamps.pendingArchive;
           }
         }
@@ -972,13 +1024,34 @@ function applyOp(notes, op, lww, guards) {
         deleted: day,
         why: op.why ?? '',
       });
-      if (noteStamps) noteStamps.status = stamp;
+      if (noteStamps) {
+        noteStamps.status = stamp;
+        if (op.syncedAt) noteStamps.remoteDelete = stamp;
+      }
     } else if (op.op === 'pin') {
+      // A redundant unpin may arrive before the one seen in a snapshot.
+      // The first unpin after the last pin ends its protection.
+      if (
+        noteStamps &&
+        !newer('pinned') &&
+        !note.pinned &&
+        (!noteStamps.pinSince || stamp > noteStamps.pinSince)
+      ) {
+        if (op.pinned) {
+          noteStamps.pinSince = stamp;
+          if (!noteStamps.pinUntil || noteStamps.pinUntil < stamp)
+            noteStamps.pinUntil = noteStamps.pinned;
+        } else if (noteStamps.pinUntil && stamp < noteStamps.pinUntil) {
+          noteStamps.pinUntil = stamp;
+        }
+      }
       if (newer('pinned')) {
         // Pinning reactivates earlier archives. Unpinning never brings
         // them back, including archives that predate the pin itself.
-        if (noteStamps && note.pinned && !op.pinned)
+        if (noteStamps && note.pinned && !op.pinned) {
+          noteStamps.pinSince = noteStamps.pinned;
           noteStamps.pinUntil = stamp;
+        }
         note.pinned = op.pinned === true;
         // Keep a later seeded archive pending until the pin state at its
         // clock is known. A pin and unpin both before it cancel each other.
@@ -1715,7 +1788,10 @@ export function mergeSyncedOps(
             continue;
           }
           if (note.status === 'deleted') {
-            if (raw.op === 'restore' && raw.undelete === true) {
+            if (
+              (raw.op === 'restore' && raw.undelete === true) ||
+              raw.publication
+            ) {
               needsReplayRefresh = true;
             } else {
               targetDeletedNoop = true;
@@ -1749,7 +1825,23 @@ export function mergeSyncedOps(
               changes.repoHash === undefined
                 ? { ...note, repoHash: null, ...changes }
                 : { ...note, ...changes };
-            const next = normalizeInput(nextInput);
+            if (
+              raw.publication !== undefined &&
+              (raw.republished !== true ||
+                !isObject(raw.publication) ||
+                typeof raw.publication.pinned !== 'boolean' ||
+                !EDITABLE.every((field) => Object.hasOwn(changes, field)))
+            )
+              invalid('Invalid note publication.');
+            const next = normalizeInput(
+              raw.publication
+                ? {
+                    ...nextInput,
+                    pinned: raw.publication.pinned,
+                    archived: raw.publication.archived,
+                  }
+                : nextInput
+            );
             assertNoSecrets(next);
             assertSpecificBlockingTriggers(next);
           }

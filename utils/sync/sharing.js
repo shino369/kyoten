@@ -21,8 +21,9 @@ export function publishedNoteId(op) {
  * scope at the time of each edit, even when a single push covers all of them.
  * @param {import('../memory/store.js').Op[]} ops
  * @param {(name:string|null,hash:string|null)=>boolean} allowed
+ * @param {(index:number)=>boolean} published
  */
-export function sharingHistory(ops, allowed) {
+export function sharingHistory(ops, allowed, published) {
   const privateIds = new Set();
   const hidden = new Set();
   const promotions = new Set();
@@ -64,6 +65,18 @@ export function sharingHistory(ops, allowed) {
       )
         recoveries.set(id, op);
     }
+  }
+  // An approved replacement supersedes all earlier unsent drafts, even
+  // if the repository containing them becomes eligible on a later push.
+  const replaced = new Set();
+  for (let i = ops.length - 1; i >= 0; i--) {
+    const op = ops[i];
+    if (op.syncedAt) continue;
+    const id = op.op === 'add' ? op.note?.id : op.id;
+    if (!id) continue;
+    if (replaced.has(id) && !published(i)) hidden.add(op);
+    if (published(i) && (op.republished || promotions.has(op)))
+      replaced.add(id);
   }
   return { hidden, promotions, recoveries, privateIds };
 }
