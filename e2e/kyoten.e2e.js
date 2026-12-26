@@ -169,6 +169,42 @@ test.afterAll(() => {
   fs.rmSync(tmp, { recursive: true, force: true });
 });
 
+test('a packed workspace keeps one live agent across CLI calls and releases it on stop', () => {
+  const cwd = path.join(tmp, 'live');
+  expect(
+    kyoten(['init', '--no-setup'], { env: { KYOTEN_HOME: cwd } }).status
+  ).toBe(0);
+  fs.writeFileSync(
+    path.join(cwd, 'worker.cjs'),
+    `
+    let first;
+    require('node:readline').createInterface({input:process.stdin}).on('line', line => {
+      first ??= JSON.parse(line).message.content;
+      console.log(JSON.stringify({event:'result',result:{status:'SUCCESS',response:first}}));
+    });
+  `
+  );
+  const client = (/** @type {string[]} */ args) =>
+    JSON.parse(
+      must(process.execPath, ['utils/agent/cli.js', ...args, '--json'], {
+        cwd,
+        timeout: 20000,
+      })
+    );
+  try {
+    client(['start', 'agy', '--name', 'reviewer', '--bin', 'node worker.cjs']);
+    for (const prompt of ['first', 'follow-up']) {
+      expect(client(['send', 'reviewer', prompt, '--wait']).answer).toBe(
+        'first'
+      );
+    }
+    expect(client(['sessions']).sessions[0].turns).toBe(2);
+  } finally {
+    client(['stop', '--all']);
+  }
+  expect(client(['sessions']).sessions).toEqual([]);
+});
+
 test('prints the version of the workspace package', () => {
   const version = JSON.parse(
     fs.readFileSync(path.join(ROOT, 'package.json'), 'utf-8')

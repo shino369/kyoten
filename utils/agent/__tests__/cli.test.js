@@ -106,6 +106,19 @@ test('should inherit the caller environment by default', () => {
   }
 });
 
+test('dispatches live clients separately from the one-shot runner', async () => {
+  /** @type {string[]} */
+  const out = [];
+  expect(
+    await main({
+      argv: ['sessions', '--json'],
+      deps: { rootDir: root, log: (line) => out.push(line) },
+    })
+  ).toBe(0);
+  expect(out).toEqual(['{"sessions":[]}']);
+  expect(HELP).toContain('agent start');
+});
+
 describe('parseArgs', () => {
   test('should apply defaults', () => {
     expect(parseArgs(['ask', 'hello', 'there'])).toEqual({

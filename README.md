@@ -156,6 +156,10 @@ Run `pnpm harness sync` to regenerate harness configs from the canonical sources
 pnpm tools list --all                                   # see installed tools and install hints
 pnpm tools add dsh --kind agent --command "npx -y @deepseek-ai/dsh"
 pnpm agent ask --agent codex "Review utils/task/loop.js for edge cases"   # read-only second opinion
+pnpm agent start agy --name reviewer               # keep one conversation open
+pnpm agent send reviewer "Review utils/task/loop.js" --wait
+pnpm agent send reviewer "Which case should we test first?" --wait
+pnpm agent stop reviewer
 pnpm loop my-task --agent codex --max 3                 # unattended fix-until-green in a worktree
 pnpm loop my-task --agent codex --review --reviewer claude   # + independent review rounds & fixes
 pnpm swarm my-task --agent claude --workers 2           # parallel workers, one worktree per step

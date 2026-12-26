@@ -1,0 +1,10 @@
+# The live ACP worker never inherits a workspace-write profile.
+- id: sandbox-policy
+  config:
+    mode: read-only
+    workspaceRoot: !!js process.cwd()
+- id: approval
+  config:
+    policy: never
+- id: session-title-llm
+  disabled: true

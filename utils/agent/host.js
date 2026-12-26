@@ -1,0 +1,122 @@
+/** One detached worker per live conversation. */
+import net from 'node:net';
+import { once } from 'node:events';
+import { fork } from 'node:child_process';
+import { runIfMain } from '../module-runner.js';
+import { claim, endpoint, readFrame } from './ipc.js';
+import { createSession } from './session.js';
+import { openTransport } from './transport.js';
+import { scrubSecrets, envSecrets } from '../loop/dscc.js';
+
+/** @typedef {import('./session.js').SessionConfig & {cwd:string,dir:string,bin?:string,attached:boolean}} Config */
+
+/** @param {Config} options */
+export async function serve(options) {
+  const { dir, name, owner } = options;
+  const entry = claim(dir, name);
+  /** @type {ReturnType<typeof createSession> | undefined} */
+  let session;
+  let closing = false;
+  const server = net.createServer(async (socket) => {
+    try {
+      const frame = await readFrame(socket, 512 * 1024);
+      if (frame?.key !== entry.key || !session || closing)
+        return socket.destroy();
+      const command = frame.request;
+      let value;
+      if (command.op === 'stop') {
+        await close();
+        value = { stopped: [name] };
+      } else value = session.handle(command);
+      socket.end(JSON.stringify({ value }) + '\n');
+    } catch (error) {
+      socket.end(
+        JSON.stringify({
+          error: String(/** @type {Error} */ (error).message),
+        }) + '\n'
+      );
+    }
+  });
+  server.maxConnections = 32;
+  async function close() {
+    if (closing) return;
+    closing = true;
+    if (server.listening) server.close();
+    try {
+      await session?.close();
+    } finally {
+      entry.release();
+    }
+  }
+  try {
+    const transport = options.attached
+      ? undefined
+      : await openTransport({
+          ...options,
+          env: process.env,
+          onExit: () => session?.fail(),
+        });
+    session = createSession({
+      ...options,
+      transport,
+      expire: () => void close(),
+    });
+    server.listen(endpoint(dir, entry.id));
+    await once(server, 'listening');
+    server.on('error', () => void close());
+    return { close, status: session.handle({ op: 'status', caller: owner }) };
+  } catch (error) {
+    await close();
+    throw error;
+  }
+}
+
+/** @param {Config} options @param {NodeJS.ProcessEnv} env @returns {Promise<any>} */
+export function launch(options, env) {
+  return new Promise((resolve, reject) => {
+    const child = fork(new URL('./host.js', import.meta.url), [], {
+      cwd: options.cwd,
+      detached: true,
+      windowsHide: true,
+      env,
+      execArgv: [],
+      stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+    });
+    const timeout = setTimeout(() => {
+      if (child.connected) child.disconnect();
+      reject(new Error('Session startup timed out.'));
+    }, 40000);
+    const done = () => clearTimeout(timeout);
+    child.once('error', (error) => {
+      done();
+      reject(error);
+    });
+    child.once('exit', () => {
+      done();
+      reject(new Error('Session worker exited before startup.'));
+    });
+    child.once('message', (/** @type {any} */ frame) => {
+      done();
+      child.disconnect();
+      child.unref();
+      if (frame.error) reject(new Error(frame.error));
+      else resolve(frame.status);
+    });
+    child.send(options);
+  });
+}
+
+runIfMain(import.meta.url, () => {
+  process.once('message', async (/** @type {Config} */ config) => {
+    try {
+      const host = await serve(config);
+      if (!process.connected) return host.close();
+      for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'])
+        process.once(signal, () => void host.close());
+      process.send?.({ status: host.status });
+    } catch (error) {
+      const message = scrubSecrets(String(error), envSecrets(process.env));
+      if (process.connected) process.send?.({ error: message });
+    }
+  });
+});
