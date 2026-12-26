@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { live } from '../live.js';
-import { directory, request, list } from '../ipc.js';
+import { claim, directory, request, list } from '../ipc.js';
 import { serve } from '../host.js';
 
 /** @type {string} */
@@ -27,6 +27,55 @@ afterEach(async () => {
   });
   fs.rmSync(root, { recursive: true, force: true, maxRetries: 3 });
 });
+
+test('an unnamed terminal cannot impersonate TASK_SESSION=local', async () => {
+  await run(['attach', 'emma'], 'local');
+  await expect(
+    live(['inbox', 'emma'], {
+      rootDir: root,
+      env: {},
+      readStdin: () => '',
+      log: () => {},
+    })
+  ).rejects.toThrow(/owner/);
+}, 15000);
+
+test('an unrelated healthy session remains visible during a stalled handshake, which can be stopped', async () => {
+  await run(['attach', 'healthy']);
+  fs.writeFileSync(
+    path.join(root, 'stall.cjs'),
+    "process.stdin.once('data',()=>require('fs').writeFileSync('initialized','yes'));process.stdin.resume();"
+  );
+  const starting = Promise.allSettled([
+    run(['start', 'codex', '--name', 'starting', '--bin', 'node stall.cjs']),
+  ]);
+  const end = Date.now() + 5000;
+  while (!fs.existsSync(path.join(root, 'initialized')) && Date.now() < end)
+    await new Promise((r) => setTimeout(r, 20));
+  expect((await run(['sessions'])).sessions).toMatchObject([
+    { name: 'healthy', status: 'idle' },
+    { name: 'starting', status: 'starting' },
+  ]);
+  await expect(run(['send', 'starting', 'message'])).rejects.toThrow(
+    /starting/
+  );
+  await run(['stop', '--all']);
+  expect((await starting)[0].status).toBe('rejected');
+  expect(list(directory(root, null))).toEqual([]);
+}, 40000);
+
+test('a dead endpoint does not hide a healthy session or block its shutdown', async () => {
+  const dir = directory(root, null);
+  await run(['attach', 'healthy']);
+  claim(dir, 'missing');
+  expect((await run(['sessions'])).sessions).toMatchObject([
+    { name: 'healthy', status: 'idle' },
+    { name: 'missing', status: 'unavailable' },
+  ]);
+  claim(dir, 'missing');
+  await expect(run(['stop', '--all'])).rejects.toThrow(/missing/);
+  expect(list(dir)).toEqual([]);
+}, 15000);
 
 test('background start, send, wait, list and stop work across separate clients', async () => {
   fs.writeFileSync(

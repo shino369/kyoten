@@ -2,8 +2,9 @@
 import net from 'node:net';
 import { once } from 'node:events';
 import { fork } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { runIfMain } from '../module-runner.js';
-import { claim, endpoint, readFrame } from './ipc.js';
+import { register, endpoint, readFrame } from './ipc.js';
 import { createSession } from './session.js';
 import { openTransport } from './transport.js';
 import { scrubSecrets, envSecrets } from '../loop/dscc.js';
@@ -13,21 +14,37 @@ import { scrubSecrets, envSecrets } from '../loop/dscc.js';
 /** @param {Config} options */
 export async function serve(options) {
   const { dir, name, owner } = options;
-  const entry = claim(dir, name);
+  const address = randomUUID();
+  const abort = new AbortController();
+  /** @type {Awaited<ReturnType<typeof register>> | undefined} */
+  let entry;
+  /** @type {ReturnType<typeof openTransport> | undefined} */
+  let opening;
   /** @type {ReturnType<typeof createSession> | undefined} */
   let session;
   let closing = false;
   const server = net.createServer(async (socket) => {
     try {
       const frame = await readFrame(socket, 512 * 1024);
-      if (frame?.key !== entry.key || !session || closing)
+      if (!entry || frame?.key !== entry.key || closing)
         return socket.destroy();
       const command = frame.request;
       let value;
       if (command.op === 'stop') {
         await close();
         value = { stopped: [name] };
-      } else value = session.handle(command);
+      } else if (session) value = session.handle(command);
+      else if (command.op === 'status')
+        value = {
+          name,
+          agent: options.agent,
+          mode: 'managed',
+          status: 'starting',
+          turns: 0,
+          pending: 0,
+          limit: options.limit,
+        };
+      else throw new Error('Session is still starting.');
       socket.end(JSON.stringify({ value }) + '\n');
     } catch (error) {
       socket.end(
@@ -43,27 +60,38 @@ export async function serve(options) {
     closing = true;
     if (server.listening) server.close();
     try {
-      await session?.close();
+      if (session) await session.close();
+      else if (opening) {
+        abort.abort();
+        await opening.then(
+          (t) => t.stop(),
+          () => {}
+        );
+      }
     } finally {
-      entry.release();
+      entry?.release();
     }
   }
   try {
-    const transport = options.attached
+    server.listen(endpoint(dir, address));
+    await once(server, 'listening');
+    server.on('error', () => void close());
+    entry = await register(dir, name, address);
+    opening = options.attached
       ? undefined
-      : await openTransport({
+      : openTransport({
           ...options,
+          signal: abort.signal,
           env: process.env,
           onExit: () => session?.fail(),
         });
+    const transport = await opening;
+    if (closing) throw new Error('Session stopped during startup.');
     session = createSession({
       ...options,
       transport,
       expire: () => void close(),
     });
-    server.listen(endpoint(dir, entry.id));
-    await once(server, 'listening');
-    server.on('error', () => void close());
     return { close, status: session.handle({ op: 'status', caller: owner }) };
   } catch (error) {
     await close();

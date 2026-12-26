@@ -149,6 +149,27 @@ test('a rejected setup and a missing turn id fail promptly', async () => {
   c.receive({ id: 3, result: {} });
   await expect(turn).rejects.toThrow(/turn id/);
 });
+test('ACP rejects a malformed text chunk instead of returning the word undefined', async () => {
+  const c = setup('dsh');
+  const ready = c.start();
+  c.receive({ id: 1, result: {} });
+  c.receive({ id: 2, result: { sessionId: 'session' } });
+  await ready;
+  const answer = c.turn('hello');
+  c.receive({
+    method: 'session/update',
+    params: {
+      sessionId: 'session',
+      update: {
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'text' },
+      },
+    },
+  });
+  c.receive({ id: 3, result: { stopReason: 'end_turn' } });
+  await expect(answer).rejects.toThrow(/text/);
+});
+
 test('ACP rejects an excessively large streamed reply', async () => {
   const c = setup('dsh');
   const ready = c.start();

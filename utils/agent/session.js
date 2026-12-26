@@ -3,7 +3,7 @@ import { containsSecret } from '../redact.js';
 
 /**
  * @typedef {{op:string,caller:string,text?:string,id?:string}} Request
- * @typedef {{id:string,from:string,text:string,state:string,answer?:string,timer:NodeJS.Timeout}} Message
+ * @typedef {{id:string,from:string,text:string,state:string,answer?:string,timer:NodeJS.Timeout,deadline:number}} Message
  * @typedef {{name:string,agent:string,owner:string,limit:number,idleMs:number,timeoutMs:number}} SessionConfig
  * @typedef {{turn:(text:string)=>Promise<string>,stop:()=>Promise<void>}} Transport
  */
@@ -70,8 +70,16 @@ export function createSession({
     if (transport && msg === active) fail();
     else finish(msg, 'expired');
   }
+  // Timer callbacks may be delayed by synchronous work or machine sleep.
+  function expireDue() {
+    const now = Date.now();
+    if (active && now >= active.deadline) return fail();
+    for (const msg of pending())
+      if (now >= msg.deadline) finish(msg, 'expired');
+  }
   async function drain() {
     if (!transport || active || closed) return;
+    expireDue();
     const next = pending()[0];
     if (!next) return;
     active = next;
@@ -80,6 +88,7 @@ export function createSession({
     try {
       const answer = await transport.turn(next.text);
       if (closed) return;
+      if (Date.now() >= next.deadline) return fail();
       finish(next, 'replied', messageText(answer));
       active = undefined;
       if (turns >= limit) await stop();
@@ -97,6 +106,7 @@ export function createSession({
 
   /** @param {Request} request */
   function handle({ op, text, id = '', caller }) {
+    expireDue();
     if (op === 'status')
       return {
         name,
@@ -128,6 +138,7 @@ export function createSession({
         from: caller,
         text: body,
         state: 'queued',
+        deadline: Date.now() + timeoutMs,
         timer: setTimeout(() => timeout(msg), timeoutMs),
       };
       messages.set(key, msg);

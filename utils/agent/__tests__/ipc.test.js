@@ -4,6 +4,7 @@ import os from 'node:os';
 import net from 'node:net';
 import { randomUUID } from 'node:crypto';
 import { vi } from 'vitest';
+import { serve } from '../host.js';
 import {
   directory,
   claim,
@@ -23,6 +24,34 @@ afterEach(() => {
 afterAll(() => {
   for (const d of [root, dir])
     fs.rmSync(d, { recursive: true, force: true, maxRetries: 3 });
+});
+
+test('changing TEMP does not split a task into two registries', () => {
+  vi.spyOn(os, 'tmpdir').mockReturnValue(root);
+  expect(directory(root, null)).toBe(dir);
+});
+
+test('a reused PID without the original endpoint cannot reserve a dead name', async () => {
+  const stale = claim(dir, 'reused');
+  const host = await serve({
+    name: 'reused',
+    agent: 'terminal',
+    owner: 'a',
+    limit: 5,
+    timeoutMs: 500,
+    idleMs: 3000,
+    dir,
+    cwd: root,
+    attached: true,
+  });
+  try {
+    stale.release();
+    expect(
+      await request(dir, 'reused', { op: 'status', caller: 'a' })
+    ).toMatchObject({ status: 'idle' });
+  } finally {
+    await host.close();
+  }
 });
 
 test('stale workers are forgotten without signaling an untrusted process', () => {

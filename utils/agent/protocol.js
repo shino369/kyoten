@@ -138,6 +138,8 @@ export function conversation(agent, cwd, write) {
         update?.sessionUpdate === 'agent_message_chunk' &&
         update.content?.type === 'text'
       ) {
+        if (typeof update.content.text !== 'string')
+          return fail('Invalid ACP text chunk.');
         text += update.content.text;
         if (text.length > 65536) fail('Reply exceeded the live session limit.');
       }

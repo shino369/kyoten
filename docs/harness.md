@@ -472,8 +472,10 @@ reply. Ordinary terminals without a session ID share one sender identity. Identi
 task routing prevent accidental mix-ups within a trusted OS account. They cannot isolate
 hostile processes running as the same user.
 
-Kyoten keeps messages in worker memory and an endpoint descriptor in a private temporary
-directory. Local clients use a named pipe on Windows and a Unix socket elsewhere.
+Kyoten keeps messages in worker memory. Windows uses a named pipe with a private
+descriptor under the user's AppData directory. Other systems use a Unix socket
+in a private temporary directory. A starting session appears in the listing and
+can be stopped before the harness finishes its handshake.
 Each worker accepts up to 20 messages by default, queues at most 16 and limits each
 message to 64 KiB. Use `--max-turns`, `--timeout-min` and `--idle-min` at startup
 to change the turn limit, the five-minute deadline including queue time and the

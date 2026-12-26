@@ -288,9 +288,22 @@ export function formatRecord({
  *   now: () => Date,
  *   spawn: import('../loop/worktree.js').Spawn,
  *   runAgent: typeof runAgent,
- *   readStdin: () => string,
+ *   readStdin: (live?:boolean) => string,
  * }} AgentDeps
  */
+
+/** Read one byte beyond the wire limit, even when the pipe never closes.
+ * @param {number} fd */
+export function readLiveInput(fd) {
+  const buf = Buffer.alloc(65537);
+  let used = 0;
+  while (used < buf.length) {
+    const size = fs.readSync(fd, buf, used, buf.length - used, null);
+    if (!size) return buf.toString('utf8', 0, used);
+    used += size;
+  }
+  throw new Error('Live input exceeds 64 KiB.');
+}
 
 /**
  * @param {Partial<AgentDeps>} [overrides]
@@ -308,7 +321,8 @@ export function defaultAgentDeps(overrides = {}) {
     spawn: /** @type {import('../loop/worktree.js').Spawn} */ (spawnSync),
     runAgent,
     /* c8 ignore next - reads the real stdin; tests inject readStdin */
-    readStdin: () => fs.readFileSync(0, 'utf-8'),
+    readStdin: (live) =>
+      live ? readLiveInput(0) : fs.readFileSync(0, 'utf-8'),
     ...overrides,
   };
 }

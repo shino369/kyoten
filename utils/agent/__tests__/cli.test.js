@@ -7,6 +7,7 @@ import {
   DEFAULT_TIMEOUT_MIN,
   HELP,
   defaultAgentDeps,
+  readLiveInput,
   fence,
   answerOf,
   formatRecord,
@@ -103,6 +104,25 @@ test('should inherit the caller environment by default', () => {
     );
   } finally {
     vi.unstubAllEnvs();
+  }
+});
+
+test('live stdin rejects excess bytes before consuming the entire stream', () => {
+  const file = path.join(root, 'input');
+  fs.writeFileSync(file, 'あ'.repeat(30000));
+  const fd = fs.openSync(file, 'r');
+  try {
+    expect(() => readLiveInput(fd)).toThrow(/64 KiB/);
+    expect(fs.readFileSync(fd).length).toBe(90000 - 65537);
+  } finally {
+    fs.closeSync(fd);
+  }
+  fs.writeFileSync(file, 'a'.repeat(65536));
+  const valid = fs.openSync(file, 'r');
+  try {
+    expect(readLiveInput(valid)).toHaveLength(65536);
+  } finally {
+    fs.closeSync(valid);
   }
 });
 

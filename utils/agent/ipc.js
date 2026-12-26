@@ -14,7 +14,10 @@ export const digest = (value) =>
 /** @param {string} root @param {string|null} task */
 export function directory(root, task) {
   // Keep the Unix socket pathname below the platform limit, including on macOS.
-  const base = process.platform === 'win32' ? os.tmpdir() : '/tmp';
+  const base =
+    process.platform === 'win32'
+      ? path.join(os.homedir(), 'AppData', 'Local', 'kyoten', 'run')
+      : '/tmp';
   const scope = digest(
     JSON.stringify([os.homedir(), fs.realpathSync.native(root), task])
   );
@@ -77,9 +80,9 @@ function lookup(dir, name) {
   return entry;
 }
 
-/** @param {string} dir @param {string} name */
-export function claim(dir, name) {
-  const entry = { pid: process.pid, id: randomUUID(), key: randomUUID() };
+/** @param {string} dir @param {string} name @param {string} [id] */
+export function claim(dir, name, id = randomUUID()) {
+  const entry = { pid: process.pid, id, key: randomUUID() };
   withLock(dir, () => {
     if (lookup(dir, name))
       throw new Error('Session already exists. Use agent sessions.');
@@ -93,6 +96,20 @@ export function claim(dir, name) {
           fs.rmSync(file(dir, name), { force: true });
       }),
   };
+}
+
+/** Claim only after listening. A PID may have been recycled. A missing
+ * socket, unlike a slow response, proves the previous worker is gone.
+ * @param {string} dir @param {string} name @param {string} id */
+export async function register(dir, name, id) {
+  if (withLock(dir, () => lookup(dir, name))) {
+    try {
+      await request(dir, name, { op: 'status', caller: 'probe' });
+    } catch {
+      /* request removes a confirmed stale endpoint under the lock */
+    }
+  }
+  return claim(dir, name, id);
 }
 
 /** @param {string} dir */
@@ -143,9 +160,23 @@ export async function request(dir, name, request) {
       'Unknown live session: ' + name + '. Check pnpm agent sessions.'
     );
   const socket = net.createConnection(endpoint(dir, entry.id));
+  let missing = false;
+  socket.once('error', (error) => {
+    const code = /** @type {NodeJS.ErrnoException} */ (error).code;
+    missing = code === 'ENOENT' || code === 'ECONNREFUSED';
+  });
   const reply = readFrame(socket, 8 * 1024 * 1024);
   socket.write(JSON.stringify({ key: entry.key, request }) + '\n');
-  const response = await reply.finally(() => socket.destroy());
+  const response = await reply.finally(() => {
+    socket.destroy();
+    if (missing)
+      withLock(dir, () => {
+        if (lookup(dir, name)?.id !== entry.id) return;
+        fs.rmSync(file(dir, name), { force: true });
+        if (process.platform !== 'win32')
+          fs.rmSync(endpoint(dir, entry.id), { force: true });
+      });
+  });
   if (response.error) throw new Error(response.error);
   return response.value;
 }

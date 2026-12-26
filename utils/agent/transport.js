@@ -103,8 +103,8 @@ function stopTree(child) {
   child.kill('SIGKILL');
 }
 
-/** @param {{agent:string,cwd:string,bin?:string,env:NodeJS.ProcessEnv,onExit:(message:string)=>void}} options */
-export async function openTransport({ agent, cwd, bin, env, onExit }) {
+/** @param {{agent:string,cwd:string,bin?:string,env:NodeJS.ProcessEnv,onExit:(message:string)=>void,signal?:AbortSignal}} options */
+export async function openTransport({ agent, cwd, bin, env, onExit, signal }) {
   const label = /** @type {import('../loop/adapters.js').AgentName} */ (
     agent === 'dscc' ? 'claude' : agent
   );
@@ -131,7 +131,14 @@ export async function openTransport({ agent, cwd, bin, env, onExit }) {
     const childEnv = /** @type {NodeJS.ProcessEnv} */ (
       agentChildEnv(label, execution.env)
     );
-    delete childEnv.TASK_SESSION;
+    for (const key of Object.keys(childEnv)) {
+      if (
+        ['TASK_SESSION', 'TASK_AGENT', INNER_LOOP_ENV].includes(
+          key.toUpperCase()
+        )
+      )
+        delete childEnv[key];
+    }
     childEnv.TASK_AGENT = agent;
     childEnv[INNER_LOOP_ENV] = 'off';
     if (label === 'dsh') childEnv.DSH_PERMISSION_MODE = 'read-only';
@@ -189,9 +196,11 @@ export async function openTransport({ agent, cwd, bin, env, onExit }) {
       }
     });
     await once(child, 'spawn');
+    signal?.addEventListener('abort', () => void stop(), { once: true });
     child.on('error', () => fail('Agent process failed.'));
     const timer = setTimeout(() => fail('Agent startup timed out.'), 30000);
     try {
+      if (signal?.aborted) throw new Error('Session stopped at startup.');
       await client.start();
       if (closed) throw new Error('Agent exited at startup.');
     } catch (error) {

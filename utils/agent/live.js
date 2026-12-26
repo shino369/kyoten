@@ -72,12 +72,12 @@ export async function live(argv, d) {
       : currentTask(d.rootDir, identity);
   const dir = directory(d.rootDir, task);
   const agent = sessionHarness(d.env) ?? 'terminal';
-  const caller = agent + '-' + digest(identity ?? 'local');
+  const caller = agent + '-' + digest(JSON.stringify(identity));
   const [target, ...rest] = positionals;
   const name = command === 'start' ? values.name : target;
   const text = () => {
     const content = messageText(
-      rest.length === 1 && rest[0] === '-' ? d.readStdin() : rest.join(' ')
+      rest.length === 1 && rest[0] === '-' ? d.readStdin(true) : rest.join(' ')
     );
     if (scrubSecrets(content, envSecrets(d.env)) !== content)
       throw new Error('Refused sensitive input.');
@@ -94,11 +94,20 @@ export async function live(argv, d) {
       if (positionals.length) usage();
       const names = list(dir);
       if (values.all) {
-        await Promise.all(names.map((n) => rpc(n, 'stop')));
+        const results = await Promise.allSettled(
+          names.map((n) => rpc(n, 'stop'))
+        );
+        const failed = names.filter((_, i) => results[i].status === 'rejected');
+        if (failed.length)
+          throw new Error('Could not stop: ' + failed.join(', '));
         return { stopped: names };
       }
       return {
-        sessions: await Promise.all(names.map((n) => rpc(n, 'status'))),
+        sessions: await Promise.all(
+          names.map((n) =>
+            rpc(n, 'status').catch(() => ({ name: n, status: 'unavailable' }))
+          )
+        ),
       };
     }
     if (!name || !target) return usage();
@@ -201,7 +210,7 @@ function formatLive(result) {
         r.agent,
         r.mode,
         r.status,
-        r.turns + '/' + r.limit,
+        r.limit ? r.turns + '/' + r.limit : '',
         r.pending,
       ].join('\t')
     ),

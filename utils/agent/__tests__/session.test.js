@@ -24,6 +24,18 @@ function setup(turn, limit = 3) {
 beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
 
+test('a blocked event loop cannot accept a late reply or dispatch another expired turn', async () => {
+  const turn = vi.fn(async () => 'too late');
+  const { cmd } = setup(turn);
+  const first = cmd('send', 'one');
+  const second = cmd('send', 'two');
+  vi.setSystemTime(Date.now() + 1100);
+  await Promise.resolve();
+  expect(cmd('result', '', first.id).state).toBe('unknown');
+  expect(cmd('result', '', second.id).state).toBe('cancelled');
+  expect(turn).toHaveBeenCalledTimes(1);
+});
+
 test('orders turns, binds answers to the sender, stops at the cap and expires', async () => {
   const turn = vi.fn(async (text) => text + '!');
   const { cmd, stop, expire } = setup(turn, 2);

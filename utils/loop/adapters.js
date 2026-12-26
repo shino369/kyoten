@@ -600,20 +600,23 @@ function spawnWithSettings(command, spawn) {
   }
 }
 
-/** @param {AgentName} agent @param {NodeJS.ProcessEnv} env */
+/** @param {AgentName} agent @param {NodeJS.ProcessEnv} env @returns {NodeJS.ProcessEnv} */
 export function agentChildEnv(agent, env) {
   const keepKyotenAgent =
     (agent === 'agy' && env.KYOTEN_AGENT === 'agy') ||
     (agent === 'claude' && env.KYOTEN_AGENT === 'dscc');
   return {
     ...Object.fromEntries(
-      Object.entries(env).filter(
-        ([key]) =>
+      Object.entries(env).filter(([name]) => {
+        const key = name.toUpperCase();
+        return (
           !HARNESS_SESSION_VARS.includes(key) &&
           key !== 'CLAUDECODE' &&
           key !== CALLER_HARNESS_ENV &&
+          key !== EXTRACT_ENV.toUpperCase() &&
           (keepKyotenAgent || key !== 'KYOTEN_AGENT')
-      )
+        );
+      })
     ),
     [EXTRACT_ENV]: '1',
     [CALLER_HARNESS_ENV]: agent,
