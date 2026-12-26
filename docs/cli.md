@@ -424,6 +424,10 @@ Commands
        [--bootstrap] [--repo-allowlist <list>] [--new-device] [--force]
        [--root-key <b64> | --root-fingerprint <16-hex> | --trust-vault-root]
   status [--json]
+  pair serve --origin <https://pc.tailnet.ts.net> [--port <8734>] [--setup]
+  pair --vault <url> [--name <name>] [--mode receive|full] [--with-current]
+       [--root-fingerprint <16-hex> [--owner-id <id>] | --via <trusted-origin>]
+  pair reset --yes     Forget the local approval passkey
   mode <full|receive|off>
   push [--dry-run] [--yes] [--json]
   pull [--dry-run] [--json]

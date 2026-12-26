@@ -1,0 +1,559 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, viewport-fit=cover"
+    />
+    <meta name="referrer" content="no-referrer" />
+    <title>Kyoten · Device approval</title>
+    <style nonce="NONCE_VALUE">
+      * {
+        box-sizing: border-box;
+      }
+      :root {
+        font:
+          16px/1.5 system-ui,
+          sans-serif;
+        color: #172e36;
+        background: #edf4f2;
+        --green: #006759;
+        --line: #d4e2df;
+      }
+      body {
+        margin: 0;
+        padding: 0 18px 42px;
+        background: radial-gradient(
+          ellipse at 90% -15%,
+          #c2e7db,
+          transparent 64%
+        );
+        min-height: 100vh;
+      }
+      main {
+        max-width: 448px;
+        margin: auto;
+      }
+      header,
+      footer,
+      .brand {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+      }
+      header {
+        padding: 30px 3px 23px;
+        justify-content: space-between;
+      }
+      .brand {
+        font-weight: 760;
+        letter-spacing: -0.04em;
+        font-size: 22px;
+      }
+      .brand svg {
+        background: var(--green);
+        border-radius: 11px;
+        padding: 6px;
+        width: 36px;
+        height: 36px;
+      }
+      header small {
+        color: #355d55;
+        font-weight: 620;
+      }
+      article {
+        background: white;
+        border: 1px solid var(--line);
+        border-radius: 23px;
+        box-shadow: 0 12px 32px #113e3410;
+        padding: 25px;
+      }
+      h1 {
+        font-size: clamp(24px, 6.5vw, 29px);
+        line-height: 1.15;
+        margin: 9px 0 12px;
+        letter-spacing: -0.045em;
+        overflow-wrap: anywhere;
+      }
+      h2 {
+        margin: 0;
+        color: var(--green);
+        font-size: 12px;
+        letter-spacing: 0.11em;
+        text-transform: uppercase;
+      }
+      p,
+      footer {
+        font-size: 15px;
+        color: #465d65;
+        margin: 12px 0 20px;
+      }
+      footer {
+        font-size: 13px;
+        padding: 6px;
+        overflow-wrap: anywhere;
+      }
+      button,
+      input,
+      .upload {
+        font: inherit;
+        border-radius: 12px;
+        min-height: 49px;
+        width: 100%;
+      }
+      button,
+      .upload {
+        display: flex;
+        justify-content: center;
+        align-items: center;
+        gap: 10px;
+        cursor: pointer;
+        font-weight: 650;
+        color: white;
+        background: var(--green);
+        border: 1px solid transparent;
+        padding: 11px;
+        margin: 10px 0;
+      }
+      button:disabled {
+        opacity: 0.55;
+        cursor: default;
+      }
+      button.secondary,
+      .upload {
+        background: white;
+        color: var(--green);
+        border-color: #a3bdb6;
+      }
+      button.deny {
+        color: #a13427;
+        background: white;
+        border-color: #e4c7c5;
+      }
+      input {
+        padding: 10px;
+        border: 1px solid #8da7a1;
+        color: #162c33;
+        min-width: 0;
+      }
+      input[type='checkbox'] {
+        width: 21px;
+        height: 21px;
+        min-height: 0;
+        flex: none;
+        accent-color: var(--green);
+      }
+      label,
+      summary {
+        font-size: 14px;
+        font-weight: 600;
+      }
+      label + input {
+        margin: 8px 0 5px;
+      }
+      details {
+        border-top: 1px solid var(--line);
+        padding-top: 17px;
+        margin-top: 21px;
+      }
+      summary {
+        cursor: pointer;
+        color: #254e49;
+        padding-bottom: 6px;
+      }
+      code {
+        font:
+          600 16px/1.4 ui-monospace,
+          monospace;
+        overflow-wrap: anywhere;
+      }
+      .info {
+        border-radius: 12px;
+        background: #eff6f4;
+        padding: 14px;
+        margin: 18px 0;
+      }
+      .info small,
+      dt {
+        display: block;
+        font-size: 12px;
+        color: #46615d;
+        font-weight: 600;
+        margin-bottom: 3px;
+      }
+      dl {
+        margin: 14px 0;
+      }
+      dd {
+        margin: 0 0 10px;
+        padding-bottom: 10px;
+        border-bottom: 1px solid var(--line);
+        font-weight: 600;
+        overflow-wrap: anywhere;
+      }
+      .warning {
+        background: #fff4de;
+        padding: 14px;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        margin: 15px 0;
+        border-radius: 12px;
+      }
+      #notice:not(:empty) {
+        padding: 14px;
+        background: #fff4de;
+        color: #653d12;
+        border-radius: 12px;
+        margin: 16px 0 0;
+        font-size: 14px;
+        white-space: pre-wrap;
+      }
+      video {
+        max-width: 100%;
+        border-radius: 15px;
+      }
+      [hidden] {
+        display: none !important;
+      }
+      :focus-visible {
+        outline: 3px solid #3198ec;
+        outline-offset: 3px;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header>
+        <div class="brand">
+          <svg
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="white"
+            stroke-width="2"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M3 10 12 3l9 7v10H3z" />
+            <path d="m8 13 3 3 5-6" /></svg
+          >Kyoten
+        </div>
+        <small>Memory Sync</small>
+      </header>
+      <article>
+        <section id="setup" hidden>
+          <h2>Owner setup</h2>
+          <h1>Register your passkey</h1>
+          <p>
+            Enter the setup code shown on your main PC. Your phone will ask you
+            to verify your identity.
+          </p>
+          <form id="enroll">
+            <label for="setup-code">One-time setup code</label>
+            <input
+              id="setup-code"
+              required
+              maxlength="28"
+              autocomplete="off"
+              autocapitalize="characters"
+              spellcheck="false"
+            />
+            <button id="create">Create passkey</button>
+          </form>
+          <p>
+            Keep this page open and confirm the matching credential on your main
+            PC.
+          </p>
+        </section>
+        <section id="home" hidden>
+          <h2>New device</h2>
+          <h1>Pair a computer</h1>
+          <p>
+            Enter this vault fingerprint on the new computer, then scan its QR
+            code here.
+          </p>
+          <div class="info">
+            <small>Vault fingerprint</small><code id="vault"></code
+            ><small id="primary"></small>
+          </div>
+          <button id="scan">
+            <svg
+              width="20"
+              height="20"
+              viewBox="0 0 20 20"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              aria-hidden="true"
+            >
+              <path d="M2 7V2h5m6 0h5v5M2 13v5h5m6 0h5v-5M1 10h18" /></svg
+            >Scan QR code
+          </button>
+          <video id="video" muted playsinline hidden></video>
+          <label class="upload" for="image" tabindex="0">Choose QR image</label>
+          <input type="file" accept="image/*" id="image" hidden />
+          <details>
+            <summary>Use a direct connection code</summary>
+            <form id="lookup">
+              <label for="code">Code on the new computer</label
+              ><input
+                id="code"
+                placeholder="8 characters"
+                required
+                maxlength="10"
+                autocomplete="off"
+                spellcheck="false"
+                autocapitalize="characters"
+              />
+              <button>Check request</button>
+            </form>
+          </details>
+        </section>
+        <section id="review" hidden>
+          <h2>Review request</h2>
+          <h1 id="name" dir="auto"></h1>
+          <p>
+            Compare both fingerprints on the new computer. Reject any unexpected
+            request.
+          </p>
+          <dl>
+            <dt>Vault fingerprint</dt>
+            <dd><code id="root"></code></dd>
+            <dt>Device fingerprint · signing and encryption</dt>
+            <dd><code id="keys"></code></dd>
+            <dt>Access</dt>
+            <dd id="mode"></dd>
+            <dt>Shared memory</dt>
+            <dd id="scope"></dd>
+          </dl>
+          <label id="warning" class="warning" hidden
+            ><input type="checkbox" id="full" />I trust this computer to change
+            shared notes and settings on all devices.</label
+          >
+          <small id="expiry"></small>
+          <button id="approve">Approve with passkey</button>
+          <button class="deny" id="deny">Reject request</button>
+        </section>
+        <section id="done" hidden>
+          <h2>Memory Sync</h2>
+          <h1 id="result"></h1>
+          <p id="detail"></p>
+          <button id="back" class="secondary">Back to pairing</button>
+        </section>
+        <div id="notice" role="status" aria-live="polite">
+          Connecting to your main PC…
+        </div>
+      </article>
+      <footer id="host"></footer>
+    </main>
+    <script nonce="NONCE_VALUE" src="/scanner.js"></script>
+    <script nonce="NONCE_VALUE">
+      'use strict';
+      const el = (id) => document.getElementById(id);
+      const show = (id) => {
+        for (const section of document.querySelectorAll('section'))
+          section.hidden = section.id !== id;
+      };
+      const notice = (text) => (el('notice').textContent = text);
+      el('host').textContent = location.host;
+      async function api(route, data = {}) {
+        const res = await fetch('/api/' + route, {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            'x-kyoten-pair': 'phone',
+          },
+          body: JSON.stringify(data),
+          credentials: 'omit',
+          redirect: 'error',
+        });
+        if (!res.ok)
+          throw new Error(
+            'Request unavailable or expired. Check the code and the main PC.'
+          );
+        return res.json();
+      }
+      let busy = false,
+        pending,
+        stream,
+        frame;
+      function stopCamera() {
+        clearTimeout(frame);
+        stream?.getTracks().forEach((track) => track.stop());
+        stream = null;
+        el('video').srcObject = null;
+        el('video').hidden = true;
+        el('scan').textContent = 'Scan QR code';
+      }
+      async function run(fn) {
+        if (busy) return;
+        busy = true;
+        document.querySelectorAll('button').forEach((b) => (b.disabled = true));
+        notice('');
+        try {
+          await fn();
+        } catch (e) {
+          stopCamera();
+          notice(
+            e.name === 'NotAllowedError'
+              ? 'Cancelled or blocked. Check your browser permissions and try again.'
+              : e.message
+          );
+        } finally {
+          busy = false;
+          document
+            .querySelectorAll('button')
+            .forEach((b) => (b.disabled = false));
+        }
+      }
+      async function home() {
+        const data = await api('page');
+        if (
+          !window.PublicKeyCredential?.parseCreationOptionsFromJSON ||
+          !PublicKeyCredential.parseRequestOptionsFromJSON
+        )
+          throw new Error(
+            'Open this secure page directly in a current passkey-capable browser.'
+          );
+        el('vault').textContent = data.vault;
+        el('primary').textContent = 'Owner ' + data.ownerId;
+        show(data.setup ? 'setup' : 'home');
+      }
+      el('enroll').onsubmit = (e) => {
+        e.preventDefault();
+        run(async () => {
+          const options = await api('register', {
+            code: el('setup-code').value,
+          });
+          const key = await navigator.credentials.create({
+            publicKey:
+              PublicKeyCredential.parseCreationOptionsFromJSON(options),
+          });
+          notice(
+            'Confirm the matching credential ending on your main PC.\n' +
+              key.id.slice(-10)
+          );
+          await api('finish', { response: key.toJSON() });
+          await home();
+          notice('Passkey registered. You can now approve a computer.');
+        });
+      };
+      async function review(data) {
+        stopCamera();
+        pending = await api('review', data);
+        const s = pending.summary;
+        el('name').textContent = s.name;
+        el('root').textContent = s.vault;
+        el('keys').textContent = s.fingerprint;
+        el('mode').textContent =
+          s.mode === 'full' ? 'Full · send and receive' : 'Receive only';
+        el('scope').textContent = s.withCurrent
+          ? 'Current shared notes and settings, plus future changes'
+          : 'Future changes only';
+        el('full').checked = false;
+        el('warning').hidden = s.mode !== 'full';
+        el('expiry').textContent =
+          'Expires at ' + new Date(pending.expires).toLocaleTimeString();
+        show('review');
+      }
+      el('lookup').onsubmit = (e) => {
+        e.preventDefault();
+        run(() => review({ code: el('code').value }));
+      };
+      const canvas = document.createElement('canvas');
+      const ctx = canvas.getContext('2d', { willReadFrequently: true });
+      function readQR(img, w, h) {
+        const scale = Math.min(1, 1400 / Math.max(w, h));
+        canvas.width = Math.floor(w * scale);
+        canvas.height = Math.floor(h * scale);
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        return jsQR(
+          ctx.getImageData(0, 0, canvas.width, canvas.height).data,
+          canvas.width,
+          canvas.height
+        )?.data;
+      }
+      el('image').onchange = () =>
+        run(async () => {
+          const input = el('image');
+          if (!input.files[0]) return;
+          const img = await createImageBitmap(input.files[0]);
+          input.value = '';
+          const qr = readQR(img, img.width, img.height);
+          img.close();
+          if (!qr)
+            throw new Error('No readable QR code found. Try a clearer image.');
+          await review({ qr });
+        });
+      el('scan').onclick = () =>
+        run(async () => {
+          if (stream) {
+            stopCamera();
+            return;
+          }
+          stream = await navigator.mediaDevices.getUserMedia({
+            audio: false,
+            video: { facingMode: { ideal: 'environment' } },
+          });
+          const v = el('video');
+          v.srcObject = stream;
+          v.hidden = false;
+          el('scan').textContent = 'Stop camera';
+          await v.play();
+          function next() {
+            if (!stream) return;
+            const qr = readQR(v, v.videoWidth, v.videoHeight);
+            if (qr && !busy) run(() => review({ qr }));
+            else frame = setTimeout(next, 250);
+          }
+          frame = setTimeout(next, 200);
+        });
+      window.addEventListener('pagehide', stopCamera);
+      document.addEventListener('visibilitychange', () => {
+        if (document.hidden) stopCamera();
+      });
+      async function decide(action) {
+        const confirmFull = el('full').checked;
+        if (
+          action === 'approve' &&
+          pending.summary.mode === 'full' &&
+          !confirmFull
+        )
+          throw new Error('Confirm full access before approving.');
+        const data = { id: pending.id, action, confirmFull };
+        if (action === 'approve') {
+          const key = await navigator.credentials.get({
+            publicKey: PublicKeyCredential.parseRequestOptionsFromJSON(
+              pending.options
+            ),
+          });
+          data.response = key.toJSON();
+          notice('Verifying your passkey and updating the vault…');
+        }
+        try {
+          const { state } = await api('decide', data);
+          const approved = state === 'approved';
+          el('result').textContent = approved
+            ? 'Device approved'
+            : 'Request rejected';
+          el('detail').textContent = approved
+            ? 'The computer can now verify the signed registration and sync.'
+            : 'No device was added. Cancel the pairing command on the computer.';
+          notice('');
+        } catch {
+          el('result').textContent = 'Check the main PC';
+          el('detail').textContent =
+            'The result could not be confirmed. Check the device list before trying again.';
+          notice('');
+        }
+        pending = null;
+        show('done');
+      }
+      el('approve').onclick = () => run(() => decide('approve'));
+      el('deny').onclick = () => run(() => decide('deny'));
+      el('back').onclick = () => run(home);
+      run(home);
+    </script>
+  </body>
+</html>

@@ -1,0 +1,136 @@
+import { generateDeviceIdentity } from '../crypto.js';
+import {
+  initSync,
+  enrollDevice,
+  syncStatus,
+  setSyncMode,
+  revokeDevice,
+  completePairing,
+  provePairing,
+} from '../vault.js';
+import {
+  TIMEOUT,
+  makeBareVault,
+  makeWorkspace,
+  useVaultTmp,
+} from './support/vault.js';
+import {
+  ownerState,
+  storeCredential,
+  getCredential,
+  clearCredential,
+  publish,
+} from '../pair/owner.js';
+import { proposal, challenge, checkProof } from '../pair/proof.js';
+useVaultTmp();
+const origin = 'https://main.example.ts.net';
+const key = { id: 'test', counter: 0, publicKey: 'example' };
+function setup() {
+  const vault = makeBareVault();
+  const home = makeWorkspace('main'),
+    remote = makeWorkspace('remote');
+  const owner = initSync(home, {
+    vault,
+    bootstrap: true,
+    mode: 'full',
+    name: 'Main',
+  });
+  const init = initSync(remote, {
+    vault,
+    rootPublicKey: owner.rootPublicKey,
+    mode: 'off',
+    name: 'Laptop',
+  });
+  const state = ownerState(home);
+  const request = proposal(state, init.publicDevice, false, origin);
+  const saved = storeCredential(home, state, origin, key);
+  return { vault, home, remote, init, state, request, saved };
+}
+describe('passkey owner boundary', { timeout: TIMEOUT }, () => {
+  test('proves possession of both keys and binds the exact requested permission and scope', () => {
+    const { request, remote } = setup();
+    const { envelope, issuer, secret } = challenge(request);
+    const reply = provePairing(remote, request, envelope, issuer);
+    expect(checkProof(request, secret, reply.signature)).toBe(true);
+    expect(
+      checkProof({ ...request, withCurrent: true }, secret, reply.signature)
+    ).toBe(false);
+    expect(checkProof(request, 'other', reply.signature)).toBe(false);
+    expect(() =>
+      provePairing(remote, { ...request, withCurrent: true }, envelope, issuer)
+    ).toThrow();
+    expect(() =>
+      provePairing(makeWorkspace('other'), request, envelope, issuer)
+    ).toThrow();
+  });
+  test('accepts a new device once, verifies signed enrollment before turning on sync and refuses a revoked ID', () => {
+    const { home, remote, request, state, saved } = setup();
+    const approve = () =>
+      publish(home, state, saved, request, 1, Date.now() + 60000);
+    expect(() => completePairing(remote, request)).toThrow();
+    expect(completePairing(remote, request, true)).toBeNull();
+    expect(syncStatus(remote).config?.mode).toBe('off');
+    const result = approve();
+    expect(result.device.mode).toBe('receive');
+    expect(getCredential(home)?.credential.counter).toBe(1);
+    expect(() =>
+      completePairing(remote, { ...request, withCurrent: true })
+    ).toThrow();
+    completePairing(remote, request);
+    expect(syncStatus(remote).config?.mode).toBe('receive');
+    expect(() => approve()).toThrow();
+    revokeDevice(home, request.device.deviceId);
+    const after = ownerState(home);
+    expect(() =>
+      publish(
+        home,
+        after,
+        getCredential(home),
+        proposal(after, request.device, false, origin),
+        2,
+        Date.now() + 60000
+      )
+    ).toThrow(/already|registered|revoked/);
+  });
+  test('refuses expiry, replaced passkey, wrong owner and stale registry without publishing', () => {
+    const { home, remote, state, request, saved } = setup();
+    expect(() => ownerState(remote)).toThrow();
+    expect(() => storeCredential(home, state, origin, key)).toThrow();
+    expect(() => publish(home, state, saved, request, 1, 0)).toThrow();
+    enrollDevice(home, {
+      pubkey: generateDeviceIdentity({ name: 'other' }).publicDevice,
+    });
+    expect(() =>
+      publish(home, state, saved, request, 1, Date.now() + 60000)
+    ).toThrow();
+    expect(syncStatus(home).devices).toHaveLength(2);
+    clearCredential(home);
+    expect(() => getCredential(home)).toThrow();
+    storeCredential(home, ownerState(home), origin, key);
+    expect(() =>
+      publish(home, state, saved, request, 1, Date.now() + 60000)
+    ).toThrow();
+    setSyncMode(home, 'off');
+    expect(() => ownerState(home)).toThrow();
+  });
+});
+test('normalizes new requests without accepting unknown device keys, display spoofing or mode changes', () => {
+  const d = generateDeviceIdentity({ name: 'test' }).publicDevice;
+  const state = {
+    rootPublicKey: 'root',
+    ownerId: 'abcd',
+    epoch: 1,
+    hash: 'hash',
+  };
+  for (const patch of [
+    { mode: 'admin' },
+    { name: 'A\u202e.' },
+    { name: '' },
+    { deviceId: 'abcdef' },
+    { x25519PublicKey: d.ed25519PublicKey },
+    { ed25519PublicKey: 'bad' },
+    { revokedAt: 'yesterday' },
+  ])
+    expect(() => proposal(state, { ...d, ...patch }, false, origin)).toThrow();
+  expect(() => proposal(state, d, 'true', origin)).toThrow();
+});
