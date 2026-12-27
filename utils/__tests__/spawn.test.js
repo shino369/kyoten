@@ -9,6 +9,7 @@ import {
   pnpmInstall,
   quoteCmdArg,
   resolveCommand,
+  resolveLauncher,
   which,
 } from '../spawn.js';
 
@@ -82,6 +83,37 @@ describe('quoteCmdArg', () => {
     for (const bad of ['a"b', '%PATH%', 'x!y', 'a\nb', 'a\rb']) {
       expect(() => quoteCmdArg(bad)).toThrow(/cannot be passed safely/);
     }
+  });
+});
+
+describe('resolveLauncher', () => {
+  test('keeps native executables separate from batch command lines', () => {
+    const isExecutable = winFiles('C:\\nvm4w\\nodejs\\tool.exe');
+    expect(resolveLauncher('tool', ['100%'], { ...WIN, isExecutable })).toEqual(
+      {
+        file: 'C:\\nvm4w\\nodejs\\tool.EXE',
+      }
+    );
+    expect(
+      resolveLauncher('tool.cmd', ['100%'], { platform: 'linux' })
+    ).toEqual({
+      file: 'tool.cmd',
+    });
+  });
+
+  test('only returns checked shell arguments for a batch launcher', () => {
+    const file = 'C:\\Agent Tools\\agent.bat';
+    const deps = { ...WIN, isExecutable: winFiles(file) };
+    expect(resolveLauncher(file, ['--settings', 'a b.json'], deps)).toEqual({
+      shimArgs: [
+        '/d',
+        '/s',
+        '/c',
+        '""C:\\Agent Tools\\agent.bat" --settings "a b.json""',
+      ],
+    });
+    expect(() => resolveLauncher(file, ['100%'], deps)).toThrow(/safely/);
+    expect(() => resolveLauncher('bad%.cmd', [], deps)).toThrow(/safely/);
   });
 });
 

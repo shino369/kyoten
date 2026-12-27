@@ -48,6 +48,24 @@ Options
 
 The prompt is the rest of the command line, or stdin when it is "-".
 Exit code: the agent's exit code (1 when it was stopped by the timeout).
+
+Live conversations in this workspace and task
+  pnpm agent start <agent> --name <name> [--bin "<cmd>"]
+  pnpm agent sessions
+  pnpm agent send <name> "<message>" [--wait]
+  pnpm agent wait <name> <message-id>
+  pnpm agent stop <name> | --all
+
+An existing harness with a session ID can opt into a manual inbox
+  pnpm agent attach <name>
+  pnpm agent inbox <name> [--wait [--timeout-min 1]]
+  pnpm agent reply <name> <message-id> "<answer>"
+
+Use --task <name> for the same task in another terminal, --json for scripts,
+or - for message text on stdin. Live sessions never enable --write.
+start/attach limits: --max-turns 20 (1-100), --idle-min 15 (1-120),
+--timeout-min 5 (1-30, including queue time). Stop discards the conversation.
+See docs/harness.md for the local trust boundary and provider requirements.
 ```
 
 ## `pnpm harness`
