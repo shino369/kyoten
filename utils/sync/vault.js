@@ -8,6 +8,12 @@
  * `memory/sync/identity.json` never leave the host.
  */
 import fs from 'node:fs';
+import {
+  createPrivateKey,
+  createPublicKey,
+  diffieHellman,
+  hkdfSync,
+} from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import { refreshAfterWrite } from '../memory/context.js';
@@ -1320,6 +1326,73 @@ function rehomeNotesForRekey(
   );
 }
 
+/** Keep the reservation across asynchronous polling. Use a short filesystem
+ * lock to claim, recover or release the reservation.
+ * @param {string} rootDir */
+export function reserveDevice(rootDir) {
+  const dir = path.join(syncDir(rootDir), 'joining');
+  const lease = path.join(dir, 'pid');
+  fs.mkdirSync(dir, { recursive: true });
+  withLock(dir, () => {
+    if (fs.existsSync(lease)) {
+      const pid = Number(fs.readFileSync(lease, 'utf8'));
+      if (!Number.isSafeInteger(pid) || pid < 1)
+        throw new Error('Invalid pairing reservation.');
+      try {
+        process.kill(pid, 0);
+        throw new Error('Pairing already in progress.');
+      } catch (error) {
+        const code = /** @type {NodeJS.ErrnoException} */ (error).code;
+        if (code === 'EPERM') throw new Error('Pairing already in progress.');
+        if (code !== 'ESRCH') throw error;
+      }
+    }
+    writeFileAtomic(lease, String(process.pid));
+  });
+  let active = true;
+  return {
+    init(/** @type {Parameters<typeof initSyncUnlocked>[1]} */ options) {
+      if (!active) throw new SyncError('Device reservation has ended.');
+      return initSyncUnlocked(rootDir, options);
+    },
+    release() {
+      if (!active) return;
+      withLock(dir, () => {
+        if (
+          fs.existsSync(lease) &&
+          fs.readFileSync(lease, 'utf8') === String(process.pid)
+        )
+          fs.rmSync(lease, { force: true });
+      });
+      active = false;
+    },
+  };
+}
+
+/** Check a signed enrollment against both locally held keys, even on retries.
+ * @param {string} rootDir @param {PublicDevice} device */
+export function matchesDeviceIdentity(rootDir, device) {
+  const identity = readIdentity(rootDir);
+  return (
+    device.deviceId === identity.deviceId &&
+    device.ed25519PublicKey ===
+      deriveEd25519PublicKey(identity.ed25519PrivateKey) &&
+    device.x25519PublicKey === deriveX25519PublicKey(identity.x25519PrivateKey)
+  );
+}
+
+/** @typedef {ReturnType<typeof reserveDevice>} DeviceReservation */
+
+/** @param {string} rootDir @param {Parameters<typeof initSyncUnlocked>[1]} options */
+export function initSync(rootDir, options) {
+  const reservation = reserveDevice(rootDir);
+  try {
+    return reservation.init(options);
+  } finally {
+    reservation.release();
+  }
+}
+
 /**
  * Initialize `pnpm sync` for this workspace: generates Ed25519/X25519 device
  * keys (or preserves an existing local device identity and root key on re-init),
@@ -1345,7 +1418,7 @@ function rehomeNotesForRekey(
  *   mdmHint?: boolean,
  * }} options
  */
-export function initSync(
+function initSyncUnlocked(
   rootDir,
   {
     vault,
@@ -2022,6 +2095,165 @@ function withSeedCheckout(rootDir, run, publish) {
   }
 }
 
+/** @typedef {import('./pair/proof.js').Proposal} PairProposal
+ * @typedef {{owner:import('./pair/proof.js').Owner,authorize:()=>void}} PairGuard */
+
+/** @param {string} rootDir @param {string} [checkout] */
+export function pairingOwnerState(rootDir, checkout = vaultDir(rootDir)) {
+  const config = readSyncConfig(rootDir);
+  const identity = readIdentity(rootDir);
+  const { registry, registryState } = loadVerifiedRegistry(
+    rootDir,
+    checkout,
+    config
+  );
+  const owner = registry.devices.find((d) => d.deviceId === config.deviceId);
+  if (
+    config.mode !== 'full' ||
+    !identity.rootPrivateKey ||
+    owner?.mode !== 'full' ||
+    owner.revokedAt ||
+    deriveEd25519PublicKey(identity.ed25519PrivateKey) !==
+      owner.ed25519PublicKey ||
+    deriveEd25519PublicKey(identity.rootPrivateKey) !== config.rootPublicKey
+  )
+    throw new SyncError('Pairing requires an active full vault owner.');
+  return {
+    rootPublicKey: config.rootPublicKey,
+    ownerId: config.deviceId,
+    ...registryState,
+  };
+}
+
+/** Sign only a fresh pairing proof, never an arbitrary server payload.
+ * @param {string} rootDir @param {PairProposal} request @param {unknown} envelope @param {string} issuer */
+export function provePairing(rootDir, request, envelope, issuer) {
+  const keys = readIdentity(rootDir);
+  const { payload } = decryptBatch({
+    envelope,
+    recipientDeviceId: request.device.deviceId,
+    recipientX25519PrivateKey: keys.x25519PrivateKey,
+    authorEd25519PublicKey: issuer,
+  });
+  const data = /** @type {any} */ (payload);
+  const digest = sha256Hex(canonicalJson(request));
+  if (
+    data?.kind !== 'kyoten-pair-v1' ||
+    data.request !== digest ||
+    typeof data.secret !== 'string' ||
+    !/^[\w-]{43}$/.test(data.secret)
+  )
+    throw new SyncError('Invalid pairing challenge.');
+  const proof = {
+    kind: 'kyoten-pair-v1',
+    request: digest,
+    secret: data.secret,
+  };
+  return {
+    signature: signObject(proof, keys.ed25519PrivateKey),
+    secret: data.secret,
+  };
+}
+
+/** Offline QR handoff. Both sides derive the same domain-separated
+ * confirmation value. Only the new device signs it, and neither side
+ * exports the shared secret. The owner key comes from the pinned registry.
+ * @param {string} rootDir @param {PairProposal} request @param {number} expires
+ * @param {string} nonce @param {string} [signature] */
+export function pairingQRProof(rootDir, request, expires, nonce, signature) {
+  const keys = readIdentity(rootDir);
+  const { device, owner, withCurrent } = request;
+  const config = readSyncConfig(rootDir);
+  const { registry } = loadVerifiedRegistry(rootDir, vaultDir(rootDir), config);
+  const issuer = registry.devices.find(
+    (d) => d.deviceId === owner.ownerId && d.mode === 'full' && !d.revokedAt
+  );
+  if (
+    !issuer ||
+    keys.deviceId !==
+      (signature === undefined ? device.deviceId : issuer.deviceId)
+  )
+    throw new SyncError('Wrong QR approval device.');
+  const peer = signature === undefined ? issuer : device;
+  const shared = diffieHellman({
+    privateKey: createPrivateKey({
+      key: Buffer.from(keys.x25519PrivateKey, 'base64url'),
+      type: 'pkcs8',
+      format: 'der',
+    }),
+    publicKey: createPublicKey({
+      key: Buffer.from(peer.x25519PublicKey, 'base64url'),
+      type: 'spki',
+      format: 'der',
+    }),
+  });
+  const digest = sha256Hex(
+    canonicalJson({ owner, device, withCurrent, expires, nonce })
+  );
+  const check = hkdfSync(
+    'sha256',
+    shared,
+    Buffer.from(digest, 'hex'),
+    'kyoten-pair-qr-v1',
+    32
+  );
+  const proof = {
+    kind: 'kyoten-pair-qr-v1',
+    digest,
+    confirmation: Buffer.from(check).toString('base64url'),
+  };
+  if (signature === undefined) return signObject(proof, keys.ed25519PrivateKey);
+  if (!verifyObject(proof, signature, device.ed25519PublicKey))
+    throw new SyncError('Invalid QR proof.');
+  return digest;
+}
+
+/** Check the signed registry independently of the HTTP response before enabling sync.
+ * @param {string} rootDir @param {PairProposal} request */
+export function completePairing(rootDir, request, waitIfPending = false) {
+  return withVaultLock(rootDir, () => {
+    const config = readSyncConfig(rootDir);
+    const dir = vaultDir(rootDir);
+    const { device, owner, withCurrent } = request;
+    gitPullIfReady(crossSpawn(), dir);
+    const verified = loadVerifiedRegistry(rootDir, dir, config);
+    const { registry } = verified;
+    const added = registry.devices.find((d) => d.deviceId === device.deviceId);
+    if (waitIfPending && !added && registry.epoch === owner.epoch) return null;
+    if (
+      config.mode !== 'off' ||
+      config.rootPublicKey !== owner.rootPublicKey ||
+      config.deviceId !== device.deviceId ||
+      registry.epoch <= owner.epoch ||
+      !added ||
+      added.revokedAt ||
+      added.mode !== device.mode ||
+      added.name !== device.name ||
+      added.ed25519PublicKey !== device.ed25519PublicKey ||
+      added.x25519PublicKey !== device.x25519PublicKey ||
+      (withCurrent
+        ? added.initialSnapshot?.issuer !== owner.ownerId
+        : Boolean(added.initialSnapshot))
+    )
+      throw new SyncError(
+        'Signed registration does not match the approved request.'
+      );
+    // Use the exact checkout that was just authenticated for the first
+    // pull. No second Git refresh or lock gap may change the recipient.
+    const paired = setSyncMode(rootDir, device.mode);
+    try {
+      const pull = pullSyncUnlocked(rootDir, {}, verified);
+      return { mode: paired.mode, deviceId: paired.deviceId, pull };
+    } catch (error) {
+      setSyncMode(rootDir, 'off');
+      throw new SyncError(
+        `Device ${paired.deviceId} is enrolled but sync is off. Initial pull failed. ${/** @type {Error} */ (error).message}`,
+        `Verify the signed device and fix the vault, then run pnpm sync mode ${paired.mode} and pnpm sync pull.`
+      );
+    }
+  });
+}
+
 /**
  * Enroll a peer device's public bundle (`device-pub.json`) into the root-signed registry.
  * The bundle's requested mode is untrusted; by default the owner grants `receive`
@@ -2030,6 +2262,7 @@ function withSeedCheckout(rootDir, run, publish) {
  * @param {string} rootDir
  * @param {{
  *   pubkey: PublicDevice | string,
+ *   pairing?: PairGuard,
  *   withCurrent?: boolean,
  *   name?: string,
  *   mode?: string,
@@ -2040,7 +2273,7 @@ function withSeedCheckout(rootDir, run, publish) {
 export function enrollDevice(rootDir, options) {
   readSyncConfig(rootDir);
   return withVaultLock(rootDir, () =>
-    options.withCurrent
+    options.withCurrent || options.pairing
       ? withSeedCheckout(rootDir, options.run ?? crossSpawn(), (checkout) =>
           enrollDeviceUnlocked(rootDir, options, checkout)
         )
@@ -2052,6 +2285,7 @@ export function enrollDevice(rootDir, options) {
  * @param {string} rootDir
  * @param {{
  *   pubkey: PublicDevice | string,
+ *   pairing?: PairGuard,
  *   withCurrent?: boolean,
  *   name?: string,
  *   mode?: string,
@@ -2064,6 +2298,7 @@ function enrollDeviceUnlocked(
   rootDir,
   {
     pubkey,
+    pairing,
     name,
     mode,
     withCurrent = false,
@@ -2102,9 +2337,15 @@ function enrollDeviceUnlocked(
   }
   const grantedMode = mode !== undefined ? assertEnrolledMode(mode) : 'receive';
 
-  if (!withCurrent) gitPullIfReady(run, vDir);
+  if (!withCurrent && !pairing) gitPullIfReady(run, vDir);
   const loaded = loadVerifiedRegistry(rootDir, vDir, config);
   const reg = loaded.registry;
+  if (
+    pairing &&
+    canonicalJson(pairing.owner) !==
+      canonicalJson(pairingOwnerState(rootDir, vDir))
+  )
+    throw new SyncError('The vault changed. Request a new approval.');
   /** @type {PublicDevice} */
   const device = {
     deviceId: rawPub.deviceId,
@@ -2130,7 +2371,7 @@ function enrollDeviceUnlocked(
     );
   }
   const nextDevices = reg.devices.filter((d) => d.deviceId !== device.deviceId);
-  if (withCurrent && nextDevices.length !== reg.devices.length)
+  if ((withCurrent || pairing) && nextDevices.length !== reg.devices.length)
     throw new SyncError(
       'Device id already enrolled. Use device seed for an active device.'
     );
@@ -2156,6 +2397,7 @@ function enrollDeviceUnlocked(
     : null;
   if (seed)
     device.initialSnapshot = { issuer: config.deviceId, ...seed.cursor };
+  pairing?.authorize();
   const sig = signRegistry(
     nextReg,
     identity.rootPrivateKey,
@@ -2168,7 +2410,7 @@ function enrollDeviceUnlocked(
     run,
     vDir,
     `chore(sync): enroll device ${device.deviceId}`,
-    withCurrent ? { maxRetries: 1 } : {}
+    withCurrent || pairing ? { maxRetries: 1 } : {}
   );
   const enrolledState = {
     epoch: nextReg.epoch,
@@ -3409,10 +3651,12 @@ export function pullSync(rootDir, options = {}) {
 /**
  * @param {string} rootDir
  * @param {{ dryRun?: boolean, now?: Date, run?: Spawn }} [options]
+ * @param {ReturnType<typeof loadVerifiedRegistry>} [enrollment]
  */
 function pullSyncUnlocked(
   rootDir,
-  { dryRun = false, now = new Date(), run = crossSpawn() } = {}
+  { dryRun = false, now = new Date(), run = crossSpawn() } = {},
+  enrollment
 ) {
   const config = readSyncConfig(rootDir);
   if (config.mode === 'off') {
@@ -3423,12 +3667,9 @@ function pullSyncUnlocked(
   }
   const identity = readIdentity(rootDir);
   const vDir = vaultDir(rootDir);
-  gitPullIfReady(run, vDir);
-  const { registry, registryState } = loadVerifiedRegistry(
-    rootDir,
-    vDir,
-    config
-  );
+  if (!enrollment) gitPullIfReady(run, vDir);
+  const { registry, registryState } =
+    enrollment ?? loadVerifiedRegistry(rootDir, vDir, config);
   const cursors = readCursors(rootDir);
   const deviceMap = new Map(registry.devices.map((d) => [d.deviceId, d]));
 

@@ -1,0 +1,1264 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, viewport-fit=cover"
+    />
+    <meta name="referrer" content="no-referrer" />
+    <title>Kyoten · Device approval</title>
+    <style nonce="NONCE_VALUE">
+      * {
+        box-sizing: border-box;
+      }
+      :root {
+        color-scheme: light dark;
+        font:
+          16px/1.48 system-ui,
+          sans-serif;
+        --page: #edf4f3;
+        --wash: #c5eae1;
+        --paper: #fff;
+        --ink: #112f35;
+        --muted: #496469;
+        --line: #dbe6e5;
+        --tint: #f1f7f6;
+        --mint: #e0f5ed;
+        --accent: #006d60;
+        --button: #007467;
+        --alert: #8b4a08;
+        --warning: #fff3da;
+        --error: #ae302e;
+        --error-bg: #fff0ee;
+        --shine: #8ee6ce;
+        color: var(--ink);
+        background: var(--page);
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --page: #0b171b;
+          --wash: #103731;
+          --paper: #122329;
+          --ink: #f0faf7;
+          --muted: #b2c9c9;
+          --line: #30464b;
+          --tint: #1b3137;
+          --mint: #133e37;
+          --accent: #72e3c6;
+          --button: #72e3c6;
+          --alert: #ffd18b;
+          --warning: #43301e;
+          --error: #ffa9a6;
+          --error-bg: #41262a;
+          --shine: #51ad9d;
+        }
+      }
+      body {
+        margin: 0;
+        min-height: 100svh;
+        padding: max(20px, env(safe-area-inset-top))
+          max(16px, env(safe-area-inset-right))
+          max(24px, env(safe-area-inset-bottom))
+          max(16px, env(safe-area-inset-left));
+        background: radial-gradient(
+          ellipse 400px 350px at 50% 0,
+          var(--wash),
+          transparent
+        );
+      }
+      main {
+        max-width: 434px;
+        margin: auto;
+      }
+      header,
+      .brand,
+      footer,
+      button,
+      summary,
+      .inline,
+      .badge,
+      .line {
+        display: flex;
+        align-items: center;
+        gap: 9px;
+      }
+      header {
+        justify-content: space-between;
+        margin: 0 5px 19px;
+      }
+      .brand {
+        font-size: 22px;
+        font-weight: 750;
+        letter-spacing: -0.05em;
+      }
+      .brand svg {
+        background: #006d60;
+        color: white;
+        width: 34px;
+        height: 34px;
+        padding: 6px;
+        border-radius: 11px;
+      }
+      header small {
+        color: var(--accent);
+        font-weight: 650;
+      }
+      .icon {
+        width: 20px;
+        height: 20px;
+        flex: none;
+        fill: none;
+        stroke: currentColor;
+        stroke-width: 1.8;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+      }
+      .sprite {
+        position: absolute;
+        width: 0;
+        height: 0;
+        overflow: hidden;
+      }
+      article {
+        padding: clamp(16px, 5.6vw, 28px);
+        background: var(--paper);
+        border: 1px solid var(--line);
+        border-radius: 26px;
+        box-shadow:
+          0 14px 44px -14px #073d4220,
+          0 2px 4px #083d4005;
+        overflow-wrap: anywhere;
+      }
+      footer {
+        justify-content: center;
+        margin: 18px 6px 0;
+        color: var(--muted);
+        font-size: 13px;
+        overflow-wrap: anywhere;
+      }
+      footer .icon,
+      .badge .icon,
+      small .icon {
+        width: 16px;
+        height: 16px;
+      }
+      h1,
+      h2,
+      p,
+      dl,
+      dd {
+        margin: 0;
+      }
+      h1 {
+        font-size: clamp(25px, 7vw, 30px);
+        line-height: 1.18;
+        font-weight: 740;
+        letter-spacing: -0.04em;
+        text-wrap: balance;
+      }
+      h1:focus {
+        outline: none;
+      }
+      p {
+        font-size: 15px;
+        color: var(--muted);
+        margin-top: 10px;
+        text-wrap: pretty;
+      }
+      strong {
+        color: var(--ink);
+      }
+      .intro {
+        text-align: center;
+        margin-bottom: 20px;
+      }
+      .intro p {
+        margin-inline: auto;
+        max-width: 34ch;
+      }
+      .hero {
+        display: block;
+        margin: 0 auto 14px;
+        width: 196px;
+        max-width: 100%;
+        height: 114px;
+        color: var(--accent);
+      }
+      .eyebrow {
+        font-size: 12px;
+        font-weight: 700;
+        letter-spacing: 0.09em;
+        text-transform: uppercase;
+        color: var(--accent);
+        margin: 0 0 7px;
+      }
+      button,
+      input {
+        font: inherit;
+        border-radius: 14px;
+        min-height: 50px;
+        width: 100%;
+        min-width: 0;
+      }
+      button {
+        justify-content: center;
+        cursor: pointer;
+        font-weight: 650;
+        color: var(--paper);
+        background: var(--button);
+        border: 1px solid transparent;
+        padding: 12px;
+      }
+      button:not(:first-child) {
+        margin-top: 12px;
+      }
+      button:disabled {
+        opacity: 0.62;
+        cursor: wait;
+      }
+      .secondary,
+      summary,
+      .plain {
+        color: var(--accent);
+        background: transparent;
+      }
+      .secondary {
+        border-color: var(--line);
+      }
+      .deny {
+        color: var(--error);
+        background: transparent;
+        border-color: var(--line);
+      }
+      button:active:not(:disabled) {
+        filter: brightness(0.9);
+      }
+      input {
+        padding: 11px 13px;
+        border: 1px solid var(--muted);
+        background: var(--paper);
+        color: var(--ink);
+        font-family: ui-monospace, monospace;
+        letter-spacing: 0.04em;
+      }
+      input::placeholder {
+        color: var(--muted);
+        opacity: 1;
+      }
+      label,
+      summary {
+        font-size: 14px;
+        font-weight: 600;
+      }
+      label + input {
+        margin-top: 7px;
+      }
+      input[type='checkbox'] {
+        min-height: 0;
+        width: 22px;
+        height: 22px;
+        flex: none;
+        margin: 0;
+        accent-color: var(--accent);
+      }
+      .warning {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        margin: 16px 0;
+        padding: 13px;
+        border-radius: 14px;
+        color: var(--alert);
+        background: var(--warning);
+        cursor: pointer;
+      }
+      details {
+        border-top: 1px solid var(--line);
+        margin: 18px 0 -10px;
+        padding-top: 6px;
+      }
+      details[open] {
+        padding-bottom: 10px;
+      }
+      summary {
+        list-style: none;
+        cursor: pointer;
+        min-height: 48px;
+      }
+      summary::-webkit-details-marker {
+        display: none;
+      }
+      summary .icon:last-child {
+        margin-left: auto;
+      }
+      details[open] summary .icon:last-child {
+        transform: rotate(180deg);
+      }
+      #lookup {
+        margin-top: 5px;
+      }
+      code {
+        font:
+          600 16px/1.45 ui-monospace,
+          'Cascadia Mono',
+          monospace;
+      }
+      .finger {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 1px 0.44em;
+        font-variant-numeric: tabular-nums;
+      }
+      .finger span {
+        white-space: nowrap;
+      }
+      .panel {
+        background: var(--tint);
+        padding: 16px;
+        border-radius: 16px;
+        margin: 18px 0;
+      }
+      .panel small,
+      dt {
+        display: block;
+        font-size: 13px;
+        line-height: 1.35;
+        color: var(--muted);
+        font-weight: 550;
+      }
+      #vault {
+        font-size: clamp(17px, 4.9vw, 21px);
+        margin: 5px 0;
+      }
+      #primary {
+        font-size: 12px;
+        font-weight: 450;
+      }
+      #identity {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 4px;
+      }
+      #copy {
+        width: 44px;
+        min-height: 44px;
+        flex: none;
+        padding: 0;
+        margin: 0;
+        border-radius: 12px;
+        background: var(--paper);
+        border-color: var(--line);
+      }
+      #copy:not([data-copied]) #copied,
+      #copy[data-copied] .icon:first-child {
+        display: none;
+      }
+      #copy[data-copied] {
+        background: var(--mint);
+        border-color: var(--accent);
+      }
+      #scan[aria-pressed='true'] {
+        background: var(--ink);
+      }
+      #camera {
+        position: relative;
+        margin-bottom: 14px;
+      }
+      video {
+        display: block;
+        width: 100%;
+        max-height: 46svh;
+        background: #102931;
+        border-radius: 16px;
+        object-fit: contain;
+      }
+      #camera svg {
+        position: absolute;
+        width: 52%;
+        top: 50%;
+        left: 50%;
+        transform: translate(-50%, -50%);
+        max-height: 85%;
+        color: white;
+        filter: drop-shadow(0 1px 4px #15282860);
+      }
+      #home:has(#camera:not([hidden])) .intro,
+      #home:has(#camera:not([hidden])) #identity {
+        display: none;
+      }
+      .line {
+        justify-content: space-between;
+        flex-wrap: wrap;
+        margin: 0 0 18px;
+      }
+      .badge {
+        display: inline-flex;
+        gap: 6px;
+        padding: 5px 10px;
+        font-size: 13px;
+        font-weight: 650;
+        border-radius: 99px;
+        color: var(--accent);
+        background: var(--mint);
+      }
+      #mode[data-full='true'] {
+        color: var(--alert);
+        background: var(--warning);
+      }
+      #expiry {
+        color: var(--muted);
+        font-size: 12px;
+      }
+      #review h1 {
+        margin-top: 4px;
+      }
+      #review .inline {
+        gap: 13px;
+      }
+      .tile {
+        display: grid;
+        place-items: center;
+        flex: none;
+        width: 48px;
+        height: 48px;
+        color: var(--accent);
+        background: var(--tint);
+        border-radius: 14px;
+      }
+      .tile svg {
+        width: 27px;
+        height: 27px;
+      }
+      .tile + div {
+        min-width: 0;
+      }
+      .inline .eyebrow {
+        margin: 0;
+      }
+      dd {
+        font-weight: 600;
+        margin-top: 5px;
+        font-size: 15px;
+      }
+      dd + dt {
+        border-top: 1px solid var(--line);
+        margin-top: 13px;
+        padding-top: 13px;
+      }
+      #keys {
+        font-size: clamp(13px, 3.8vw, 16px);
+      }
+      #scope {
+        font-weight: 550;
+        line-height: 1.4;
+      }
+      #review .panel {
+        margin-bottom: 20px;
+      }
+      #confirm,
+      #done {
+        text-align: center;
+        padding-top: 10px;
+      }
+      #suffix {
+        display: block;
+        font-size: clamp(23px, 6.9vw, 30px);
+        letter-spacing: 0.075em;
+        margin-top: 5px;
+        user-select: all;
+      }
+      #confirm .panel {
+        margin: 22px 0 16px;
+      }
+      #result-icon {
+        margin: 0 auto 26px;
+        display: grid;
+        place-items: center;
+        color: var(--accent);
+        background: var(--mint);
+        width: 76px;
+        height: 76px;
+        border-radius: 50%;
+        box-shadow: 0 0 0 10px var(--tint);
+      }
+      #result-icon .icon {
+        width: 36px;
+        height: 36px;
+      }
+      #done[data-state='denied'] #result-icon {
+        background: var(--tint);
+        color: var(--muted);
+      }
+      #done[data-state='uncertain'] #result-icon {
+        background: var(--warning);
+        color: var(--alert);
+      }
+      #back {
+        margin-top: 22px;
+      }
+      #detail {
+        margin-top: 12px;
+      }
+      #notice:not(:empty) {
+        background: var(--tint);
+        color: var(--ink);
+        padding: 12px;
+        font-size: 14px;
+        margin-top: 16px;
+        text-align: center;
+        border-radius: 14px;
+      }
+      #notice[data-kind='success'] {
+        background: var(--mint);
+        color: var(--accent);
+      }
+      #notice[data-kind='error'] {
+        color: var(--error);
+        background: var(--error-bg);
+      }
+      [hidden] {
+        display: none !important;
+      }
+      :focus-visible {
+        outline: 3px solid var(--accent);
+        outline-offset: 3px;
+      }
+      @media (max-width: 359px) {
+        body {
+          padding-inline: 10px;
+        }
+        article {
+          padding: 16px;
+        }
+        .panel {
+          padding: 12px;
+        }
+        .hero {
+          height: 90px;
+        }
+        p {
+          font-size: 14px;
+        }
+      }
+      @media (max-height: 720px) {
+        header {
+          margin-bottom: 13px;
+        }
+        .hero {
+          height: 82px;
+          margin-bottom: 10px;
+        }
+        .intro {
+          margin-bottom: 14px;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <svg class="sprite" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+      <defs>
+        <symbol id="mark" viewBox="0 0 24 24">
+          <path d="M3 10 12 3l9 7v10H3z M8 13l3 3 5-6" />
+        </symbol>
+        <symbol id="pc" viewBox="0 0 24 24">
+          <rect x="3" y="4" width="18" height="13" rx="2" />
+          <path d="M2 20h20M10 14h4" />
+        </symbol>
+        <symbol id="check" viewBox="0 0 24 24">
+          <path d="m5 12 4.5 4.5L19 7" />
+        </symbol>
+        <symbol id="key" viewBox="0 0 24 24">
+          <circle cx="8" cy="7" r="3.5" />
+          <path d="M2 20v-2a6 6 0 0 1 10.5-4M18 12v9m0-4h3" />
+          <circle cx="18" cy="9" r="3" />
+        </symbol>
+        <symbol id="stop" viewBox="0 0 24 24">
+          <rect x="5" y="5" width="14" height="14" rx="2" />
+        </symbol>
+        <symbol id="cross" viewBox="0 0 24 24">
+          <path d="M6 6l12 12M6 18 18 6" />
+        </symbol>
+        <symbol id="alert" viewBox="0 0 24 24">
+          <circle cx="12" cy="12" r="9" />
+          <path d="M12 7v6m0 3v.2" />
+        </symbol>
+        <symbol id="finder" viewBox="0 0 24 24">
+          <path
+            d="M3 8V5q0-2 2-2h3m8 0h3q2 0 2 2v3M3 16v3q0 2 2 2h3m8 0h3q2 0 2-2v-3M2 12h20"
+          />
+        </symbol>
+        <linearGradient id="glass" x2="1" y2="1">
+          <stop stop-color="#f4fffb" />
+          <stop offset="1" stop-color="#8fe4d3" />
+        </linearGradient>
+        <linearGradient id="jade" x2=".6" y2="1">
+          <stop stop-color="#20b8a1" />
+          <stop offset="1" stop-color="#006c61" />
+        </linearGradient>
+        <symbol id="halo" viewBox="0 0 196 114">
+          <ellipse cx="97" cy="58" rx="78" ry="53" fill="var(--tint)" />
+          <ellipse cx="97" cy="58" rx="59" ry="51" fill="var(--mint)" />
+          <path
+            fill="var(--shine)"
+            d="M21 26q1 7 8 8-7 1-8 8-1-7-8-8 7-1 8-8m145 37q1 6 7 7-6 1-7 7-1-6-7-7 6-1 7-7"
+          />
+          <path
+            fill="currentColor"
+            d="M153 8q1 7 8 8-7 1-8 8-1-7-8-8 7-1 8-8"
+          />
+          <circle cx="38" cy="79" r="3" fill="currentColor" />
+          <circle cx="116" cy="10" r="2" fill="var(--shine)" />
+        </symbol>
+        <symbol id="computer" viewBox="0 0 196 114">
+          <use href="#halo" />
+          <ellipse
+            cx="99"
+            cy="96"
+            rx="70"
+            ry="6"
+            fill="#174841"
+            opacity=".12"
+          />
+          <g stroke="#124e51" stroke-width="2.4" stroke-linejoin="round">
+            <rect x="38" y="24" width="102" height="65" rx="8" fill="#20545a" />
+            <rect
+              x="43"
+              y="29"
+              width="92"
+              height="54"
+              rx="4"
+              fill="url(#glass)"
+              stroke="none"
+            />
+            <path d="M28 87h122q-2 8-11 8H39q-9 0-11-8Z" fill="#c7e4e4" />
+            <path d="M80 88h18" stroke-linecap="round" />
+          </g>
+          <g transform="rotate(8 140 67)" stroke="#10474f" stroke-width="2.5">
+            <rect x="120" y="34" width="39" height="64" rx="9" fill="#f4fffd" />
+            <path d="M134 40h10m-8 52h7" stroke-linecap="round" />
+            <path
+              stroke="#008775"
+              stroke-linejoin="round"
+              stroke-linecap="round"
+              fill="none"
+              d="M130 62v-5h5m9 0h5v5m0 8v5h-5m-9 0h-5v-5m-1-4h21"
+            />
+          </g>
+          <path
+            d="M85 37 102 43v12c0 11-6 17-17 22-11-5-17-11-17-22V43Z"
+            fill="url(#jade)"
+          />
+          <path
+            d="m77 56 6 6 10-12"
+            fill="none"
+            stroke="white"
+            stroke-width="3.6"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          />
+        </symbol>
+        <symbol id="passkey" viewBox="0 0 196 114">
+          <use href="#halo" />
+          <ellipse
+            cx="97"
+            cy="103"
+            rx="43"
+            ry="5"
+            fill="#174841"
+            opacity=".12"
+          />
+          <path
+            d="M92 13q14 8 36 13v28q0 27-36 45-36-18-36-45V26q22-5 36-13Z"
+            fill="url(#jade)"
+            stroke="#08655f"
+            stroke-width="2.5"
+          />
+          <g
+            stroke="#edfff8"
+            stroke-linecap="round"
+            stroke-width="2.6"
+            fill="none"
+          >
+            <path
+              d="M71 50c1-22 31-28 40-9M73 60c6-8 0-15 12-21 10-5 23 2 21 17M111 51l-1 11M78 67c12-14 0-17 12-22 8-2 11 4 10 12l-3 14M85 72c7-10 8-18 7-20M93 78l1-3"
+            />
+          </g>
+          <g
+            transform="rotate(-20 127 76)"
+            stroke="#104e51"
+            stroke-width="2.6"
+            stroke-linejoin="round"
+          >
+            <path
+              fill="url(#glass)"
+              fill-rule="evenodd"
+              d="M125 68a14 14 0 1 1 0 14H98l-6-7 7-7h5v5h6v-5Zm14 3a4 4 0 1 0 0 8 4 4 0 1 0 0-8Z"
+            />
+          </g>
+        </symbol>
+      </defs>
+    </svg>
+    <main>
+      <header>
+        <div class="brand">
+          <svg class="icon" aria-hidden="true"><use href="#mark" /></svg>Kyoten
+        </div>
+        <small>Memory Sync</small>
+      </header>
+      <article>
+        <section id="setup" hidden>
+          <div class="intro">
+            <svg class="hero" aria-hidden="true"><use href="#passkey" /></svg>
+            <p class="eyebrow">Owner setup · 1 of 2</p>
+            <h1>Register your passkey</h1>
+            <p id="setup-manual">
+              Enter the code on your main PC to set up approvals on this phone.
+            </p>
+            <p id="setup-scanned" hidden>
+              Setup QR scanned. Create a passkey to approve new computers from
+              this phone.
+            </p>
+          </div>
+          <form id="enroll">
+            <label id="setup-label" for="setup-code">One-time setup code</label>
+            <input
+              id="setup-code"
+              required
+              maxlength="28"
+              autocomplete="off"
+              autocapitalize="characters"
+              spellcheck="false"
+            />
+            <button id="create">
+              <svg class="icon" aria-hidden="true"><use href="#key" /></svg
+              >Create passkey
+            </button>
+          </form>
+        </section>
+
+        <section id="confirm" hidden>
+          <svg class="hero" aria-hidden="true"><use href="#computer" /></svg>
+          <p class="eyebrow">Owner setup · 2 of 2</p>
+          <h1>Confirm on your PC</h1>
+          <p>Compare these last 10 characters with the ones on your main PC.</p>
+          <div class="panel">
+            <small>Passkey ID ending</small><code id="suffix"></code>
+          </div>
+          <p>
+            If they match, type <strong>YES</strong> on the main PC and press
+            Enter. Keep this page open.
+          </p>
+        </section>
+
+        <section id="home" hidden>
+          <div class="intro">
+            <svg class="hero" aria-hidden="true"><use href="#computer" /></svg>
+            <h1>Pair a computer</h1>
+            <p>
+              Enter the vault fingerprint on your new computer, then scan the QR
+              code it shows.
+            </p>
+          </div>
+          <div class="panel" id="identity">
+            <div>
+              <small>Vault fingerprint</small
+              ><code class="finger" id="vault"></code
+              ><small id="primary"></small>
+            </div>
+            <button
+              class="plain"
+              type="button"
+              id="copy"
+              aria-label="Copy vault fingerprint"
+              hidden
+            >
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+                <rect x="8" y="8" width="12" height="13" rx="2" />
+                <path d="M15 5V4a1 1 0 0 0-1-1H5q-2 0-2 2v10q0 2 2 2" />
+              </svg>
+              <svg class="icon" id="copied" aria-hidden="true">
+                <use href="#check" />
+              </svg>
+            </button>
+          </div>
+          <div id="camera" hidden>
+            <video
+              id="video"
+              muted
+              playsinline
+              aria-label="QR scanner preview"
+            ></video>
+            <svg
+              viewBox="0 0 100 100"
+              aria-hidden="true"
+              stroke="currentColor"
+              stroke-width="2"
+              fill="none"
+              stroke-linecap="round"
+            >
+              <path
+                d="M2 20V8q0-6 6-6h12m60 0h12q6 0 6 6v12m0 60v12q0 6-6 6H80m-60 0H8q-6 0-6-6V80"
+              />
+            </svg>
+          </div>
+          <button id="scan" aria-pressed="false">
+            <svg class="icon" aria-hidden="true">
+              <use id="scan-icon" href="#finder" /></svg
+            ><span id="scan-label">Scan QR code</span>
+          </button>
+          <button type="button" class="secondary" id="choose">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+              <rect x="3" y="3" width="18" height="18" rx="3" />
+              <circle cx="9" cy="9" r="2" />
+              <path d="m4 18 4-4 3 3 5-6 5 6" />
+            </svg>
+            Choose QR image
+          </button>
+          <input type="file" accept="image/*" id="image" hidden />
+          <details>
+            <summary>
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+                <rect x="2" y="5" width="20" height="14" rx="3" />
+                <path
+                  d="M6 9h.1m3.9 0h.1m3.9 0h.1m3.9 0h.1M6 12h.1m3.9 0h.1m3.9 0h.1m3.9 0h.1M9 15h6"
+                /></svg
+              >Use a direct connection code<svg
+                class="icon"
+                viewBox="0 0 24 24"
+                aria-hidden="true"
+              >
+                <path d="m6 9 6 6 6-6" />
+              </svg>
+            </summary>
+            <form id="lookup">
+              <label for="code">Code on the new computer</label>
+              <input
+                id="code"
+                placeholder="8 characters"
+                required
+                maxlength="10"
+                autocomplete="off"
+                autocapitalize="characters"
+                spellcheck="false"
+              />
+              <button>Check request</button>
+            </form>
+          </details>
+        </section>
+
+        <section id="review" hidden>
+          <div class="line">
+            <span id="mode" class="badge"></span>
+            <small class="inline"
+              ><svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+                <circle cx="12" cy="12" r="9" />
+                <path d="M12 7v5l3 2" /></svg
+              ><time id="expiry"></time
+            ></small>
+          </div>
+          <div class="inline">
+            <span class="tile"
+              ><svg class="icon" aria-hidden="true"><use href="#pc" /></svg
+            ></span>
+            <div>
+              <p class="eyebrow">Review request</p>
+              <h1 id="name" dir="auto" aria-describedby="mode expiry"></h1>
+            </div>
+          </div>
+          <p>
+            Compare both fingerprints with the new computer. Reject any
+            unexpected request.
+          </p>
+          <dl class="panel">
+            <dt>Vault fingerprint</dt>
+            <dd><code class="finger" id="root"></code></dd>
+            <dt>Device fingerprint · signing and encryption</dt>
+            <dd><code class="finger" id="keys"></code></dd>
+            <dt>Shared memory</dt>
+            <dd id="scope"></dd>
+          </dl>
+          <label id="warning" class="warning" hidden
+            ><input type="checkbox" id="full" />I trust this computer to change
+            shared notes and settings on all devices.</label
+          >
+          <button id="approve">
+            <svg class="icon" aria-hidden="true"><use href="#key" /></svg
+            >Approve with passkey
+          </button>
+          <button class="deny" id="deny">Reject request</button>
+        </section>
+
+        <section id="done" hidden>
+          <div id="result-icon">
+            <svg class="icon" aria-hidden="true">
+              <use id="outcome" href="#check" />
+            </svg>
+          </div>
+          <h1 id="result"></h1>
+          <p id="detail"></p>
+          <button id="back" class="secondary">Back to pairing</button>
+        </section>
+
+        <div id="notice" role="status" aria-live="polite">
+          Connecting to your main PC…
+        </div>
+      </article>
+      <footer>
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+          <rect x="3" y="3" width="18" height="8" rx="2" />
+          <rect x="3" y="13" width="18" height="8" rx="2" />
+          <path d="M7 7h1m-1 10h1" /></svg
+        ><span id="host"></span>
+      </footer>
+    </main>
+    <script nonce="NONCE_VALUE" src="/scanner.js"></script>
+    <script nonce="NONCE_VALUE">
+      'use strict';
+      const el = (id) => document.getElementById(id);
+      // The fragment stays out of HTTP requests. Clear it before any API
+      // call and never copy the scanned code into the DOM or storage.
+      let scannedCode;
+      function readSetupLink() {
+        const fragment = location.hash;
+        if (!fragment.startsWith('#setup=')) return;
+        history.replaceState(null, '', location.pathname);
+        scannedCode = /^#setup=([A-F0-9]{20})$/.exec(fragment)?.[1];
+        setupForm();
+      }
+      function setupForm() {
+        const scanned = Boolean(scannedCode);
+        el('setup-manual').hidden = scanned;
+        el('setup-scanned').hidden = !scanned;
+        el('setup-label').hidden = scanned;
+        el('setup-code').hidden = scanned;
+        el('setup-code').required = !scanned;
+      }
+      readSetupLink();
+      // An existing tab may still show a previous listener's approval
+      // screen. Reopen at the same origin and recheck setup from scratch.
+      window.addEventListener('hashchange', () => {
+        if (location.hash.startsWith('#setup=')) location.reload();
+      });
+      const show = (id) => {
+        for (const section of document.querySelectorAll('section'))
+          section.hidden = section.id !== id;
+        const heading = el(id).querySelector('h1');
+        heading.tabIndex = -1;
+        heading.focus({ preventScroll: true });
+        window.scrollTo(0, 0);
+      };
+      const notice = (text, kind = 'info') => {
+        el('notice').dataset.kind = kind;
+        el('notice').textContent = text;
+        if (kind === 'error') el('notice').scrollIntoView({ block: 'nearest' });
+      };
+      // Keep the underlying value intact for selection and comparison.
+      function fingerprint(id, value) {
+        const groups = value.match(/.{1,4}/g).map((group) => {
+          const span = document.createElement('span');
+          span.textContent = group;
+          return span;
+        });
+        el(id).replaceChildren(...groups);
+      }
+      el('host').textContent = location.host;
+      async function api(route, data = {}) {
+        const res = await fetch('/api/' + route, {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            'x-kyoten-pair': 'phone',
+          },
+          body: JSON.stringify(data),
+          credentials: 'omit',
+          redirect: 'error',
+        });
+        if (!res.ok)
+          throw new Error(
+            'Request unavailable or expired. Check the code and the main PC.'
+          );
+        return res.json();
+      }
+      let busy = false,
+        pending,
+        stream,
+        frame;
+      function stopCamera() {
+        clearTimeout(frame);
+        stream?.getTracks().forEach((track) => track.stop());
+        stream = null;
+        el('video').srcObject = null;
+        el('camera').hidden = true;
+        el('scan-label').textContent = 'Scan QR code';
+        el('scan-icon').setAttribute('href', '#finder');
+        el('scan').setAttribute('aria-pressed', 'false');
+      }
+      async function run(fn) {
+        if (busy) return;
+        busy = true;
+        document.querySelectorAll('button').forEach((b) => (b.disabled = true));
+        notice('');
+        try {
+          await fn();
+        } catch (e) {
+          stopCamera();
+          notice(
+            e.name === 'NotAllowedError'
+              ? 'Cancelled or blocked. Check your browser permissions and try again.'
+              : e.message,
+            'error'
+          );
+        } finally {
+          busy = false;
+          document
+            .querySelectorAll('button')
+            .forEach((b) => (b.disabled = false));
+        }
+      }
+      async function home() {
+        const data = await api('page');
+        if (
+          !window.PublicKeyCredential?.parseCreationOptionsFromJSON ||
+          !PublicKeyCredential.parseRequestOptionsFromJSON
+        )
+          throw new Error(
+            'Open this secure page directly in a current passkey-capable browser.'
+          );
+        fingerprint('vault', data.vault);
+        el('copy').hidden = !navigator.clipboard?.writeText;
+        el('primary').textContent = 'Owner ' + data.ownerId;
+        if (!data.setup) scannedCode = undefined;
+        show(data.setup ? 'setup' : 'home');
+      }
+      let copiedTimer;
+      el('copy').onclick = () =>
+        run(async () => {
+          clearTimeout(copiedTimer);
+          el('copy').removeAttribute('data-copied');
+          try {
+            await navigator.clipboard.writeText(el('vault').textContent);
+            el('copy').toggleAttribute('data-copied', true);
+            copiedTimer = setTimeout(
+              () => el('copy').removeAttribute('data-copied'),
+              2500
+            );
+            notice('Vault fingerprint copied.', 'success');
+          } catch {
+            notice('Select the fingerprint to copy it manually.', 'error');
+          }
+        });
+      function outcome(state, title, detail) {
+        el('done').dataset.state = state;
+        el('outcome').setAttribute(
+          'href',
+          state === 'approved'
+            ? '#check'
+            : state === 'denied'
+              ? '#cross'
+              : '#alert'
+        );
+        el('result').textContent = title;
+        el('detail').textContent = detail;
+        notice('');
+        show('done');
+      }
+      el('enroll').onsubmit = (e) => {
+        e.preventDefault();
+        run(async () => {
+          const code = scannedCode ?? el('setup-code').value;
+          scannedCode = undefined;
+          el('setup-code').value = '';
+          let options;
+          try {
+            options = await api('register', { code });
+          } catch (error) {
+            setupForm();
+            throw error;
+          }
+          let key;
+          try {
+            key = await navigator.credentials.create({
+              publicKey:
+                PublicKeyCredential.parseCreationOptionsFromJSON(options),
+            });
+          } catch {
+            throw new Error(
+              'Setup cancelled or blocked. Restart pair serve with --setup on the main PC for a fresh code, then reload this page.'
+            );
+          }
+          el('suffix').textContent = key.id.slice(-10);
+          show('confirm');
+          try {
+            await api('finish', { code, response: key.toJSON() });
+            await home();
+            notice('Passkey registered.', 'success');
+          } catch {
+            setupForm();
+            outcome(
+              'uncertain',
+              'Check your main PC',
+              'Check whether the passkey was registered. If setup failed, restart it on the main PC for a fresh QR code.'
+            );
+          } finally {
+            el('suffix').textContent = '';
+          }
+        });
+      };
+      async function review(data) {
+        stopCamera();
+        pending = await api('review', data);
+        const s = pending.summary;
+        el('name').textContent = s.name;
+        fingerprint('root', s.vault);
+        fingerprint('keys', s.fingerprint);
+        el('mode').dataset.full = String(s.mode === 'full');
+        el('mode').textContent =
+          s.mode === 'full' ? 'Full · send and receive' : 'Receive only';
+        el('scope').textContent = s.withCurrent
+          ? 'Current shared notes and settings, plus future changes'
+          : 'Future changes only';
+        el('full').checked = false;
+        el('warning').hidden = s.mode !== 'full';
+        const until = new Date(pending.expires);
+        el('expiry').dateTime = until.toISOString();
+        el('expiry').textContent = 'Expires ' + until.toLocaleTimeString();
+        el('code').value = '';
+        el('lookup').closest('details').open = false;
+        show('review');
+      }
+      el('lookup').onsubmit = (e) => {
+        e.preventDefault();
+        run(() => review({ code: el('code').value }));
+      };
+      const canvas = document.createElement('canvas');
+      const ctx = canvas.getContext('2d', { willReadFrequently: true });
+      function readQR(img, w, h) {
+        if (!w || !h) return null;
+        const scale = Math.min(1, 1400 / Math.max(w, h));
+        canvas.width = Math.floor(w * scale);
+        canvas.height = Math.floor(h * scale);
+        if (!canvas.width || !canvas.height) return null;
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        return jsQR(
+          ctx.getImageData(0, 0, canvas.width, canvas.height).data,
+          canvas.width,
+          canvas.height
+        )?.data;
+      }
+      el('choose').onclick = () => el('image').click();
+      el('image').onchange = () =>
+        run(async () => {
+          const input = el('image');
+          const file = input.files[0];
+          input.value = '';
+          if (!file) return;
+          let img;
+          try {
+            img = await createImageBitmap(file);
+          } catch {
+            throw new Error(
+              'Cannot open this image. Choose a PNG or a screenshot of the QR code.'
+            );
+          }
+          let qr;
+          try {
+            qr = readQR(img, img.width, img.height);
+          } finally {
+            img.close();
+          }
+          if (!qr)
+            throw new Error('No readable QR code found. Try a clearer image.');
+          await review({ qr });
+        });
+      el('scan').onclick = () =>
+        run(async () => {
+          if (stream) {
+            stopCamera();
+            return;
+          }
+          stream = await navigator.mediaDevices.getUserMedia({
+            audio: false,
+            video: { facingMode: { ideal: 'environment' } },
+          });
+          const v = el('video');
+          v.srcObject = stream;
+          el('camera').hidden = false;
+          el('scan-label').textContent = 'Stop camera';
+          el('scan-icon').setAttribute('href', '#stop');
+          el('scan').setAttribute('aria-pressed', 'true');
+          await v.play();
+          let failures = 0;
+          function next() {
+            if (!stream) return;
+            let qr;
+            try {
+              if (v.readyState >= 2) {
+                qr = readQR(v, v.videoWidth, v.videoHeight);
+                failures = 0;
+              }
+            } catch {
+              if (++failures >= 5) {
+                stopCamera();
+                notice(
+                  'Cannot read camera frames. Restart the camera or choose a QR image.',
+                  'error'
+                );
+                return;
+              }
+            }
+            if (qr && !busy) run(() => review({ qr }));
+            else frame = setTimeout(next, 250);
+          }
+          frame = setTimeout(next, 200);
+        });
+      window.addEventListener('pagehide', stopCamera);
+      document.addEventListener('visibilitychange', () => {
+        if (document.hidden) stopCamera();
+      });
+      async function decide(action) {
+        const confirmFull = el('full').checked;
+        if (
+          action === 'approve' &&
+          pending.summary.mode === 'full' &&
+          !confirmFull
+        )
+          throw new Error('Confirm full access before approving.');
+        const data = { id: pending.id, action, confirmFull };
+        if (action === 'approve') {
+          const key = await navigator.credentials.get({
+            publicKey: PublicKeyCredential.parseRequestOptionsFromJSON(
+              pending.options
+            ),
+          });
+          data.response = key.toJSON();
+          notice('Verifying your passkey and updating the vault…');
+        }
+        try {
+          const { state } = await api('decide', data);
+          const approved = state === 'approved';
+          outcome(
+            approved ? 'approved' : 'denied',
+            approved ? 'Device approved' : 'Request rejected',
+            approved
+              ? pending.summary.name +
+                  ' can now verify the signed registration and sync.'
+              : 'No device was added. If the computer is still waiting, cancel the pairing command.'
+          );
+        } catch {
+          outcome(
+            'uncertain',
+            'Check the main PC',
+            'The result could not be confirmed. Check the device list before trying again.'
+          );
+        }
+        pending = null;
+      }
+      el('approve').onclick = () => run(() => decide('approve'));
+      el('deny').onclick = () => run(() => decide('deny'));
+      el('back').onclick = () => run(home);
+      run(home);
+    </script>
+  </body>
+</html>

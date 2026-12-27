@@ -84,7 +84,7 @@ Usage:
 Usage: kyoten [--home <dir>] [--no-add-dir] [<agent>] [agent args…]
        kyoten [--home <dir>] <command> [options]
 
-kyoten 0.3.8 — start a coding agent in your kyoten workspace (the home)
+kyoten 0.4.0 — start a coding agent in your kyoten workspace (the home)
 
 Agents (the first word, default claude; --<agent> works too)
   claude    Claude Code
@@ -442,6 +442,10 @@ Commands
        [--bootstrap] [--repo-allowlist <list>] [--new-device] [--force]
        [--root-key <b64> | --root-fingerprint <16-hex> | --trust-vault-root]
   status [--json]
+  pair serve --origin <https://pc.tailnet.ts.net> [--port <8734>] [--setup]
+  pair --vault <url> [--name <name>] [--mode receive|full] [--with-current]
+       [--root-fingerprint <16-hex> [--owner-id <id>] | --via <trusted-origin>]
+  pair reset --yes     Forget the local approval passkey
   mode <full|receive|off>
   push [--dry-run] [--yes] [--json]
   pull [--dry-run] [--json]
