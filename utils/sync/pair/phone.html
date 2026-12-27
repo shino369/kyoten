@@ -666,6 +666,23 @@
           padding: 10px;
         }
       }
+      /* Leave room for wrapped permissions and fingerprints on short phones. */
+      @media (max-width: 359px) and (max-height: 680px) {
+        main:has(#review:not([hidden])) header {
+          display: flex;
+          align-items: center;
+          gap: 8px;
+          height: calc(64px + env(safe-area-inset-top));
+          padding-block: env(safe-area-inset-top) 19px;
+          background:
+            linear-gradient(90deg, #1b153e 70%, transparent 84%),
+            url('/window.webp') right top / auto 100% no-repeat #1b153e;
+        }
+        #review dd + dt {
+          margin-top: 5px;
+          padding-top: 5px;
+        }
+      }
     </style>
   </head>
   <body>
