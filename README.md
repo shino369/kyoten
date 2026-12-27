@@ -1,6 +1,6 @@
 # Kyoten
 
-![Kyoten](./docs/images/kyoten-logo.png)
+![Kyoten · E-chan leads her friends up the platform steps at dusk](./docs/images/kyoten-platform.webp)
 
 > **Your personal home base for AI coding agents** — one shared workspace for programming, documentation, research, translation, and generative-AI work. ✨
 

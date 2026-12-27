@@ -1,6 +1,6 @@
 # Kyoten
 
-![Kyoten](./docs/images/kyoten-logo.png)
+![Kyoten · 夕暮れの駅で仲間を先導するエーちゃん](./docs/images/kyoten-platform.webp)
 
 > **AI コーディングエージェントのための個人用ホームベース** — プログラミング、ドキュメント作成、リサーチ、翻訳、生成 AI 作業を 1 つの共有ワークスペースに集約します。✨
 

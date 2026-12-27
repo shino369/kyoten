@@ -1,6 +1,6 @@
 # Kyoten
 
-![Kyoten](./docs/images/kyoten-logo.png)
+![Kyoten · 黃昏時分，E-chan 帶著夥伴走上月台](./docs/images/kyoten-platform.webp)
 
 > **專屬於你的 AI 程式開發代理據點**——涵蓋程式設計、文件撰寫、研究、翻譯與生成式 AI 工作的共用工作區。✨
 
