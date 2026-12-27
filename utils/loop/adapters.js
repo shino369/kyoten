@@ -600,6 +600,29 @@ function spawnWithSettings(command, spawn) {
   }
 }
 
+/** @param {AgentName} agent @param {NodeJS.ProcessEnv} env @returns {NodeJS.ProcessEnv} */
+export function agentChildEnv(agent, env) {
+  const keepKyotenAgent =
+    (agent === 'agy' && env.KYOTEN_AGENT === 'agy') ||
+    (agent === 'claude' && env.KYOTEN_AGENT === 'dscc');
+  return {
+    ...Object.fromEntries(
+      Object.entries(env).filter(([name]) => {
+        const key = name.toUpperCase();
+        return (
+          !HARNESS_SESSION_VARS.includes(key) &&
+          key !== 'CLAUDECODE' &&
+          key !== CALLER_HARNESS_ENV &&
+          key !== EXTRACT_ENV.toUpperCase() &&
+          (keepKyotenAgent || key !== 'KYOTEN_AGENT')
+        );
+      })
+    ),
+    [EXTRACT_ENV]: '1',
+    [CALLER_HARNESS_ENV]: agent,
+  };
+}
+
 /**
  * Run one headless agent turn with the prompt on stdin. The child gets the
  * caller's env without the harness session ids: a child that inherited them
@@ -632,22 +655,7 @@ export function runAgent({
       ? `${JSON.stringify({ event: 'user', message: { content: prompt } })}\n`
       : prompt;
   const started = now();
-  const keepKyotenAgent =
-    (command.agent === 'agy' && env.KYOTEN_AGENT === 'agy') ||
-    (command.agent === 'claude' && env.KYOTEN_AGENT === 'dscc');
-  const childEnv = {
-    ...Object.fromEntries(
-      Object.entries(env).filter(
-        ([key]) =>
-          !HARNESS_SESSION_VARS.includes(key) &&
-          key !== 'CLAUDECODE' &&
-          key !== CALLER_HARNESS_ENV &&
-          (keepKyotenAgent || key !== 'KYOTEN_AGENT')
-      )
-    ),
-    [EXTRACT_ENV]: '1',
-    [CALLER_HARNESS_ENV]: command.agent,
-  };
+  const childEnv = agentChildEnv(command.agent, env);
   const result = spawnWithSettings(command, (args) =>
     spawn(command.bin, args, {
       cwd,

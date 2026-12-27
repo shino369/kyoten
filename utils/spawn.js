@@ -92,14 +92,15 @@ export function quoteCmdArg(arg) {
 }
 
 /**
- * The command to actually spawn for `bin args` on this platform.
+ * Native programs receive the caller's original argv directly. Only batch
+ * launchers produce a command line for cmd.exe, with every word checked here.
  *
  * @param {string} bin
  * @param {string[]} args
  * @param {Partial<LookupDeps>} [deps]
- * @returns {{ bin: string, args: string[], options: { windowsVerbatimArguments?: boolean } }}
+ * @returns {{ file: string } | { shimArgs: string[] }}
  */
-export function resolveCommand(
+export function resolveLauncher(
   bin,
   args,
   {
@@ -108,13 +109,25 @@ export function resolveCommand(
     isExecutable: canRun = isExecutable,
   } = {}
 ) {
-  if (platform !== 'win32') return { bin, args, options: {} };
+  if (platform !== 'win32') return { file: bin };
   const file = which(bin, { env, platform, isExecutable: canRun }) ?? bin;
-  if (!/\.(cmd|bat)$/i.test(file)) return { bin: file, args, options: {} };
+  if (!/\.(cmd|bat)$/i.test(file)) return { file };
   const line = [file, ...args].map(quoteCmdArg).join(' ');
+  return { shimArgs: ['/d', '/s', '/c', `"${line}"`] };
+}
+
+/**
+ * @param {string} bin
+ * @param {string[]} args
+ * @param {Partial<LookupDeps>} [deps]
+ * @returns {{ bin: string, args: string[], options: { windowsVerbatimArguments?: boolean } }}
+ */
+export function resolveCommand(bin, args, deps = {}) {
+  const launcher = resolveLauncher(bin, args, deps);
+  if ('file' in launcher) return { bin: launcher.file, args, options: {} };
   return {
-    bin: env.ComSpec ?? 'cmd.exe',
-    args: ['/d', '/s', '/c', `"${line}"`],
+    bin: (deps.env ?? process.env).ComSpec ?? 'cmd.exe',
+    args: launcher.shimArgs,
     options: { windowsVerbatimArguments: true },
   };
 }
