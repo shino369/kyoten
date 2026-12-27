@@ -1,11 +1,11 @@
 # Kyoten
 
-![Kyoten](./docs/images/kyoten-logo.png)
+![Kyoten · 夕暮れの駅で仲間を先導するエーちゃん](./docs/images/kyoten-platform.webp)
 
 > **AI コーディングエージェントのための個人用ホームベース** — プログラミング、ドキュメント作成、リサーチ、翻訳、生成 AI 作業を 1 つの共有ワークスペースに集約します。✨
 
 [![Test CI](https://github.com/shino369/kyoten/actions/workflows/test.yml/badge.svg)](https://github.com/shino369/kyoten/actions/workflows/test.yml)
-[![License: ISC](https://img.shields.io/badge/License-ISC-blue.svg)](./LICENSE)
+[![Code · ISC](https://img.shields.io/badge/Code-ISC-blue.svg)](./LICENSE)
 
 🌐 [English](./README.md) · **日本語** · [繁體中文](./README.zh-TW.md)
 
@@ -453,4 +453,6 @@ MCP サーバー設定にはマシン固有のパスや認証情報が含まれ�
 
 ## 📄 ライセンス
 
-このリポジトリのオリジナルコンテンツは [ISC](./LICENSE) ライセンスのもとで公開されています。外部スキルはこのリポジトリには含まれておらず、インストール後も元のアップストリームライセンスが適用されます。
+Kyoten のソフトウェアとドキュメントの本文には [ISC ライセンス](./LICENSE)が適用されます。外部スキルはそれぞれのライセンスに基づいて別途配布されます。
+
+**キャラクターイラスト**には[個別の利用条件](./LICENSE)があります。DeepSeek-chan は、上善无形が創作したクジラの女の子を ZipZipPipe がアレンジしたキャラクターです。Kyoten で描き直した DeepSeek-chan にも [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/) が適用されます。ほかのキャラクターの原案は ZipZipPipe によるものです。エーちゃんは ZipZipPipe の Gemini-chan をもとに shino369 がリデザインし、その独自の創作部分に関するすべての権利を shino369 が留保します。

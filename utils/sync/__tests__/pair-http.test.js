@@ -65,8 +65,26 @@ test('loopback HTTP strictly gates the mobile API, limits payloads and never rel
         'cache-control': 'no-store',
         'x-frame-options': 'DENY',
         'cross-origin-resource-policy': 'same-origin',
+        'content-security-policy': expect.stringContaining("img-src 'self';"),
       },
     });
+    const get = { method: 'GET', body: '' };
+    expect(await send(port, '/window.webp', get)).toMatchObject({
+      code: 200,
+      headers: {
+        'content-type': 'image/webp',
+        'cross-origin-resource-policy': 'same-origin',
+        'cache-control': 'no-store',
+      },
+    });
+    expect(
+      await send(port, '/window.webp', {
+        ...get,
+        headers: { host: 'elsewhere.test' },
+      })
+    ).toMatchObject({ code: 403 });
+    expect(await send(port, '/window.webp')).toMatchObject({ code: 403 });
+    expect(await send(port, '/worker.js', get)).toMatchObject({ code: 403 });
     for (const headers of [
       { origin: 'https://elsewhere.example.ts.net' },
       { origin: '' },

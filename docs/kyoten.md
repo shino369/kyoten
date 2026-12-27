@@ -437,6 +437,10 @@ overwrites:
 - `config.json` and `dscc.env` are copied only where none exists; otherwise the current one is kept
   and kyoten says so. A `home` in the backup's config that names another folder is left out.
 
+## License
+
+The ISC license covers Kyoten’s software and documentation text. The E-chan illustration bundled with the pairing page has separate terms. See the package’s `LICENSE` file for [artwork credits and usage terms](https://github.com/shino369/kyoten/blob/main/LICENSE).
+
 ## Developing kyoten
 
 The code is in `utils/kyoten/` of the kyoten repository (https://github.com/shino369/kyoten).

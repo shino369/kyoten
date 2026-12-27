@@ -1,5 +1,6 @@
 import { createServer } from 'node:http';
 import { randomBytes } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 
 /** @typedef {(route:string,body:any)=>Promise<any>} Call
  * @typedef {{origin:string,port:number,html:string,scanner?:string,call:Call}} Listener */
@@ -9,6 +10,7 @@ const device = new Set(['info', 'request', 'prove', 'status']);
 /** @param {Listener} options */
 export function listenPairing({ origin, port, html, scanner, call }) {
   const { host } = new URL(origin);
+  const artwork = readFileSync(new URL('./window.webp', import.meta.url));
   const server = createServer(
     { maxHeaderSize: 8192, requestTimeout: 15000, headersTimeout: 10000 },
     async (req, res) => {
@@ -30,7 +32,7 @@ export function listenPairing({ origin, port, html, scanner, call }) {
         const nonce = randomBytes(20).toString('base64');
         res.setHeader(
           'Content-Security-Policy',
-          "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; connect-src 'self'; script-src 'nonce-" +
+          "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; connect-src 'self'; img-src 'self'; script-src 'nonce-" +
             nonce +
             "'; style-src 'nonce-" +
             nonce +
@@ -38,6 +40,11 @@ export function listenPairing({ origin, port, html, scanner, call }) {
         );
         res.setHeader('Content-Type', 'text/html; charset=utf-8');
         res.end(html.replaceAll('NONCE_VALUE', nonce));
+        return;
+      }
+      if (req.method === 'GET' && req.url === '/window.webp') {
+        res.setHeader('Content-Type', 'image/webp');
+        res.end(artwork);
         return;
       }
       if (req.method === 'GET' && req.url === '/scanner.js' && scanner) {
