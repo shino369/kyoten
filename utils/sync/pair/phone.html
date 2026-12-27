@@ -17,61 +17,65 @@
         font:
           16px/1.48 system-ui,
           sans-serif;
-        --page: #edf4f3;
-        --wash: #c5eae1;
-        --paper: #fff;
-        --ink: #112f35;
-        --muted: #496469;
-        --line: #dbe6e5;
-        --tint: #f1f7f6;
-        --mint: #e0f5ed;
-        --accent: #006d60;
-        --button: #007467;
+        --page: #f3effb;
+        --wash: #ffe1f0;
+        --paper: #fffdff;
+        --ink: #26213f;
+        --muted: #625c79;
+        --line: #e4dff0;
+        --tint: #f3f0fd;
+        --accent-soft: #f1eafe;
+        --accent: #6043ad;
+        --button: #6148c7;
+        --button-end: #8044b8;
+        --press: #493497;
         --alert: #8b4a08;
         --warning: #fff3da;
-        --error: #ae302e;
-        --error-bg: #fff0ee;
-        --shine: #8ee6ce;
+        --error: #aa315f;
+        --error-bg: #fff0f6;
+        --tag: #a23b70;
+        --cta: #fff;
+        --shadow: #2d174217;
         color: var(--ink);
         background: var(--page);
       }
       @media (prefers-color-scheme: dark) {
         :root {
-          --page: #0b171b;
-          --wash: #103731;
-          --paper: #122329;
-          --ink: #f0faf7;
-          --muted: #b2c9c9;
-          --line: #30464b;
-          --tint: #1b3137;
-          --mint: #133e37;
-          --accent: #72e3c6;
-          --button: #72e3c6;
+          --page: #131126;
+          --wash: #341c41;
+          --paper: #1f1c35;
+          --ink: #fff9ff;
+          --muted: #c4bbdb;
+          --tint: #2c2849;
+          --line: #403758;
+          --accent-soft: #352953;
+          --accent: #cebaff;
+          --button: #bfadff;
+          --button-end: #eca8e1;
+          --press: #ffdef6;
+          --cta: #20162e;
           --alert: #ffd18b;
           --warning: #43301e;
-          --error: #ffa9a6;
-          --error-bg: #41262a;
-          --shine: #51ad9d;
+          --error: #ffabcb;
+          --error-bg: #461e38;
+          --tag: #f5a5d7;
+          --shadow: #0c092880;
         }
       }
       body {
         margin: 0;
         min-height: 100svh;
-        padding: max(20px, env(safe-area-inset-top))
-          max(16px, env(safe-area-inset-right))
-          max(24px, env(safe-area-inset-bottom))
-          max(16px, env(safe-area-inset-left));
-        background: radial-gradient(
-          ellipse 400px 350px at 50% 0,
-          var(--wash),
-          transparent
-        );
+        padding: 0 0 max(env(safe-area-inset-bottom), 16px);
+        background:
+          radial-gradient(ellipse at 85% 4%, var(--wash), transparent 60%),
+          radial-gradient(ellipse at 0 100%, #b49aff29, transparent 65%),
+          var(--page);
       }
       main {
-        max-width: 434px;
+        max-width: 470px;
         margin: auto;
+        padding-bottom: 6px;
       }
-      header,
       .brand,
       footer,
       button,
@@ -84,25 +88,34 @@
         gap: 9px;
       }
       header {
-        justify-content: space-between;
-        margin: 0 5px 19px;
-      }
-      .brand {
-        font-size: 22px;
-        font-weight: 750;
-        letter-spacing: -0.05em;
-      }
-      .brand svg {
-        background: #006d60;
+        background:
+          linear-gradient(110deg, #150f3ccc 0%, #18123a61 32%, transparent 58%),
+          url('/window.webp') center top / cover no-repeat #211742;
+        height: clamp(190px, 57vw, 268px);
+        padding: max(22px, env(safe-area-inset-top))
+          max(24px, env(safe-area-inset-right)) 0
+          max(24px, env(safe-area-inset-left));
         color: white;
-        width: 34px;
-        height: 34px;
-        padding: 6px;
-        border-radius: 11px;
       }
       header small {
-        color: var(--accent);
-        font-weight: 650;
+        display: block;
+        font-size: 13px;
+        color: #f8e6ff;
+        margin: 2px 0 0 2px;
+        font-weight: 550;
+      }
+      .brand {
+        font-size: 26px;
+        font-weight: 780;
+        line-height: 1.12;
+        letter-spacing: -0.05em;
+        gap: 7px;
+      }
+      .brand svg {
+        width: 27px;
+        height: 28px;
+        stroke: none;
+        fill: #ffbde9;
       }
       .icon {
         width: 20px;
@@ -121,20 +134,20 @@
         overflow: hidden;
       }
       article {
-        padding: clamp(16px, 5.6vw, 28px);
+        position: relative;
+        margin: -26px 10px 0;
+        border-radius: 26px;
+        padding: clamp(20px, 5.9vw, 26px);
         background: var(--paper);
         border: 1px solid var(--line);
-        border-radius: 26px;
-        box-shadow:
-          0 14px 44px -14px #073d4220,
-          0 2px 4px #083d4005;
+        box-shadow: 0 14px 44px -12px var(--shadow);
         overflow-wrap: anywhere;
       }
       footer {
         justify-content: center;
-        margin: 18px 6px 0;
+        margin: 16px 6px 0;
         color: var(--muted);
-        font-size: 13px;
+        font-size: 12.5px;
         overflow-wrap: anywhere;
       }
       footer .icon,
@@ -151,10 +164,10 @@
         margin: 0;
       }
       h1 {
-        font-size: clamp(25px, 7vw, 30px);
+        font-size: clamp(25px, 7.3vw, 32px);
         line-height: 1.18;
-        font-weight: 740;
-        letter-spacing: -0.04em;
+        font-weight: 780;
+        letter-spacing: -0.038em;
         text-wrap: balance;
       }
       h1:focus {
@@ -163,40 +176,27 @@
       p {
         font-size: 15px;
         color: var(--muted);
-        margin-top: 10px;
+        margin-top: 9px;
         text-wrap: pretty;
       }
       strong {
         color: var(--ink);
       }
       .intro {
-        text-align: center;
-        margin-bottom: 20px;
-      }
-      .intro p {
-        margin-inline: auto;
-        max-width: 34ch;
-      }
-      .hero {
-        display: block;
-        margin: 0 auto 14px;
-        width: 196px;
-        max-width: 100%;
-        height: 114px;
-        color: var(--accent);
+        margin-bottom: 16px;
       }
       .eyebrow {
-        font-size: 12px;
+        font-size: 11.5px;
         font-weight: 700;
-        letter-spacing: 0.09em;
+        letter-spacing: 0.105em;
         text-transform: uppercase;
-        color: var(--accent);
+        color: var(--tag);
         margin: 0 0 7px;
       }
       button,
       input {
         font: inherit;
-        border-radius: 14px;
+        border-radius: 16px;
         min-height: 50px;
         width: 100%;
         min-width: 0;
@@ -204,11 +204,14 @@
       button {
         justify-content: center;
         cursor: pointer;
-        font-weight: 650;
-        color: var(--paper);
-        background: var(--button);
+        font-weight: 680;
+        color: var(--cta);
+        background: linear-gradient(105deg, var(--button), var(--button-end));
         border: 1px solid transparent;
         padding: 12px;
+      }
+      button:not(.secondary, .deny, .plain) {
+        box-shadow: 0 6px 14px -5px #673b9a4d;
       }
       button:not(:first-child) {
         margin-top: 12px;
@@ -223,13 +226,13 @@
         color: var(--accent);
         background: transparent;
       }
-      .secondary {
-        border-color: var(--line);
+      .secondary,
+      .deny {
+        background: var(--paper);
+        border: 1.5px solid var(--line);
       }
       .deny {
         color: var(--error);
-        background: transparent;
-        border-color: var(--line);
       }
       button:active:not(:disabled) {
         filter: brightness(0.9);
@@ -275,14 +278,15 @@
       }
       details {
         border-top: 1px solid var(--line);
-        margin: 18px 0 -10px;
-        padding-top: 6px;
+        margin: 16px 0 -10px;
+        padding-top: 4px;
       }
       details[open] {
         padding-bottom: 10px;
       }
       summary {
         list-style: none;
+        font-weight: 550;
         cursor: pointer;
         min-height: 48px;
       }
@@ -315,9 +319,10 @@
       }
       .panel {
         background: var(--tint);
-        padding: 16px;
-        border-radius: 16px;
-        margin: 18px 0;
+        padding: 15px 16px;
+        border-radius: 17px;
+        margin: 16px 0;
+        border: 1px solid var(--line);
       }
       .panel small,
       dt {
@@ -329,13 +334,16 @@
       }
       #vault {
         font-size: clamp(17px, 4.9vw, 21px);
-        margin: 5px 0;
+        margin: 6px 0;
+        letter-spacing: -0.015em;
       }
       #primary {
         font-size: 12px;
         font-weight: 450;
       }
       #identity {
+        background:
+          linear-gradient(125deg, var(--tint) 40%, #efaad31a), var(--paper);
         display: flex;
         align-items: center;
         justify-content: space-between;
@@ -356,11 +364,11 @@
         display: none;
       }
       #copy[data-copied] {
-        background: var(--mint);
+        background: var(--accent-soft);
         border-color: var(--accent);
       }
       #scan[aria-pressed='true'] {
-        background: var(--ink);
+        background: var(--press);
       }
       #camera {
         position: relative;
@@ -370,7 +378,7 @@
         display: block;
         width: 100%;
         max-height: 46svh;
-        background: #102931;
+        background: #191630;
         border-radius: 16px;
         object-fit: contain;
       }
@@ -382,7 +390,7 @@
         transform: translate(-50%, -50%);
         max-height: 85%;
         color: white;
-        filter: drop-shadow(0 1px 4px #15282860);
+        filter: drop-shadow(0 1px 4px #19163060);
       }
       #home:has(#camera:not([hidden])) .intro,
       #home:has(#camera:not([hidden])) #identity {
@@ -391,7 +399,7 @@
       .line {
         justify-content: space-between;
         flex-wrap: wrap;
-        margin: 0 0 18px;
+        margin: 0 0 16px;
       }
       .badge {
         display: inline-flex;
@@ -401,7 +409,7 @@
         font-weight: 650;
         border-radius: 99px;
         color: var(--accent);
-        background: var(--mint);
+        background: var(--accent-soft);
       }
       #mode[data-full='true'] {
         color: var(--alert);
@@ -457,7 +465,6 @@
       #review .panel {
         margin-bottom: 20px;
       }
-      #confirm,
       #done {
         text-align: center;
         padding-top: 10px;
@@ -470,14 +477,15 @@
         user-select: all;
       }
       #confirm .panel {
-        margin: 22px 0 16px;
+        margin: 20px 0;
+        text-align: center;
       }
       #result-icon {
-        margin: 0 auto 26px;
+        margin: 10px auto 26px;
         display: grid;
         place-items: center;
         color: var(--accent);
-        background: var(--mint);
+        background: var(--accent-soft);
         width: 76px;
         height: 76px;
         border-radius: 50%;
@@ -511,8 +519,17 @@
         border-radius: 14px;
       }
       #notice[data-kind='success'] {
-        background: var(--mint);
+        background: none;
+        padding: 0;
+        margin: 17px 0 -3px;
         color: var(--accent);
+        font-size: 13px;
+        font-weight: 600;
+      }
+      #notice[data-kind='success']::before {
+        content: '✦';
+        margin-right: 6px;
+        color: var(--tag);
       }
       #notice[data-kind='error'] {
         color: var(--error);
@@ -525,33 +542,128 @@
         outline: 3px solid var(--accent);
         outline-offset: 3px;
       }
-      @media (max-width: 359px) {
+      main:has(#review:not([hidden])) header {
+        height: clamp(147px, 42vw, 197px);
+      }
+      main:has(#camera:not([hidden])) header {
+        height: max(110px, calc(85px + env(safe-area-inset-top)));
+        background-position: center 14%;
+        padding-top: max(15px, env(safe-area-inset-top));
+      }
+      @media (min-width: 501px) {
         body {
-          padding-inline: 10px;
+          padding-top: 28px;
+        }
+        main {
+          max-width: 434px;
+        }
+        header {
+          height: 240px;
+          border-radius: 28px 28px 0 0;
         }
         article {
+          margin-inline: 0;
+        }
+      }
+      @media (max-width: 359px), (max-height: 720px) {
+        header {
+          height: 162px;
+          padding: max(14px, env(safe-area-inset-top)) 17px 0;
+        }
+        .brand {
+          font-size: 22px;
+        }
+        .brand svg {
+          width: 24px;
+          height: 25px;
+        }
+        article {
+          margin: -19px 7px 0;
+          border-radius: 20px;
           padding: 16px;
         }
-        .panel {
-          padding: 12px;
+        h1 {
+          font-size: 24px;
         }
-        .hero {
-          height: 90px;
+        .intro {
+          margin-bottom: 13px;
         }
         p {
           font-size: 14px;
         }
-      }
-      @media (max-height: 720px) {
-        header {
-          margin-bottom: 13px;
+        .panel {
+          padding: 11px;
+          margin: 13px 0;
         }
-        .hero {
-          height: 82px;
-          margin-bottom: 10px;
+        #vault {
+          font-size: 16px;
         }
-        .intro {
-          margin-bottom: 14px;
+        #keys {
+          font-size: 13px;
+        }
+        main:has(#review:not([hidden])) header {
+          height: max(102px, calc(80px + env(safe-area-inset-top)));
+          background:
+            linear-gradient(90deg, #1b153e 0%, #1b153e 41%, transparent 66%),
+            url('/window.webp') right top / auto 100% no-repeat #1b153e;
+        }
+        .line {
+          gap: 4px;
+          margin-bottom: 9px;
+        }
+        #mode {
+          font-size: 12px;
+          padding: 4px 7px;
+        }
+        #review #expiry {
+          font-size: 11.5px;
+        }
+        #review small.inline {
+          gap: 4px;
+        }
+        #review .tile {
+          width: 42px;
+          height: 42px;
+        }
+        #review .eyebrow {
+          font-size: 10px;
+        }
+        #review .panel {
+          margin-block: 10px 12px;
+        }
+        #review h1 {
+          font-size: 22px;
+        }
+        #review p:not(.eyebrow) {
+          line-height: 1.36;
+          margin-top: 7px;
+        }
+        #review dd {
+          margin-top: 2px;
+          font-size: 14px;
+        }
+        #review dt {
+          font-size: 12px;
+        }
+        #review .warning {
+          margin-block: 9px;
+          line-height: 1.4;
+        }
+        #review #deny {
+          margin-top: 8px;
+        }
+        dd + dt {
+          padding-top: 8px;
+          margin-top: 9px;
+        }
+        .warning {
+          margin-block: 10px;
+          padding: 10px;
+          font-size: 13px;
+        }
+        button {
+          min-height: 46px;
+          padding: 10px;
         }
       }
     </style>
@@ -559,8 +671,14 @@
   <body>
     <svg class="sprite" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
       <defs>
-        <symbol id="mark" viewBox="0 0 24 24">
-          <path d="M3 10 12 3l9 7v10H3z M8 13l3 3 5-6" />
+        <symbol id="mark" viewBox="0 0 28 28">
+          <path
+            d="M11.5 3Q13.4 13 23 15Q13.4 17 11.5 27Q9.8 17 0 15Q9.8 13 11.5 3Z"
+          />
+          <path
+            fill="#ffdb98"
+            d="M22 0Q23 5 28 6Q23 7 22 12Q21 7 16 6Q21 5 22 0Z"
+          />
         </symbol>
         <symbol id="pc" viewBox="0 0 24 24">
           <rect x="3" y="4" width="18" height="13" rx="2" />
@@ -589,115 +707,6 @@
             d="M3 8V5q0-2 2-2h3m8 0h3q2 0 2 2v3M3 16v3q0 2 2 2h3m8 0h3q2 0 2-2v-3M2 12h20"
           />
         </symbol>
-        <linearGradient id="glass" x2="1" y2="1">
-          <stop stop-color="#f4fffb" />
-          <stop offset="1" stop-color="#8fe4d3" />
-        </linearGradient>
-        <linearGradient id="jade" x2=".6" y2="1">
-          <stop stop-color="#20b8a1" />
-          <stop offset="1" stop-color="#006c61" />
-        </linearGradient>
-        <symbol id="halo" viewBox="0 0 196 114">
-          <ellipse cx="97" cy="58" rx="78" ry="53" fill="var(--tint)" />
-          <ellipse cx="97" cy="58" rx="59" ry="51" fill="var(--mint)" />
-          <path
-            fill="var(--shine)"
-            d="M21 26q1 7 8 8-7 1-8 8-1-7-8-8 7-1 8-8m145 37q1 6 7 7-6 1-7 7-1-6-7-7 6-1 7-7"
-          />
-          <path
-            fill="currentColor"
-            d="M153 8q1 7 8 8-7 1-8 8-1-7-8-8 7-1 8-8"
-          />
-          <circle cx="38" cy="79" r="3" fill="currentColor" />
-          <circle cx="116" cy="10" r="2" fill="var(--shine)" />
-        </symbol>
-        <symbol id="computer" viewBox="0 0 196 114">
-          <use href="#halo" />
-          <ellipse
-            cx="99"
-            cy="96"
-            rx="70"
-            ry="6"
-            fill="#174841"
-            opacity=".12"
-          />
-          <g stroke="#124e51" stroke-width="2.4" stroke-linejoin="round">
-            <rect x="38" y="24" width="102" height="65" rx="8" fill="#20545a" />
-            <rect
-              x="43"
-              y="29"
-              width="92"
-              height="54"
-              rx="4"
-              fill="url(#glass)"
-              stroke="none"
-            />
-            <path d="M28 87h122q-2 8-11 8H39q-9 0-11-8Z" fill="#c7e4e4" />
-            <path d="M80 88h18" stroke-linecap="round" />
-          </g>
-          <g transform="rotate(8 140 67)" stroke="#10474f" stroke-width="2.5">
-            <rect x="120" y="34" width="39" height="64" rx="9" fill="#f4fffd" />
-            <path d="M134 40h10m-8 52h7" stroke-linecap="round" />
-            <path
-              stroke="#008775"
-              stroke-linejoin="round"
-              stroke-linecap="round"
-              fill="none"
-              d="M130 62v-5h5m9 0h5v5m0 8v5h-5m-9 0h-5v-5m-1-4h21"
-            />
-          </g>
-          <path
-            d="M85 37 102 43v12c0 11-6 17-17 22-11-5-17-11-17-22V43Z"
-            fill="url(#jade)"
-          />
-          <path
-            d="m77 56 6 6 10-12"
-            fill="none"
-            stroke="white"
-            stroke-width="3.6"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-          />
-        </symbol>
-        <symbol id="passkey" viewBox="0 0 196 114">
-          <use href="#halo" />
-          <ellipse
-            cx="97"
-            cy="103"
-            rx="43"
-            ry="5"
-            fill="#174841"
-            opacity=".12"
-          />
-          <path
-            d="M92 13q14 8 36 13v28q0 27-36 45-36-18-36-45V26q22-5 36-13Z"
-            fill="url(#jade)"
-            stroke="#08655f"
-            stroke-width="2.5"
-          />
-          <g
-            stroke="#edfff8"
-            stroke-linecap="round"
-            stroke-width="2.6"
-            fill="none"
-          >
-            <path
-              d="M71 50c1-22 31-28 40-9M73 60c6-8 0-15 12-21 10-5 23 2 21 17M111 51l-1 11M78 67c12-14 0-17 12-22 8-2 11 4 10 12l-3 14M85 72c7-10 8-18 7-20M93 78l1-3"
-            />
-          </g>
-          <g
-            transform="rotate(-20 127 76)"
-            stroke="#104e51"
-            stroke-width="2.6"
-            stroke-linejoin="round"
-          >
-            <path
-              fill="url(#glass)"
-              fill-rule="evenodd"
-              d="M125 68a14 14 0 1 1 0 14H98l-6-7 7-7h5v5h6v-5Zm14 3a4 4 0 1 0 0 8 4 4 0 1 0 0-8Z"
-            />
-          </g>
-        </symbol>
       </defs>
     </svg>
     <main>
@@ -710,7 +719,6 @@
       <article>
         <section id="setup" hidden>
           <div class="intro">
-            <svg class="hero" aria-hidden="true"><use href="#passkey" /></svg>
             <p class="eyebrow">Owner setup · 1 of 2</p>
             <h1>Register your passkey</h1>
             <p id="setup-manual">
@@ -739,7 +747,6 @@
         </section>
 
         <section id="confirm" hidden>
-          <svg class="hero" aria-hidden="true"><use href="#computer" /></svg>
           <p class="eyebrow">Owner setup · 2 of 2</p>
           <h1>Confirm on your PC</h1>
           <p>Compare these last 10 characters with the ones on your main PC.</p>
@@ -754,7 +761,6 @@
 
         <section id="home" hidden>
           <div class="intro">
-            <svg class="hero" aria-hidden="true"><use href="#computer" /></svg>
             <h1>Pair a computer</h1>
             <p>
               Enter the vault fingerprint on your new computer, then scan the QR

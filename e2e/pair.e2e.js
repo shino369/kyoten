@@ -96,7 +96,13 @@ test('phone passkey authorizes the scanned PC with only Git access', async ({
   /** @type {Promise<unknown>[]} */
   const joining = [];
   try {
+    const artwork = page.waitForResponse(origin + '/window.webp');
     await page.goto(origin);
+    expect((await artwork).ok()).toBe(true);
+    await expect(page.locator('header')).toHaveCSS(
+      'background-image',
+      /window\.webp/
+    );
     await expect(page.locator('#setup-code')).toBeVisible();
     await capture('manual');
     const setupURL = origin + '/#setup=' + setupCode;
@@ -315,6 +321,8 @@ test('phone passkey authorizes the scanned PC with only Git access', async ({
     await expect(page.locator('#full')).not.toBeChecked();
     await page.setViewportSize({ width: 320, height: 640 });
     await expect(page.locator('body')).toHaveJSProperty('scrollWidth', 320);
+    await expect(page.locator('#approve')).toBeInViewport({ ratio: 0.99 });
+    await expect(page.locator('#deny')).toBeInViewport({ ratio: 0.99 });
     await capture('compact');
     await page.setViewportSize({ width: 390, height: 844 });
     await page.emulateMedia({ colorScheme: 'dark' });
