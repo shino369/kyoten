@@ -351,6 +351,14 @@
         background: var(--paper);
         border-color: var(--line);
       }
+      #copy:not([data-copied]) #copied,
+      #copy[data-copied] .icon:first-child {
+        display: none;
+      }
+      #copy[data-copied] {
+        background: var(--mint);
+        border-color: var(--accent);
+      }
       #scan[aria-pressed='true'] {
         background: var(--ink);
       }
@@ -770,6 +778,9 @@
                 <rect x="8" y="8" width="12" height="13" rx="2" />
                 <path d="M15 5V4a1 1 0 0 0-1-1H5q-2 0-2 2v10q0 2 2 2" />
               </svg>
+              <svg class="icon" id="copied" aria-hidden="true">
+                <use href="#check" />
+              </svg>
             </button>
           </div>
           <div id="camera" hidden>
@@ -853,7 +864,7 @@
             ></span>
             <div>
               <p class="eyebrow">Review request</p>
-              <h1 id="name" dir="auto"></h1>
+              <h1 id="name" dir="auto" aria-describedby="mode expiry"></h1>
             </div>
           </div>
           <p>
@@ -1021,10 +1032,18 @@
         if (!data.setup) scannedCode = undefined;
         show(data.setup ? 'setup' : 'home');
       }
+      let copiedTimer;
       el('copy').onclick = () =>
         run(async () => {
+          clearTimeout(copiedTimer);
+          el('copy').removeAttribute('data-copied');
           try {
             await navigator.clipboard.writeText(el('vault').textContent);
+            el('copy').toggleAttribute('data-copied', true);
+            copiedTimer = setTimeout(
+              () => el('copy').removeAttribute('data-copied'),
+              2500
+            );
             notice('Vault fingerprint copied.', 'success');
           } catch {
             notice('Select the fingerprint to copy it manually.', 'error');

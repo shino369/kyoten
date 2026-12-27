@@ -160,6 +160,11 @@ test('phone passkey authorizes the scanned PC with only Git access', async ({
     await page.setViewportSize({ width: 320, height: 640 });
     await expect(page.locator('body')).toHaveJSProperty('scrollWidth', 320);
     await page.emulateMedia({ colorScheme: 'dark' });
+    await page.locator('summary').click();
+    await page.evaluate(() => /** @type {any} */ (globalThis).scrollTo(0, 0));
+    await page.locator('#copy').click();
+    await expect(page.locator('#copied')).toBeInViewport();
+    await page.locator('summary').click();
     await capture('home-small');
     await page.setViewportSize({ width: 390, height: 844 });
     await page.emulateMedia({ colorScheme: 'light' });
@@ -250,6 +255,10 @@ test('phone passkey authorizes the scanned PC with only Git access', async ({
     await expect(page.locator('#name')).toHaveText('Office');
     await expect(page.locator('#scope')).toContainText('Current');
     await expect(page.locator('#mode')).toContainText('Receive only');
+    await expect(page.locator('#name')).toBeFocused();
+    await expect(page.locator('#name')).toHaveAccessibleDescription(
+      /Receive only.*Expires/
+    );
     await expect(page.locator('#warning')).toBeHidden();
     await expect(page.locator('#root')).toHaveText(init.rootFingerprint);
     await expect(page.locator('#keys')).toHaveText(/^[a-f0-9]{24}$/);
@@ -270,28 +279,30 @@ test('phone passkey authorizes the scanned PC with only Git access', async ({
     await page.locator('#back').click();
     const second = path.join(tmp, 'second');
     let code = '';
-    const denied = runPair(
-      [
-        '--via',
-        origin,
-        '--vault',
-        vault,
-        '--mode',
-        'full',
-        '--name',
-        'Personal',
-      ],
-      {
-        rootDir: second,
-        signal: cancel.signal,
-        out(line) {
-          if (line.startsWith('Enter ')) code = line.split(' ')[1];
-        },
-      }
-    ).then(
-      () => '',
-      (error) => String(error)
-    );
+    const direct = () =>
+      runPair(
+        [
+          '--via',
+          origin,
+          '--vault',
+          vault,
+          '--mode',
+          'full',
+          '--name',
+          'Personal',
+        ],
+        {
+          rootDir: second,
+          signal: cancel.signal,
+          out(line) {
+            if (line.startsWith('Enter ')) code = line.split(' ')[1];
+          },
+        }
+      ).then(
+        () => '',
+        (error) => String(error)
+      );
+    const denied = direct();
     joining.push(denied);
     await expect.poll(() => code).toMatch(/^[A-F0-9]{8}$/);
     await page.locator('summary').click();
@@ -319,6 +330,38 @@ test('phone passkey authorizes the scanned PC with only Git access', async ({
     expect(syncStatus(home).devices).toHaveLength(2);
     expect(syncStatus(second).config?.mode).toBe('off');
 
+    // Drop a response after the real server processes it. The phone must
+    // never present a network error as a failed or a successful approval.
+    const loseResponse = async (
+      /** @type {import('@playwright/test').Route} */ route
+    ) => {
+      const response = await route.fetch();
+      expect(response.ok()).toBe(true);
+      await route.abort();
+    };
+    await page.locator('#back').click();
+    code = '';
+    const lost = direct();
+    joining.push(lost);
+    await expect.poll(() => code).toMatch(/^[A-F0-9]{8}$/);
+    await page.locator('summary').click();
+    await page.locator('#code').fill(code);
+    await page.locator('#lookup button').click();
+    await page.locator('#full').check();
+    await page.route('**/api/decide', loseResponse, { times: 1 });
+    await page.locator('#approve').click();
+    await expect(page.locator('#done')).toHaveAttribute(
+      'data-state',
+      'uncertain',
+      { timeout: 30000 }
+    );
+    await expect(page.locator('#detail')).toContainText(
+      'Check the device list'
+    );
+    await capture('uncertain');
+    expect(await lost).toBe('');
+    expect(syncStatus(second).config?.mode).toBe('full');
+
     // A phone can reuse the open approval tab when scanning a replacement
     // setup QR. The listener has changed but the origin is the same.
     await page.locator('#back').click();
@@ -332,7 +375,15 @@ test('phone passkey authorizes the scanned PC with only Git access', async ({
     // A reload loses the scanned code. Manual fallback still works.
     await page.reload();
     await page.locator('#setup-code').fill(setupCode);
+    await page.route('**/api/finish', loseResponse, { times: 1 });
     await page.locator('#create').click();
+    await expect(page.locator('#done')).toHaveAttribute(
+      'data-state',
+      'uncertain'
+    );
+    await expect(page.locator('#result')).toContainText('main PC');
+    await expect(page.locator('#suffix')).toBeEmpty();
+    await page.locator('#back').click();
     await expect(page.locator('#scan')).toBeVisible();
   } finally {
     releaseOwner();
