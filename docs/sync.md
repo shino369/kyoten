@@ -131,8 +131,9 @@ pnpm sync pair serve --origin https://main.example.ts.net:9443 --setup
    fragment. The page removes the fragment and waits for you to tap **Create passkey**.
    Keep the QR and code private. If the terminal cannot display the QR, open the same
    address manually and enter the setup code. Bookmark only the address without the code.
-4. Compare the credential suffix on the phone and main PC. Type `YES` on the PC only
-   if they match. Complete setup within five minutes. If the phone disconnects, check
+4. On **Confirm on your PC**, compare the last 10 characters of the passkey ID
+   with those on the main PC. Type `YES` on the PC only if they match.
+   Complete setup within five minutes. If the phone disconnects, check
    the main PC for `Passkey registered.` before starting over.
 5. Keep the owner command running while pairing devices. On subsequent starts use the same
    command without `--setup`. The listener binds to `127.0.0.1` on port 8734 by default.
@@ -150,6 +151,7 @@ pnpm sync pair --vault https://github.com/OWNER/kyoten-vault.git --name Office -
 ```
 
 1. Enter the 16-digit hexadecimal **vault fingerprint** displayed on the phone when prompted.
+   The phone groups digits in fours. Its copy button copies the exact value without spaces.
    This is a public identifier. You can also supply it with `--root-fingerprint`. If a
    different full device is the owner, specify the owner ID from the page with `--owner-id`.
 2. Open the local SVG link on the PC. On the phone choose **Scan QR code**, or select an

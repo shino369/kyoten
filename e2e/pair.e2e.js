@@ -63,6 +63,16 @@ test('phone passkey authorizes the scanned PC with only Git access', async ({
   pushSync(home);
   let setupCode = '';
   let terminalQR = '';
+  let ownerSuffix = '';
+  let releaseOwner = () => {};
+  const confirmed = new Promise((resolve) => {
+    releaseOwner = () => resolve(true);
+  });
+  const capture = (/** @type {string} */ screen) =>
+    page.screenshot({
+      path: test.info().outputPath('phone-' + screen + '.png'),
+      fullPage: true,
+    });
   const setup = () =>
     startOwner(home, {
       origin,
@@ -73,7 +83,11 @@ test('phone passkey authorizes the scanned PC with only Git access', async ({
         if (line.startsWith('Setup code'))
           setupCode = line.split(' ').at(-1) ?? '';
       },
-      confirm: async () => true,
+      confirm: async (suffix) => {
+        ownerSuffix = suffix;
+        await confirmed;
+        return true;
+      },
     });
   let service = await setup();
   /** @type {Promise<number>|undefined} */
@@ -84,6 +98,7 @@ test('phone passkey authorizes the scanned PC with only Git access', async ({
   try {
     await page.goto(origin);
     await expect(page.locator('#setup-code')).toBeVisible();
+    await capture('manual');
     const setupURL = origin + '/#setup=' + setupCode;
     expect(
       terminalQR === renderUnicodeCompact(setupURL, { border: 4, ecc: 'M' })
@@ -99,6 +114,8 @@ test('phone passkey authorizes the scanned PC with only Git access', async ({
       code: 'invalid-manual-code',
     });
     await expect(page.locator('#notice')).toContainText('unavailable');
+    await expect(page.locator('#notice')).toHaveAttribute('data-kind', 'error');
+    await capture('error');
     await page.goto('about:blank');
     await page.goto(setupURL);
     await expect(page.locator('#create')).toBeVisible();
@@ -108,14 +125,44 @@ test('phone passkey authorizes the scanned PC with only Git access', async ({
     expect((await page.locator('body').innerText()).includes(setupCode)).toBe(
       false
     );
+    await capture('setup');
     await page.locator('#create').click();
+    await expect.poll(() => ownerSuffix.length).toBe(10);
+    await expect(page.locator('#suffix')).toHaveText(ownerSuffix);
+    await expect(page.locator('#confirm')).toContainText('YES');
+    await expect(page.locator('#create')).toBeHidden();
+    await capture('confirm');
+    releaseOwner();
     await expect(page.locator('#scan')).toBeVisible();
+    await expect(page.locator('#notice')).toContainText('Passkey registered');
+    await expect(page.locator('#notice')).toHaveAttribute(
+      'data-kind',
+      'success'
+    );
     await expect(page.locator('#vault')).toContainText(init.rootFingerprint);
+    await expect(page.locator('#suffix')).toBeEmpty();
     await expect(page.locator('body')).toHaveJSProperty('scrollWidth', 390);
-    await page.screenshot({
-      path: test.info().outputPath('phone-home.png'),
-      fullPage: true,
+    await capture('home');
+    // The visible four-character groups must copy as one public identifier.
+    await page.evaluate(() => {
+      const browser = /** @type {any} */ (globalThis);
+      browser.navigator.clipboard.writeText = async (
+        /** @type {string} */ text
+      ) => {
+        browser.copied = text;
+      };
     });
+    await page.getByRole('button', { name: 'Copy vault fingerprint' }).click();
+    await expect(page.locator('#notice')).toContainText('copied');
+    expect(
+      await page.evaluate(() => /** @type {any} */ (globalThis).copied)
+    ).toBe(init.rootFingerprint);
+    await page.setViewportSize({ width: 320, height: 640 });
+    await expect(page.locator('body')).toHaveJSProperty('scrollWidth', 320);
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await capture('home-small');
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.emulateMedia({ colorScheme: 'light' });
     const image = path.join(memoryDir(remote), 'sync', 'pair.svg');
     result = runPair(
       [
@@ -180,9 +227,14 @@ test('phone passkey authorizes the scanned PC with only Git access', async ({
     );
     const camera = page.waitForRequest('**/api/review', { timeout: 7000 });
     await page.locator('#scan').click();
+    await expect(page.locator('#scan')).toHaveAttribute('aria-pressed', 'true');
     expect((await camera).postDataJSON().qr).toMatch(/^KYT1\./);
     await expect(page.locator('#notice')).toContainText('unavailable');
     await expect(page.locator('#video')).toBeHidden();
+    await expect(page.locator('#scan')).toHaveAttribute(
+      'aria-pressed',
+      'false'
+    );
     await page.locator('#image').setInputFiles({
       name: 'corrupt.png',
       mimeType: 'image/png',
@@ -197,13 +249,17 @@ test('phone passkey authorizes the scanned PC with only Git access', async ({
     await chooser.setFiles({ name: 'qr.png', mimeType: 'image/png', buffer });
     await expect(page.locator('#name')).toHaveText('Office');
     await expect(page.locator('#scope')).toContainText('Current');
-    await page.screenshot({
-      path: test.info().outputPath('phone-review.png'),
-      fullPage: true,
-    });
+    await expect(page.locator('#mode')).toContainText('Receive only');
+    await expect(page.locator('#warning')).toBeHidden();
+    await expect(page.locator('#root')).toHaveText(init.rootFingerprint);
+    await expect(page.locator('#keys')).toHaveText(/^[a-f0-9]{24}$/);
+    await expect(page.locator('#deny')).toBeInViewport();
+    await capture('review');
     expect(syncStatus(home).devices).toHaveLength(1);
     await page.locator('#approve').click();
     await expect(page.locator('#done')).toBeVisible({ timeout: 30000 });
+    await expect(page.locator('#done')).toContainText('Office');
+    await capture('approved');
     expect(await result).toBe(0);
     expect(loadNotes(memoryDir(remote)).notes[0].text).toBe('Short answers.');
     expect(syncStatus(remote).config?.mode).toBe('receive');
@@ -239,13 +295,26 @@ test('phone passkey authorizes the scanned PC with only Git access', async ({
     joining.push(denied);
     await expect.poll(() => code).toMatch(/^[A-F0-9]{8}$/);
     await page.locator('summary').click();
+    await capture('direct');
     await page.locator('#code').fill(code);
     await page.locator('#lookup button').click();
     await expect(page.locator('#name')).toHaveText('Personal');
+    await expect(page.locator('#mode')).toContainText('Full');
+    await expect(page.locator('#warning')).toBeVisible();
+    await expect(page.locator('#full')).not.toBeChecked();
+    await page.setViewportSize({ width: 320, height: 640 });
+    await expect(page.locator('body')).toHaveJSProperty('scrollWidth', 320);
+    await capture('compact');
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await capture('full');
     await page.locator('#approve').click();
     await expect(page.locator('#notice')).toContainText('Confirm full');
+    await expect(page.locator('#notice')).toHaveAttribute('data-kind', 'error');
+    await expect(page.locator('#deny')).toBeEnabled();
     await page.locator('#deny').click();
     await expect(page.locator('#result')).toHaveText('Request rejected');
+    await capture('denied');
     expect(await denied).toContain('denied');
     expect(syncStatus(home).devices).toHaveLength(2);
     expect(syncStatus(second).config?.mode).toBe('off');
@@ -266,6 +335,7 @@ test('phone passkey authorizes the scanned PC with only Git access', async ({
     await page.locator('#create').click();
     await expect(page.locator('#scan')).toBeVisible();
   } finally {
+    releaseOwner();
     cancel.abort();
     await Promise.allSettled(joining);
     await service.close();
