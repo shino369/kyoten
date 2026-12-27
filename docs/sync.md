@@ -150,6 +150,15 @@ you independently trust. Keep credentials in the Git credential manager.
 pnpm sync pair --vault https://github.com/OWNER/kyoten-vault.git --name Office --with-current
 ```
 
+<p align="center">
+  <img src="./images/kyoten-pair-computer.png" width="280" alt="Pair a computer screen showing the vault fingerprint and the Scan QR code button" />
+  <img src="./images/kyoten-pair-review.png" width="280" alt="Review request for Office showing receive-only access, both fingerprints and the shared memory scope" />
+</p>
+
+In this [example from a test vault](https://github.com/shino369/kyoten/releases/tag/v0.4.0),
+**Office** requests **Receive only** access to current shared notes and settings plus future
+changes. Use the fingerprints shown on your own devices.
+
 1. Enter the 16-digit hexadecimal **vault fingerprint** displayed on the phone when prompted.
    The phone groups digits in fours. Its copy button copies the exact value without spaces.
    This is a public identifier. You can also supply it with `--root-fingerprint`. If a
