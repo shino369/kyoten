@@ -96,9 +96,21 @@ test('phone passkey authorizes the scanned PC with only Git access', async ({
   /** @type {Promise<unknown>[]} */
   const joining = [];
   try {
-    const artwork = page.waitForResponse(origin + '/window.webp');
-    await page.goto(origin);
-    expect((await artwork).ok()).toBe(true);
+    const [artwork] = await Promise.all([
+      page.waitForResponse(origin + '/window.webp'),
+      page.goto(origin),
+    ]);
+    expect(artwork.ok()).toBe(true);
+    // Keep the header lightweight on mobile and catch broken images served as 200.
+    const webp = await artwork.body();
+    expect(webp.byteLength).toBeLessThanOrEqual(48 * 1024);
+    await page.evaluate(async (bytes) => {
+      const browser = /** @type {any} */ (globalThis);
+      const image = await browser.createImageBitmap(
+        new Blob([new Uint8Array(bytes)])
+      );
+      image.close();
+    }, Array.from(webp));
     await expect(page.locator('header')).toHaveCSS(
       'background-image',
       /window\.webp/
