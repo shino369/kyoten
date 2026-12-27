@@ -13,3 +13,59 @@ ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
 WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
 ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
 OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+Character designs and artwork
+------------------------------
+
+The ISC license above covers Kyoten's software and documentation text.
+Character designs and illustrations have separate terms, including when
+they appear in a banner, screenshot or packaged copy of Kyoten.
+
+DeepSeek-chan
+
+上善无形 created the original whale girl, 溟月. ZipZipPipe adapted the
+design into the whale maid DeepSeek-chan. For Kyoten, shino369 used
+AI-assisted illustration to redraw her in new poses and settings, including
+the picnic in docs/images/kyoten-logo.png and the station scene with a
+rice bowl in docs/images/kyoten-platform.webp.
+
+The original character, ZipZipPipe's adaptation and Kyoten's adaptations
+of DeepSeek-chan are licensed under Creative Commons Attribution-
+NonCommercial-ShareAlike 4.0 International (CC BY-NC-SA 4.0).
+Credit the creators, link to the license, disclose changes, and share
+adaptations under the same terms for noncommercial use. The reservations
+below do not restrict rights granted under this license.
+
+Original design and license notice by 上善无形
+https://www.bilibili.com/opus/1231977657712771073
+ZipZipPipe's adaptation and usage terms
+https://www.pixiv.net/artworks/148186519
+CC BY-NC-SA 4.0
+https://creativecommons.org/licenses/by-nc-sa/4.0/
+
+Other original designs by ZipZipPipe
+
+ZipZipPipe designed Claude-chan, GPT-chan and Gemini-chan. The artist
+asks for attribution and noncommercial use of the illustrations in the
+linked set. No specific public license is stated for these designs.
+Kyoten grants no additional rights to them.
+
+ZipZipPipe's character gallery
+https://www.bilibili.com/opus/1233069202138464289
+
+E-chan (エーちゃん)
+
+Based on ZipZipPipe's Gemini-chan (Gemini 娘), E-chan was redesigned by
+shino369. Copyright (c) 2026 shino369. All rights reserved in shino369's
+original contributions to the redesign and artwork. ZipZipPipe retains
+the rights in the underlying design.
+
+E-chan appears in the station banner, the pairing page artwork
+(utils/sync/pair/window.webp) and the pairing screenshots. The artwork
+may be displayed as part of Kyoten and its documentation for personal,
+noncommercial use. Other use of shino369's E-chan artwork, including
+redistribution, modification or commercial use, requires prior written
+permission from shino369, except as permitted by applicable law.
+
+These are community character designs. No endorsement or trademark
+license is implied.

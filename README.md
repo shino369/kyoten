@@ -5,7 +5,7 @@
 > **Your personal home base for AI coding agents** — one shared workspace for programming, documentation, research, translation, and generative-AI work. ✨
 
 [![Test CI](https://github.com/shino369/kyoten/actions/workflows/test.yml/badge.svg)](https://github.com/shino369/kyoten/actions/workflows/test.yml)
-[![License: ISC](https://img.shields.io/badge/License-ISC-blue.svg)](./LICENSE)
+[![Code · ISC](https://img.shields.io/badge/Code-ISC-blue.svg)](./LICENSE)
 
 🌐 **English** · [日本語](./README.ja.md) · [繁體中文](./README.zh-TW.md)
 
@@ -470,4 +470,6 @@ External skills are managed with skills.sh (`skills-lock.json`); project-owned s
 
 ## 📄 License
 
-The original contents of this repository are licensed under [ISC](./LICENSE). External skills are not distributed here; when installed, they remain under their upstream licenses.
+Kyoten’s software and documentation text are licensed under [ISC](./LICENSE). External skills are distributed separately under their own licenses.
+
+**Character artwork** has [separate terms](./LICENSE). 上善无形 created the whale girl, and ZipZipPipe adapted her as DeepSeek-chan. Kyoten’s portrayal of DeepSeek-chan is shared under [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/). ZipZipPipe designed the other original characters. shino369 reserves all rights in the original contributions to E-chan’s redesign, based on ZipZipPipe’s Gemini-chan.

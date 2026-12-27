@@ -5,7 +5,7 @@
 > **專屬於你的 AI 程式開發代理據點**——涵蓋程式設計、文件撰寫、研究、翻譯與生成式 AI 工作的共用工作區。✨
 
 [![Test CI](https://github.com/shino369/kyoten/actions/workflows/test.yml/badge.svg)](https://github.com/shino369/kyoten/actions/workflows/test.yml)
-[![License: ISC](https://img.shields.io/badge/License-ISC-blue.svg)](./LICENSE)
+[![Code · ISC](https://img.shields.io/badge/Code-ISC-blue.svg)](./LICENSE)
 
 🌐 [English](./README.md) · [日本語](./README.ja.md) · **繁體中文**
 
@@ -453,4 +453,6 @@ pnpm add -D some-package --save-catalog-name=dev
 
 ## 📄 授權條款
 
-本儲存庫的原創內容採用 [ISC](./LICENSE) 授權條款。外部技能未隨本儲存庫散布；安裝後仍適用其各自的上游授權條款。
+Kyoten 的軟體與文件內文採用 [ISC 授權條款](./LICENSE)。外部技能依各自的授權條款另行發布。
+
+**角色插圖**另有[使用條款](./LICENSE)。DeepSeek-chan 由 ZipZipPipe 根據上善无形原創的鯨魚娘改編。Kyoten 重新繪製的 DeepSeek-chan 同樣採用 [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/) 授權。其他角色的原始設計出自 ZipZipPipe。shino369 以 ZipZipPipe 的 Gemini-chan 為基礎重新設計 E-chan，並保留重新設計中原創部分的一切權利。
