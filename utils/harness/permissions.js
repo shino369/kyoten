@@ -544,7 +544,7 @@ function windowsCommands(script) {
     const name = words[0].toLowerCase();
     if (name === 'get-item' || name === 'gi')
       return contentPaths(words, quoted);
-    if (name === 'join-path') return contentPaths(words, quoted, true);
+    if (name === 'join-path') return joinedPaths(words, quoted);
     return [];
   });
   if (!commands) return null;
@@ -588,15 +588,50 @@ function nativePrompt(script, prefix) {
   );
 }
 
+/**
+ * Bind named Join-Path parameters before filling positional slots. A
+ * comma list belongs to one parameter. Switches have no separate value,
+ * and common parameter values never become path components.
+ * @param {string[]} words
+ * @param {Set<number>} quoted
+ */
+function joinedPaths(words, quoted) {
+  /** @type {Map<string, string[]>} */
+  const named = new Map();
+  /** @type {string[][]} */
+  const positional = [];
+  for (let i = 1; i < words.length; i++) {
+    const option = quoted.has(i)
+      ? null
+      : /^-([a-z]+)(?::(.*))?$/i.exec(words[i]);
+    const name = option?.[1].toLowerCase();
+    if (name && /^(resolve|verbose|vb|debug|db)$/.test(name)) continue;
+    const first = option ? option[2] || words[++i] : words[i];
+    const values = [first];
+    while (words[i + 1] === ',' && !quoted.has(i + 1)) {
+      i += 2;
+      values.push(words[i]);
+    }
+    if (name) named.set(name === 'pspath' ? 'path' : name, values);
+    else positional.push(values);
+  }
+  const parents = named.get('path') ?? positional.shift();
+  const child = named.get('childpath') ?? positional.shift();
+  if (!parents || !child) return [];
+  const parts = child.concat(
+    named.get('additionalchildpath') ?? positional.flat()
+  );
+  if (parts.some((part) => !part)) return [];
+  const suffix = parts.join('/');
+  return parents.map((parent) => (parent ? parent + '/' + suffix : ''));
+}
+
 /** Track list values separately from switches and search expressions.
  * @param {string[]} words
  * @param {Set<number> | undefined} quoted
- * @param {boolean} [join] Resolve literal Join-Path arguments for the enclosing read.
  */
-function contentPaths(words, quoted, join = false) {
+function contentPaths(words, quoted) {
   const paths = [];
-  /** @type {string[]} */
-  const children = [];
   let pattern = words[0] === 'select-string' || words[0] === 'sls';
   let next = '';
   let previous = '';
@@ -622,33 +657,22 @@ function contentPaths(words, quoted, join = false) {
         next = 'path';
         continue;
       }
-      if (join && /^-(?:additional)?childpath:?$/i.test(arg)) {
-        next = 'child';
-        continue;
-      }
       if (
-        /^-(raw|list|quiet|simplematch|casesensitive|notmatch|allmatches|force|resolve)$/i.test(
+        /^-(raw|list|quiet|simplematch|casesensitive|notmatch|allmatches|force)$/i.test(
           arg
         )
       )
         continue;
       if (/^-(literalpath|path):/i.test(arg)) next = 'path';
-      if (join && /^-(?:additional)?childpath:/i.test(arg)) next = 'child';
     }
     if (!next && pattern) {
       next = 'data';
       pattern = false;
     }
-    previous = next || (join && paths.length ? 'child' : 'path');
+    previous = next || 'path';
     if (previous === 'path')
       paths.push(arg.replace(/^-(?:literalpath|path):/i, ''));
-    if (previous === 'child')
-      children.push(arg.replace(/^-(?:additional)?childpath:/i, ''));
     next = '';
-  }
-  if (join) {
-    if (!children.length || children.includes('')) return [];
-    return paths.map((parent) => parent && [parent, ...children].join('/'));
   }
   return paths;
 }

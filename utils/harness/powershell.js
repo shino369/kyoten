@@ -60,9 +60,11 @@ export function powerShellCommands(input, groupPaths) {
       const list =
         close === ')' &&
         !call &&
-        (words[0] === ',' || (words[1] === ',' && !quoted.has(1)));
+        /^(?:,|\$|\[|[-+]?\d)/.test(words[0]) &&
+        words.some((value, index) => value === ',' && !quoted.has(index));
       if (quoted.has(0) || list) {
-        // A variable before the first comma must not hide later literals.
+        // An expression (including a cast) can span several words before
+        // its first comma. Keep quoted members even if the first is unknown.
         if (!quoted.has(0)) literals.push('');
         for (const index of quoted) literals.push(words[index]);
       }
