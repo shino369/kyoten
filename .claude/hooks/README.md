@@ -192,13 +192,17 @@ by running `pnpm task status`.
 **What it does:**
 
 - Not wired in Claude Code, which enforces its own permissions
-- Codex: denies a patch that edits a protected path (secrets). Shell commands are covered by
-  `.codex/rules/workspace.rules`, which `pnpm harness sync` generates from the same permissions
+- Codex checks patch paths. On Windows, the trusted guard also checks the original shell
+  request for restricted commands, approval-sensitive operations and static content reads
+  before Codex wraps it in PowerShell. It denies Windows shell requests when it cannot load
+  the settings. `pnpm harness sync` generates complementary native shell rules in
+  `.codex/rules/workspace.rules`. See [Windows command checks](../../docs/harness.md).
 - DSH & Antigravity: also deny reads of protected paths, and deny or ask (`permissionDecision: ask`
   / `decision: "ask"`) for shell commands, since neither has a project-level command rules file.
   For Antigravity, allowed calls emit an explicit `{"decision":"allow"}` (an empty `{}` denies)
 - Handles only `Bash`, `Read`, and `Edit` rules; other kinds (web fetch, MCP) stay Claude-only
-- A guardrail, not a sandbox; fails open on any error
+- These checks complement the sandbox. Outside the Windows settings failure described
+  above, hook errors can leave a request unchecked.
 
 ### 8. Memory (`utils/memory/hook.js`)
 

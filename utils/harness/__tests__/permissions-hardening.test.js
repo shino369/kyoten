@@ -162,7 +162,11 @@ describe('guardDecision paths and symlinks', () => {
         'Bash(Invoke-WebRequest *)',
         'Bash(git push --force:*)',
       ],
-      ask: ['Bash(git merge:*)', 'Bash(pnpm plugin add:*)'],
+      ask: [
+        'Bash(git merge:*)',
+        'Bash(git rebase:*)',
+        'Bash(pnpm plugin add:*)',
+      ],
     },
   });
   const windowsShell = (/** @type {string} */ command) =>
@@ -195,6 +199,27 @@ describe('guardDecision paths and symlinks', () => {
     'Get-Content -Delimiter abc. README.md',
     "git merge 'topic'",
     'git merge topic',
+    'git rebase HEAD~2',
+    'git merge -m "merge feature"',
+    'git merge --strategy=ort topic',
+    'pnpm plugin add --url https://example.invalid/test.git',
+    'Select-String -Pattern test -Exclude "*.key" -Path README.md',
+    "Get-Content README.md -Exclude '.env*'",
+    "Select-String -Encoding utf8 'foo.' README.md",
+    "Select-String -Context 2 'foo.' README.md",
+    "Select-String -Context 1,2 'foo.' README.md",
+    'Get-Content FileSystem::README.md',
+    'Write-Output "$(Write-Output "pwsh")"',
+    "Write-Output @('a'\n'pwsh')",
+    'Write-Output "$(Write-Output ")" )"',
+    "Write-Output '$(pwsh -Version)'",
+    'Write-Output "$(Write-Output "#") # a comment\n Get-Date)"',
+    'Write-Output "$(Write-Output "a""b")"',
+    'Get-Content "README.md"',
+    'Get-Content "$(\'README.md\')"',
+    "return 'pwsh'",
+    'Write-Output "$( (Get-Date); Write-Output "ok" )"',
+    "& ('Get-Content') README.md",
     'rtk proxy git merge topic',
     'rtk -v proxy git merge topic',
     'rtk -v git merge topic',
@@ -216,6 +241,15 @@ describe('guardDecision paths and symlinks', () => {
     expect(windowsShell(line)).toBeNull();
   });
 
+  test('should explain when even a single request cannot reach a native prompt', () => {
+    expect(
+      windowsShell('pnpm plugin add --url git@github.com:org/repo.git')
+    ).toMatchObject({
+      decision: 'deny',
+      reason: expect.stringContaining('simpler'),
+    });
+  });
+
   test.each([
     'pwsh -Version',
     'POWERSHELL.EXE -Version',
@@ -231,6 +265,33 @@ describe('guardDecision paths and symlinks', () => {
     'pnpm plugin add --dir a,b',
     'rtk run "Get-Item a,b"',
     'Write-Output "$(pwsh -Version)"',
+    'Write-Output "$(pwsh -Command "Get-Date")"',
+    'Write-Output "$( (Get-Date); pwsh -Version )"',
+    'Write-Output "$( (Get-Date); git merge "topic" )"',
+    'Write-Output "$(Get-Content ".env")"',
+    'Write-Output "$(Write-Output "$(pwsh -Version)")"',
+    'Write-Output "$(Write-Output ")"; pwsh -Version)"',
+    "Write-Output @('a'\npwsh -Version)",
+    "Write-Output @('a',\n'b'\nGet-Content .env)",
+    "& ('pwsh') -Version",
+    "& ('C:\\Program Files\\PowerShell\\7\\pwsh.exe') -Version",
+    "& ('git') push --force",
+    '& $("pwsh") -Version',
+    '& @("pwsh") -Version',
+    'Write-Output "$(Get-Date; <# comment #> pwsh -Version)"',
+    'Write-Output "$(Get-Date; git merge "two words")"',
+    'Get-Content "$(\'.env\')"',
+    'Get-Content UnknownProvider::example',
+    '& ($commandName) -Version',
+    '& (("pwsh")) -Version',
+    '& "$(\'pwsh\')" -Version',
+    '[string[]]$list = pwsh -Version',
+    '('.repeat(70) + 'Get-Date' + ')'.repeat(70),
+    '[string]$x = pwsh -Version',
+    '$a, $b = pwsh -Version',
+    '$arr[0] = pwsh -Version',
+    'git merge --strategy=ort topic; Get-Item a,b',
+    'git merge -m "$(Get-Date)" topic',
     'Get-Item a,b # comment\nreturn pwsh -Version',
     '$result = powershell -Version',
     '$result=pwsh -Version',
@@ -280,6 +341,8 @@ describe('guardDecision paths and symlinks', () => {
 
   test.each([
     'Get-Content -LiteralPath a,\n link',
+    'Get-Content FileSystem::link',
+    'Get-Content Microsoft.PowerShell.Core\\FileSystem::link',
     'Get-Content -LiteralPath @(\n "one",\n "link"\n)',
     'Get-Content -LiteralPath one, # note\r\n link',
     'Get-Content -LiteralPath `\r\nlink',
@@ -317,6 +380,12 @@ describe('guardDecision paths and symlinks', () => {
 
   test.each([
     'Get-Content -Raw a,docs/.env.local',
+    'Get-Content C:.env',
+    'Get-Content C:secrets\\test.txt',
+    'Get-Content FileSystem::.env',
+    'Get-Content Microsoft.PowerShell.Core\\FileSystem::.env',
+    'Get-Content a.md, .env.d/example.txt',
+    'Get-Content a.md, .env/example.txt',
     'Get-Content -LiteralPath a, "docs/.env.local" | Select-Object -First 1',
     'Get-Content a, b.key.',
     "Get-Content a, 'b.key '",

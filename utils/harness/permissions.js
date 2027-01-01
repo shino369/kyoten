@@ -14,6 +14,7 @@
  * can get around a prefix match. Pure; no I/O.
  */
 import { RTK_FLAGS, RTK_PASSTHROUGH, toolEvent } from './input.js';
+import { powerShellCommands } from './powershell.js';
 
 /**
  * @typedef {{ deny: { commands: string[][], read: string[], edit: string[] }, ask: { commands: string[][], edit: string[] } }} Permissions
@@ -203,17 +204,14 @@ const HEREDOC_RE = /^<<(?!<)(-?)[ \t]*(['"]?)([A-Za-z0-9_.-]+)\2/;
  * delimiter line, or to the end when that line never comes (as in bash).
  *
  * @param {string} line
- * @param {{ windowsPaths?: boolean, powershell?: boolean }} [options]
- * @returns {{ commands: string[][], nested: string[], quoted: Map<string[], Set<number>> }}
+ * @param {{ windowsPaths?: boolean }} [options]
+ * @returns {{ commands: string[][], nested: string[] }}
  */
-function tokenize(line, { windowsPaths = false, powershell = false } = {}) {
+function tokenize(line, { windowsPaths = false } = {}) {
   /** @type {string[][]} */
   const commands = [];
   /** @type {string[]} */
   const nested = [];
-  /** @type {Map<string[], Set<number>>} */
-  const quoted = new Map();
-  let invocation = false;
   /** @type {string[]} */
   let words = [];
   /** @type {string | null} */
@@ -226,7 +224,6 @@ function tokenize(line, { windowsPaths = false, powershell = false } = {}) {
     endWord();
     if (words.length > 0) commands.push(words);
     words = [];
-    invocation = false;
   };
   /** @type {{ delimiter: string, tabs: boolean }[]} */
   let heredocs = [];
@@ -246,72 +243,13 @@ function tokenize(line, { windowsPaths = false, powershell = false } = {}) {
     heredocs = [];
   };
   let i = 0;
-  let literalArrays = 0;
   while (i < line.length) {
     const char = line[i];
-    if (powershell && !words.length && word === null && char === '$') {
-      const assignment = /^\$[\w:.]+[ \t]*(?:[-+*/%]|\?\?)?=[ \t]*/.exec(
-        line.slice(i)
-      );
-      if (assignment) {
-        i += assignment[0].length;
-        continue;
-      }
-    }
-    if (
-      powershell &&
-      word === null &&
-      (char === '"' || char === "'") &&
-      (words.length || !invocation)
-    ) {
-      const indices = quoted.get(words) ?? new Set();
-      indices.add(words.length);
-      quoted.set(words, indices);
-    }
     const heredoc =
       char === '<' && line[i - 1] !== '<'
         ? HEREDOC_RE.exec(line.slice(i, i + 256))
         : null;
-    if (
-      powershell &&
-      char === '\n' &&
-      (literalArrays || (word === null && words.at(-1) === ','))
-    ) {
-      endWord();
-      i++;
-    } else if (powershell && char === ',') {
-      endWord();
-      words.push(',');
-      i++;
-      // A comma continues the current argument across a line break.
-      while (i < line.length && /\s/.test(line[i])) i++;
-    } else if (
-      powershell &&
-      char === '(' &&
-      (word === '@' || word === null) &&
-      words.length &&
-      /^\s*['"]/.test(line.slice(i + 1))
-    ) {
-      // Quoted array elements belong to the command receiving the list.
-      word = null;
-      literalArrays++;
-      i++;
-    } else if (powershell && char === ')' && literalArrays) {
-      endWord();
-      literalArrays--;
-      i++;
-    } else if (powershell && line.startsWith('<#', i)) {
-      endWord();
-      const end = line.indexOf('#>', i + 2);
-      i = end === -1 ? line.length : end + 2;
-    } else if (powershell && char === '#' && word === null) {
-      const end = line.indexOf('\n', i);
-      i = end === -1 ? line.length : end;
-    } else if (powershell && char === '`') {
-      const escaped = line[++i];
-      if (escaped && escaped !== '\n') word = (word ?? '') + escaped;
-      i++;
-    } else if (heredoc) {
+    if (heredoc) {
       endWord();
       heredocs.push({ delimiter: heredoc[3], tabs: heredoc[1] === '-' });
       i += heredoc[0].length;
@@ -320,33 +258,23 @@ function tokenize(line, { windowsPaths = false, powershell = false } = {}) {
       i++;
       skipHeredocs();
     } else if (char === "'") {
-      for (;;) {
-        const end = line.indexOf("'", i + 1);
-        const stop = end === -1 ? line.length : end;
-        word = (word ?? '') + line.slice(i + 1, stop);
-        i = stop + 1;
-        if (!powershell || line[i] !== "'") break;
-        word += "'";
-      }
+      const end = line.indexOf("'", i + 1);
+      const stop = end === -1 ? line.length : end;
+      word = (word ?? '') + line.slice(i + 1, stop);
+      i = stop + 1;
     } else if (char === '"') {
       let text = '';
       i++;
       while (i < line.length && line[i] !== '"') {
-        if (
-          powershell
-            ? line[i] === '`'
-            : line[i] === '\\' && /["\\$`\n]/.test(line[i + 1] ?? '')
-        )
-          i++;
+        if (line[i] === '\\' && /["\\$`\n]/.test(line[i + 1] ?? '')) i++;
         text += line[i++];
       }
       i++;
       word = (word ?? '') + text;
       for (const match of text.matchAll(SUBSTITUTION_RE)) {
-        if (!powershell || match[1] !== undefined)
-          nested.push(match[1] ?? match[2]);
+        nested.push(match[1] ?? match[2]);
       }
-    } else if (char === '\\' && !powershell) {
+    } else if (char === '\\') {
       const next = line[i + 1];
       if (
         word !== null &&
@@ -363,7 +291,6 @@ function tokenize(line, { windowsPaths = false, powershell = false } = {}) {
       }
     } else if (SEPARATORS.has(char)) {
       endCommand();
-      invocation = char === '&' && line[i - 1] !== '&';
       i++;
     } else if (/\s/.test(char)) {
       endWord();
@@ -374,7 +301,7 @@ function tokenize(line, { windowsPaths = false, powershell = false } = {}) {
     }
   }
   endCommand();
-  return { commands, nested, quoted };
+  return { commands, nested };
 }
 
 /**
@@ -590,6 +517,7 @@ function absolute(cwd, file, home, platform) {
 // symlink. Some settings only cover the root or a specific home directory.
 const CODEX_PROTECTED_READS = [
   '**/.env*',
+  '**/.env*/**',
   '**/secrets/**',
   '**/.ssh/**',
   '**/.aws/**',
@@ -610,30 +538,21 @@ const CONTENT_COMMANDS = new Set([
 /** Inspect the submitted text, before Codex adds its host program. Never
  * evaluate arguments or reconstruct a script from the parsed words.
  * @param {string} script
- * @returns {{words: string[], quoted: Set<number> | undefined}[]}
  */
 function windowsCommands(script) {
-  const { commands, nested, quoted } = tokenize(
-    script.replaceAll('\r\n', '\n'),
-    { powershell: true }
-  );
-  const result = commands.flatMap((input) => {
-    const indices = quoted.get(input);
-    // A quoted string in expression position is data. The call operator
-    // marks a quoted command as an invocation in tokenize().
-    if (indices?.has(0)) return [];
+  const commands = powerShellCommands(script);
+  if (!commands) return null;
+  return commands.flatMap(({ words: input, quoted }) => {
+    if (input[0].toLowerCase() === 'return' && quoted.has(1)) return [];
     const words =
       input[0] === '.' || input[0].toLowerCase() === 'return'
         ? input.slice(1)
         : input;
     return realCommands(words, 'win32').map((args) => ({
       words: args,
-      quoted:
-        indices &&
-        new Set([...indices].map((i) => i - (input.length - args.length))),
+      quoted: new Set([...quoted].map((i) => i - (input.length - args.length))),
     }));
   });
-  return result.concat(nested.flatMap(windowsCommands));
 }
 /**
  * Codex owns approval prompts. PreToolUse cannot ask, and an opaque
@@ -643,7 +562,7 @@ function windowsCommands(script) {
  * @param {string[]} prefix
  */
 function nativePrompt(script, prefix) {
-  const words = script.trim().split(/\s+/);
+  const words = script.match(/"[^"\r\n]*"|'[^'\r\n]*'|[^\s]+/g) ?? [];
   // Match the same optional wrappers as renderCodexRules.
   let offset = 0;
   if (words[0] === 'rtk') {
@@ -657,8 +576,8 @@ function nativePrompt(script, prefix) {
     !/[\r\n]/.test(script) &&
     words.every(
       (word) =>
-        /^(['"]?)[\w./:\\-]+\1$/.test(word) &&
-        (!word.startsWith('--') || /^--[a-z-]+$/i.test(word))
+        /^(?:[\w./:\\=~-]+|"[\w ./:\\=~-]*"|'[\w ./:\\=~-]*')$/.test(word) &&
+        (!word.startsWith('--') || /^--[a-z-]+(?:=[\w./:\\~-]+)?$/i.test(word))
     )
   );
 }
@@ -680,9 +599,13 @@ function contentPaths(words, quoted) {
       continue;
     }
     if (!next && !literal) {
-      if (/^-(pattern|delimiter)$/i.test(arg)) {
+      if (
+        /^-(pattern|delimiter|exclude|include|encoding|context|totalcount|head|first|tail|last|readcount|culture|filter)$/i.test(
+          arg
+        )
+      ) {
         next = 'data';
-        pattern = false;
+        if (/^-pattern$/i.test(arg)) pattern = false;
         continue;
       }
       if (/^-(literalpath|path)$/i.test(arg)) {
@@ -720,6 +643,16 @@ const LOCATION_COMMANDS = new Set([
   'pop-location',
 ]);
 
+/** @param {string} path */
+function fileSystemPath(path) {
+  const file = path.replace(
+    /^(?:Microsoft\.PowerShell\.Core\\)?FileSystem::/i,
+    ''
+  );
+  // A drive-relative path depends on the current location of another drive.
+  return file.includes('::') || /^[A-Za-z]:(?![\\/])/.test(file) ? null : file;
+}
+
 /**
  * @param {string} script
  * @param {Permissions} permissions
@@ -730,6 +663,11 @@ const LOCATION_COMMANDS = new Set([
  */
 function checkWindowsCommand(script, permissions, base, home, checkReads) {
   const commands = windowsCommands(script);
+  if (!commands)
+    return {
+      decision: 'deny',
+      reason: 'Use a literal command name and simpler PowerShell expressions.',
+    };
   const files = [];
   let location = base;
   const prompts = [...permissions.ask.commands, ['rtk', 'run']];
@@ -746,7 +684,7 @@ function checkWindowsCommand(script, permissions, base, home, checkReads) {
       return {
         decision: 'deny',
         reason:
-          'Run the approval-sensitive command separately so Codex can prompt.',
+          'Use a simpler standalone command that Codex can inspect for approval.',
       };
     }
     if (LOCATION_COMMANDS.has(words[0])) {
@@ -756,14 +694,22 @@ function checkWindowsCommand(script, permissions, base, home, checkReads) {
         .map((arg) => arg.replace(/^-(?:literalpath|path):/i, ''));
       // The location may be conditional or fail. Check both possible roots
       // for one static change and reject ambiguous relative reads.
+      const dest = args.length === 1 ? fileSystemPath(args[0]) : null;
       location =
-        location === base && args.length === 1 && !/[$*?[\]]/.test(args[0])
-          ? absolute(base, args[0] === '~' ? home : args[0], home, 'win32')
+        location === base && dest && !/[$*?[\]]/.test(dest)
+          ? absolute(base, dest === '~' ? home : dest, home, 'win32')
           : '';
       continue;
     }
     if (!CONTENT_COMMANDS.has(words[0])) continue;
-    for (const value of contentPaths(words, quoted)) {
+    for (const path of contentPaths(words, quoted)) {
+      const value = fileSystemPath(path);
+      if (!value)
+        return {
+          decision: 'deny',
+          reason:
+            'Use a filesystem path relative to the working directory or a full path with a drive root.',
+        };
       if (!location && !WINDOWS_ROOT.test(toSlash(value, 'win32')))
         return {
           decision: 'deny',
