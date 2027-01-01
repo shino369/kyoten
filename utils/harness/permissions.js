@@ -27,6 +27,8 @@ const ALTERNATIVES = {
 };
 const DENIED =
   'Not allowed in this workspace (.claude/settings.json permissions.deny; AGENTS.md §1).';
+const POWERSHELL_DENIED =
+  'Direct PowerShell launches are restricted. Codex also checks the host shell when it cannot split a script. Try simple commands or one Get-Content per path.';
 const ASK =
   'Ask the user first (.claude/settings.json permissions.ask; AGENTS.md §1).';
 const RTK_RUN =
@@ -136,7 +138,13 @@ export function renderCodexRules(permissions) {
   ].map((w) => rule(w, 'prompt', RTK_RUN));
   const rules = [
     ...permissions.deny.commands.flatMap((words) =>
-      wrapped(words, 'forbidden', justification(words))
+      wrapped(
+        words,
+        'forbidden',
+        words.length === 1 && ['pwsh', 'powershell'].includes(words[0])
+          ? POWERSHELL_DENIED
+          : justification(words)
+      )
     ),
     ...permissions.ask.commands.flatMap((words) =>
       wrapped(words, 'prompt', ASK)
@@ -493,6 +501,39 @@ function absolute(cwd, file, home, platform) {
 }
 
 /**
+ * Codex may check a comma-separated PowerShell array against the forbidden
+ * host shell. Split only standalone, static Get-Content reads. Keep the
+ * grammar small: no providers, expansions, wildcards or compound commands.
+ * @param {string} command
+ */
+function splitContentRead(command) {
+  const match =
+    /^Get-Content[ \t]+(?:(-LiteralPath|-Path)[ \t]+)?(.+?)(?:[ \t]+(-TotalCount[ \t]+\d+|-Raw))?$/i.exec(
+      command.trim()
+    );
+  if (!match || !match[2].includes(',')) return null;
+  const paths = match[2].split(',').map((part) => part.trim());
+  for (const [index, part] of paths.entries()) {
+    const quoted = /^(['"])(.+)\1$/.exec(part);
+    const file = quoted?.[2] ?? part;
+    if (
+      (!quoted && file.includes(' ')) ||
+      !/^[\p{L}\p{N}_.][\p{L}\p{N}_. /\\-]*$/u.test(file)
+    )
+      return null;
+    paths[index] = file;
+  }
+  const option = match[1] ? ' ' + match[1] : '';
+  const suffix = match[3] ? ' ' + match[3] : '';
+  return {
+    paths,
+    command: paths
+      .map((file) => 'Get-Content' + option + " '" + file + "'" + suffix)
+      .join('; '),
+  };
+}
+
+/**
  * What the guard hook says about a tool call: deny an edit or a read of a
  * protected path; in DSH and Antigravity also deny or ask for a shell command
  * (Codex has its own command rules). Null to let it through.
@@ -502,7 +543,7 @@ function absolute(cwd, file, home, platform) {
  * @param {{ harness: import('./input.js').Harness, projectDir: string, home: string, platform?: string, realpath?: (file: string) => string }} options
  *   `realpath` must fail soft (return its argument for a missing file); a
  *   file is checked as given and as resolved, so a symlink cannot hide it.
- * @returns {GuardDecision | null}
+ * @returns {GuardDecision | {decision: 'rewrite', command: string} | null}
  */
 export function guardDecision(
   input,
@@ -522,9 +563,14 @@ export function guardDecision(
   ];
   const base = typeof input.cwd === 'string' ? input.cwd : projectDir;
   const cwd = event.dir ? absolute(base, event.dir, home, platform) : base;
-  /** @param {string[]} patterns @param {string} tool @param {'deny' | 'ask'} [decision] */
-  const protectedFile = (patterns, tool, decision = 'deny') => {
-    for (const file of event.files) {
+  /** @param {string[]} patterns @param {string} tool @param {'deny' | 'ask'} [decision] @param {string[]} [files] */
+  const protectedFile = (
+    patterns,
+    tool,
+    decision = 'deny',
+    files = event.files
+  ) => {
+    for (const file of files) {
       const full = absolute(cwd, file, home, platform);
       const targets = [full, realpath(full)];
       const pattern = patterns.find((p) =>
@@ -552,6 +598,21 @@ export function guardDecision(
   }
   if (event.kind === 'read')
     return protectedFile(permissions.deny.read, 'Read');
+  if (
+    harness === 'codex' &&
+    platform === 'win32' &&
+    event.name === 'Bash' &&
+    typeof input.tool_input?.command === 'string'
+  ) {
+    const read = splitContentRead(event.command);
+    if (!read) return null;
+    return (
+      protectedFile(permissions.deny.read, 'Read', 'deny', read.paths) ?? {
+        decision: 'rewrite',
+        command: read.command,
+      }
+    );
+  }
   if (event.kind !== 'shell' || (harness !== 'dsh' && harness !== 'agy'))
     return null;
   const denied = commandMatch(event.command, permissions.deny.commands, {

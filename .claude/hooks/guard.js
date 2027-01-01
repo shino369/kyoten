@@ -4,8 +4,8 @@
  * Claude Code enforces natively (`.claude/settings.json` `permissions`; see
  * utils/harness/permissions.js):
  *
- * - Codex: denies a patch that edits a protected path (its shell commands
- *   meet `.codex/rules/workspace.rules`, which `pnpm harness sync` writes).
+ * - Codex: checks patch paths and splits simple Windows multi-file reads
+ *   before Codex applies `.codex/rules/workspace.rules`.
  * - DSH & Antigravity: also deny reads of protected paths, and deny or ask
  *   for shell commands, since neither has a project-level command rules file.
  *
@@ -27,6 +27,7 @@ import { ROOT_DIR } from '#utils/workspace-config.js';
 
 /**
  * @typedef {{ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny' | 'ask', permissionDecisionReason: string } }} StandardHookOutput
+ * @typedef {{ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow', updatedInput: { command: string } } }} CodexRewrite
  * @typedef {{ decision: 'allow' | 'deny' | 'ask', reason?: string }} AgyHookOutput
  * @typedef {StandardHookOutput | AgyHookOutput} HookOutput
  */
@@ -43,12 +44,18 @@ function softRealpath(file) {
 /**
  * @template {import('#utils/harness/input.js').Harness} H
  * @param {Record<string, any>} input
- * @param {{ harness: H, rootDir?: string, env?: NodeJS.ProcessEnv, home?: string }} options
- * @returns {H extends 'agy' ? AgyHookOutput : StandardHookOutput | null}
+ * @param {{ harness: H, rootDir?: string, env?: NodeJS.ProcessEnv, home?: string, platform?: string }} options
+ * @returns {H extends 'agy' ? AgyHookOutput : StandardHookOutput | null | (H extends 'codex' ? CodexRewrite : never)}
  */
 export function processHookInput(
   input,
-  { harness, rootDir = ROOT_DIR, env = process.env, home = os.homedir() }
+  {
+    harness,
+    rootDir = ROOT_DIR,
+    env = process.env,
+    home = os.homedir(),
+    platform,
+  }
 ) {
   const allow =
     harness === 'agy'
@@ -69,10 +76,20 @@ export function processHookInput(
       harness,
       projectDir: projectDir({ harness, env, rootDir }),
       home,
+      platform,
       realpath: softRealpath,
     }
   );
   if (!decision) return /** @type {any} */ (allow);
+  if (decision.decision === 'rewrite') {
+    return /** @type {any} */ ({
+      hookSpecificOutput: {
+        hookEventName: 'PreToolUse',
+        permissionDecision: 'allow',
+        updatedInput: { command: decision.command },
+      },
+    });
+  }
   if (harness === 'agy') {
     return /** @type {any} */ ({
       decision: decision.decision,

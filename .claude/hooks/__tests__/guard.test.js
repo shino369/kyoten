@@ -39,6 +39,32 @@ const guard = (input, harness) =>
   );
 
 describe('guard processHookInput', () => {
+  test('should present separate literal reads to Windows Codex policy in path order', () => {
+    const input = {
+      tool_name: 'Bash',
+      tool_input: {
+        command:
+          'Get-Content -LiteralPath tasks/one/plan.md, tasks/two/plan.md -TotalCount 35',
+      },
+    };
+    expect(
+      processHookInput(input, {
+        harness: 'codex',
+        platform: 'win32',
+        rootDir: root,
+      })
+    ).toEqual({
+      hookSpecificOutput: {
+        hookEventName: 'PreToolUse',
+        permissionDecision: 'allow',
+        updatedInput: {
+          command:
+            "Get-Content -LiteralPath 'tasks/one/plan.md' -TotalCount 35; Get-Content -LiteralPath 'tasks/two/plan.md' -TotalCount 35",
+        },
+      },
+    });
+  });
+
   test('should deny a Codex patch that edits a protected file', () => {
     const command =
       "apply_patch <<'EOF'\n*** Begin Patch\n*** Update File: .env\n*** End Patch\nEOF";

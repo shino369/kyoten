@@ -101,6 +101,14 @@ Notes:
   file, so `guard.js` also covers their shell commands and protected reads/edits. For Antigravity,
   `guard.js` must always emit an explicit `{"decision":"allow"}` when allowing a call (an empty
   `{}` causes Antigravity to deny it). Like Claude's rules, this is a guardrail, not a sandbox.
+- **Windows PowerShell in Codex.** Codex may check the host shell itself when it cannot
+  parse a command, including a comma-separated list of paths. Both `pwsh` and `powershell`
+  remain forbidden. With the trusted `PreToolUse` guard, `Get-Content -LiteralPath a.md, b.md
+-TotalCount 1` becomes two reads in order. The guard checks both paths against the read
+  rules before returning [`updatedInput`](https://developers.openai.com/codex/hooks/).
+  This covers standalone `Get-Content` with simple relative paths, optional `-Path` or
+  `-LiteralPath`, and an optional final `-Raw` or `-TotalCount N`. For older clients, disabled
+  hooks, or more complex syntax, issue a separate command per path.
 - **Antigravity hook timing & payloads.** Antigravity sends camelCase fields (`conversationId`,
   `transcriptPath`, `hookEventName`, `lastUserInput`, `toolCall: { name, args }`) and runs hooks
   with cwd `.agents/`, so generated commands use `node ../<script> --harness agy`.

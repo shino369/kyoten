@@ -652,6 +652,18 @@ describe('guardDecision', () => {
 });
 
 describe('the committed rules', () => {
+  test('should still forbid both PowerShell hosts and explain opaque commands', () => {
+    const rules = fs.readFileSync(
+      path.join(ROOT_DIR, '.codex/rules/workspace.rules'),
+      'utf-8'
+    );
+    for (const shell of ['pwsh', 'powershell']) {
+      expect(rules).toContain(`pattern = ["${shell}"],
+    decision = "forbidden",
+    justification = "Direct PowerShell launches are restricted.`);
+    }
+  });
+
   test('should leave ordinary pushes to the user request and deny destructive push prefixes', () => {
     const settings = JSON.parse(
       fs.readFileSync(path.join(ROOT_DIR, '.claude/settings.json'), 'utf-8')

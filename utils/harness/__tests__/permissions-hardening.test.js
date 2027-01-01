@@ -137,6 +137,72 @@ describe('guardDecision paths and symlinks', () => {
   /** @param {string} command */
   const bash = (command) => ({ tool_name: 'Bash', tool_input: { command } });
 
+  const windowsCodex = { harness: 'codex', platform: 'win32' };
+
+  test('should preserve static path arguments and read options on Windows Codex', () => {
+    expect(
+      decide(bash('Get-Content AGENTS.md, README.md'), windowsCodex)
+    ).toEqual({
+      decision: 'rewrite',
+      command: "Get-Content 'AGENTS.md'; Get-Content 'README.md'",
+    });
+    expect(
+      decide(
+        bash(`Get-Content -Path 'a b.md',"資料\\c.md",d.md -Raw`),
+        windowsCodex
+      )
+    ).toEqual({
+      decision: 'rewrite',
+      command:
+        "Get-Content -Path 'a b.md' -Raw; Get-Content -Path '資料\\c.md' -Raw; Get-Content -Path 'd.md' -Raw",
+    });
+  });
+
+  test('should check all read targets including symlinks before splitting', () => {
+    const options = {
+      ...windowsCodex,
+      realpath: (/** @type {string} */ file) =>
+        file === '/proj/link' ? '/proj/.env' : file,
+    };
+    for (const command of ['Get-Content .ENV, a', 'Get-Content a, link']) {
+      expect(decide(bash(command), options)).toMatchObject({
+        decision: 'deny',
+      });
+    }
+  });
+
+  test.each([
+    'Get-Content a',
+    'Get-Content a,b; pwsh',
+    'Get-Content a,b | Select-Object -First 1',
+    'Get-Content a, b > out',
+    'Get-Content a, *.md',
+    'Get-Content a, $file',
+    'Get-Content a, "$(Get-Date)"',
+    'Get-Content a,b\nGet-Date',
+    'Get-Content a, Env:PATH',
+    'Get-Content a, b -Wait',
+    'Get-Content "a,b"',
+    'Get-Content a,,b',
+    'pwsh -Command "Get-Content a,b"',
+    'powershell -Command "Get-Content a,b"',
+  ])('should leave other commands to Codex policy: %s', (line) => {
+    expect(decide(bash(line), windowsCodex)).toBeNull();
+  });
+
+  test('should leave other harnesses, platforms, and argv payloads unchanged', () => {
+    const input = bash('Get-Content a,b');
+    expect(decide(input, { harness: 'codex' })).toBeNull();
+    expect(decide(input, { platform: 'win32' })).toBeNull();
+    expect(decide(input, { harness: 'agy', platform: 'win32' })).toBeNull();
+    expect(
+      decide(
+        { tool_name: 'Bash', tool_input: { command: ['Get-Content', 'a,b'] } },
+        windowsCodex
+      )
+    ).toBeNull();
+  });
+
   test('should ignore case on macOS and Windows', () => {
     expect(decide(read('/proj/.ENV'), { platform: 'darwin' })).not.toBeNull();
     expect(decide(read('/proj/.ENV'), { platform: 'win32' })).not.toBeNull();

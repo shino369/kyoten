@@ -184,61 +184,61 @@ prefix_rule(
 prefix_rule(
     pattern = ["powershell"],
     decision = "forbidden",
-    justification = "Not allowed in this workspace (.claude/settings.json permissions.deny; AGENTS.md §1).",
+    justification = "Direct PowerShell launches are restricted. Codex also checks the host shell when it cannot split a script. Try simple commands or one Get-Content per path.",
 )
 
 prefix_rule(
     pattern = ["rtk", "powershell"],
     decision = "forbidden",
-    justification = "Not allowed in this workspace (.claude/settings.json permissions.deny; AGENTS.md §1).",
+    justification = "Direct PowerShell launches are restricted. Codex also checks the host shell when it cannot split a script. Try simple commands or one Get-Content per path.",
 )
 
 prefix_rule(
     pattern = ["rtk", ["proxy", "bypass", "err", "test", "summary"], "powershell"],
     decision = "forbidden",
-    justification = "Not allowed in this workspace (.claude/settings.json permissions.deny; AGENTS.md §1).",
+    justification = "Direct PowerShell launches are restricted. Codex also checks the host shell when it cannot split a script. Try simple commands or one Get-Content per path.",
 )
 
 prefix_rule(
     pattern = ["rtk", ["-v", "-vv", "-vvv", "--verbose", "--ultra-compact", "--skip-env"], "powershell"],
     decision = "forbidden",
-    justification = "Not allowed in this workspace (.claude/settings.json permissions.deny; AGENTS.md §1).",
+    justification = "Direct PowerShell launches are restricted. Codex also checks the host shell when it cannot split a script. Try simple commands or one Get-Content per path.",
 )
 
 prefix_rule(
     pattern = ["rtk", ["-v", "-vv", "-vvv", "--verbose", "--ultra-compact", "--skip-env"], ["proxy", "bypass", "err", "test", "summary"], "powershell"],
     decision = "forbidden",
-    justification = "Not allowed in this workspace (.claude/settings.json permissions.deny; AGENTS.md §1).",
+    justification = "Direct PowerShell launches are restricted. Codex also checks the host shell when it cannot split a script. Try simple commands or one Get-Content per path.",
 )
 
 prefix_rule(
     pattern = ["pwsh"],
     decision = "forbidden",
-    justification = "Not allowed in this workspace (.claude/settings.json permissions.deny; AGENTS.md §1).",
+    justification = "Direct PowerShell launches are restricted. Codex also checks the host shell when it cannot split a script. Try simple commands or one Get-Content per path.",
 )
 
 prefix_rule(
     pattern = ["rtk", "pwsh"],
     decision = "forbidden",
-    justification = "Not allowed in this workspace (.claude/settings.json permissions.deny; AGENTS.md §1).",
+    justification = "Direct PowerShell launches are restricted. Codex also checks the host shell when it cannot split a script. Try simple commands or one Get-Content per path.",
 )
 
 prefix_rule(
     pattern = ["rtk", ["proxy", "bypass", "err", "test", "summary"], "pwsh"],
     decision = "forbidden",
-    justification = "Not allowed in this workspace (.claude/settings.json permissions.deny; AGENTS.md §1).",
+    justification = "Direct PowerShell launches are restricted. Codex also checks the host shell when it cannot split a script. Try simple commands or one Get-Content per path.",
 )
 
 prefix_rule(
     pattern = ["rtk", ["-v", "-vv", "-vvv", "--verbose", "--ultra-compact", "--skip-env"], "pwsh"],
     decision = "forbidden",
-    justification = "Not allowed in this workspace (.claude/settings.json permissions.deny; AGENTS.md §1).",
+    justification = "Direct PowerShell launches are restricted. Codex also checks the host shell when it cannot split a script. Try simple commands or one Get-Content per path.",
 )
 
 prefix_rule(
     pattern = ["rtk", ["-v", "-vv", "-vvv", "--verbose", "--ultra-compact", "--skip-env"], ["proxy", "bypass", "err", "test", "summary"], "pwsh"],
     decision = "forbidden",
-    justification = "Not allowed in this workspace (.claude/settings.json permissions.deny; AGENTS.md §1).",
+    justification = "Direct PowerShell launches are restricted. Codex also checks the host shell when it cannot split a script. Try simple commands or one Get-Content per path.",
 )
 
 prefix_rule(
