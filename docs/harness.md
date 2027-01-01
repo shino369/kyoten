@@ -103,9 +103,11 @@ Notes:
   `{}` causes Antigravity to deny it). Like Claude's rules, this is a guardrail, not a sandbox.
 - **Windows PowerShell in Codex.** Codex may check the host shell itself when it cannot
   parse a command, including a comma-separated list of paths. Both `pwsh` and `powershell`
-  remain forbidden. With the trusted `PreToolUse` guard, `Get-Content -LiteralPath a.md, b.md
--TotalCount 1` becomes two reads in order. The guard checks both paths against the read
-  rules before returning [`updatedInput`](https://developers.openai.com/codex/hooks/).
+  remain forbidden. With PowerShell 7 and the trusted `PreToolUse` guard,
+  `Get-Content -LiteralPath a.md, b.md -TotalCount 1` becomes two reads joined with `&&`,
+  stopping at the first failure. The guard checks both paths and their resolved targets
+  against the read rules and AGENTS.md §1 before returning
+  [`updatedInput`](https://developers.openai.com/codex/hooks/).
   This covers standalone `Get-Content` with simple relative paths, optional `-Path` or
   `-LiteralPath`, and an optional final `-Raw` or `-TotalCount N`. For older clients, disabled
   hooks, or more complex syntax, issue a separate command per path.

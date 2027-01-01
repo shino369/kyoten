@@ -144,7 +144,7 @@ describe('guardDecision paths and symlinks', () => {
       decide(bash('Get-Content AGENTS.md, README.md'), windowsCodex)
     ).toEqual({
       decision: 'rewrite',
-      command: "Get-Content 'AGENTS.md'; Get-Content 'README.md'",
+      command: "Get-Content 'AGENTS.md' && Get-Content 'README.md'",
     });
     expect(
       decide(
@@ -154,15 +154,30 @@ describe('guardDecision paths and symlinks', () => {
     ).toEqual({
       decision: 'rewrite',
       command:
-        "Get-Content -Path 'a b.md' -Raw; Get-Content -Path '資料\\c.md' -Raw; Get-Content -Path 'd.md' -Raw",
+        "Get-Content -Path 'a b.md' -Raw && Get-Content -Path '資料\\c.md' -Raw && Get-Content -Path 'd.md' -Raw",
     });
+  });
+
+  test.each([
+    'docs/.env.local',
+    '.envrc',
+    'docs\\Secrets\\file.txt',
+    'sub/credentials.json',
+    'sub/example.KEY',
+    'sub/example.pem',
+    '.aws/config',
+    '.ssh/config',
+  ])('should deny protected names before rewriting a list with %s', (file) => {
+    expect(decide(bash('Get-Content a, ' + file), windowsCodex)?.decision).toBe(
+      'deny'
+    );
   });
 
   test('should check all read targets including symlinks before splitting', () => {
     const options = {
       ...windowsCodex,
       realpath: (/** @type {string} */ file) =>
-        file === '/proj/link' ? '/proj/.env' : file,
+        file === '/proj/link' ? '/elsewhere/sub/.env.local' : file,
     };
     for (const command of ['Get-Content .ENV, a', 'Get-Content a, link']) {
       expect(decide(bash(command), options)).toMatchObject({
@@ -184,6 +199,10 @@ describe('guardDecision paths and symlinks', () => {
     'Get-Content a, b -Wait',
     'Get-Content "a,b"',
     'Get-Content a,,b',
+    'Get-Content a, b.md.',
+    "Get-Content a, 'b.md '",
+    "Get-Content a, 'dir /b.md'",
+    'Get-Content a, dir./b.md',
     'pwsh -Command "Get-Content a,b"',
     'powershell -Command "Get-Content a,b"',
   ])('should leave other commands to Codex policy: %s', (line) => {

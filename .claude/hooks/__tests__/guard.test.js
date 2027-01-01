@@ -59,7 +59,7 @@ describe('guard processHookInput', () => {
         permissionDecision: 'allow',
         updatedInput: {
           command:
-            "Get-Content -LiteralPath 'tasks/one/plan.md' -TotalCount 35; Get-Content -LiteralPath 'tasks/two/plan.md' -TotalCount 35",
+            "Get-Content -LiteralPath 'tasks/one/plan.md' -TotalCount 35 && Get-Content -LiteralPath 'tasks/two/plan.md' -TotalCount 35",
         },
       },
     });

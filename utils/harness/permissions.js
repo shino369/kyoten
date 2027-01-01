@@ -500,6 +500,18 @@ function absolute(cwd, file, home, platform) {
   return `${root.replace(/^(\/\/[^/]+)\/+/, '$1/')}${normalized}`;
 }
 
+// AGENTS.md §1 applies to the whole path, even outside the project via a
+// symlink. Some settings only cover the root or a specific home directory.
+const CODEX_PROTECTED_READS = [
+  '**/.env*',
+  '**/secrets/**',
+  '**/.ssh/**',
+  '**/.aws/**',
+  '**/*.pem',
+  '**/*.key',
+  '**/credentials.json',
+];
+
 /**
  * Codex may check a comma-separated PowerShell array against the forbidden
  * host shell. Split only standalone, static Get-Content reads. Keep the
@@ -518,7 +530,9 @@ function splitContentRead(command) {
     const file = quoted?.[2] ?? part;
     if (
       (!quoted && file.includes(' ')) ||
-      !/^[\p{L}\p{N}_.][\p{L}\p{N}_. /\\-]*$/u.test(file)
+      !/^[\p{L}\p{N}_.][\p{L}\p{N}_. /\\-]*$/u.test(file) ||
+      // Win32 can discard a trailing space or dot when opening a path.
+      file.split(/[\\/]/).some((part) => part !== '.' && /[. ]$/.test(part))
     )
       return null;
     paths[index] = file;
@@ -528,8 +542,9 @@ function splitContentRead(command) {
   return {
     paths,
     command: paths
-      .map((file) => 'Get-Content' + option + " '" + file + "'" + suffix)
-      .join('; '),
+      .map((file) => `Get-Content${option} '${file}'${suffix}`)
+      // Stop on the first error so a later read cannot hide the failure.
+      .join(' && '),
   };
 }
 
@@ -579,6 +594,12 @@ export function guardDecision(
         )
       );
       if (pattern) {
+        if (event.kind === 'shell') {
+          return /** @type {const} */ ({
+            decision: 'deny',
+            reason: `Cannot split a read of ${file}. Protected path (${pattern}).`,
+          });
+        }
         return /** @type {GuardDecision} */ ({
           decision,
           reason:
@@ -607,7 +628,12 @@ export function guardDecision(
     const read = splitContentRead(event.command);
     if (!read) return null;
     return (
-      protectedFile(permissions.deny.read, 'Read', 'deny', read.paths) ?? {
+      protectedFile(
+        [...permissions.deny.read, ...CODEX_PROTECTED_READS],
+        'Read',
+        'deny',
+        read.paths
+      ) ?? {
         decision: 'rewrite',
         command: read.command,
       }
