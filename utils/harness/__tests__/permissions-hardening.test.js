@@ -139,6 +139,21 @@ describe('guardDecision paths and symlinks', () => {
 
   const windowsCodex = { harness: 'codex', platform: 'win32' };
 
+  test('should resolve parent segments before checking Windows reads', () => {
+    const options = {
+      ...windowsCodex,
+      realpath: (/** @type {string} */ file) =>
+        file === '/proj/link' ? '/proj/secrets/item.txt' : file,
+    };
+    const fromSubdir = (/** @type {string} */ line) =>
+      decide({ cwd: '/proj/utils', ...bash(line) }, options);
+    expect(fromSubdir('Get-Content ../AGENTS.md,../docs/harness.md')).toEqual({
+      decision: 'rewrite',
+      command: "Get-Content '../AGENTS.md' && Get-Content '../docs/harness.md'",
+    });
+    expect(fromSubdir('Get-Content ./a,../link')?.decision).toBe('deny');
+  });
+
   test('should preserve static path arguments and read options on Windows Codex', () => {
     expect(
       decide(bash('Get-Content AGENTS.md, README.md'), windowsCodex)
@@ -203,6 +218,7 @@ describe('guardDecision paths and symlinks', () => {
     "Get-Content a, 'b.md '",
     "Get-Content a, 'dir /b.md'",
     'Get-Content a, dir./b.md',
+    'Get-Content a, .../b.md',
     'pwsh -Command "Get-Content a,b"',
     'powershell -Command "Get-Content a,b"',
   ])('should leave other commands to Codex policy: %s', (line) => {

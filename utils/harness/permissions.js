@@ -532,7 +532,9 @@ function splitContentRead(command) {
       (!quoted && file.includes(' ')) ||
       !/^[\p{L}\p{N}_.][\p{L}\p{N}_. /\\-]*$/u.test(file) ||
       // Win32 can discard a trailing space or dot when opening a path.
-      file.split(/[\\/]/).some((part) => part !== '.' && /[. ]$/.test(part))
+      file
+        .split(/[\\/]/)
+        .some((part) => part !== '.' && part !== '..' && /[. ]$/.test(part))
     )
       return null;
     paths[index] = file;
