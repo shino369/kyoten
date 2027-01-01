@@ -599,13 +599,14 @@ function contentPaths(words, quoted) {
       continue;
     }
     if (!next && !literal) {
-      if (
-        /^-(pattern|delimiter|exclude|include|encoding|context|totalcount|head|first|tail|last|readcount|culture|filter)$/i.test(
+      const option =
+        /^-(pattern|delimiter|exclude|include|encoding|context|totalcount|head|first|tail|last|readcount|culture|filter)(:|$)/i.exec(
           arg
-        )
-      ) {
-        next = 'data';
-        if (/^-pattern$/i.test(arg)) pattern = false;
+        );
+      if (option) {
+        if (option[2]) previous = 'data';
+        else next = 'data';
+        if (option[1].toLowerCase() === 'pattern') pattern = false;
         continue;
       }
       if (/^-(literalpath|path)$/i.test(arg)) {

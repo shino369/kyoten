@@ -6,12 +6,6 @@
  * @typedef {{words: string[], quoted: Set<number>}} PowerShellCommand
  */
 
-const TARGET = String.raw`(?:\[[\w., \t]+(?:\[\])?\][ \t]*)*\$[\w:.]+(?:\[[\w.]+\])*`;
-const ASSIGNMENT = new RegExp(
-  String.raw`${TARGET}(?:[ \t]*,[ \t]*${TARGET})*[ \t]*(?:[-+*/%]|\?\?)?=[ \t]*`,
-  'y'
-);
-
 /**
  * Quoted expressions are data, except in command position after a call
  * operator. Literal lists feed the enclosing command. Other statements in
@@ -59,12 +53,18 @@ export function powerShellCommands(input) {
 
     while (i < line.length && !ambiguous) {
       const c = line[i];
-      if (!words.length && word === null && (c === '$' || c === '[')) {
-        ASSIGNMENT.lastIndex = i;
-        if (ASSIGNMENT.test(line)) {
-          i = ASSIGNMENT.lastIndex;
-          continue;
-        }
+      // Outside quotes, reset at the operator, regardless of the variable's
+      // spelling, type, index or property syntax. Leave argument flags intact.
+      if (
+        c === '=' &&
+        !quoted.has(0) &&
+        /^(?:\$|\[)/.test(words[0] ?? word ?? '')
+      ) {
+        words = [];
+        quoted = new Set();
+        word = null;
+        i++;
+        continue;
       }
       if (line.startsWith('<#', i)) {
         endWord();
@@ -107,11 +107,16 @@ export function powerShellCommands(input) {
           else words.push(values[0]);
         } else if (words.length) {
           endWord();
+          // Keep the argument slot even when the group's result is unknown.
+          // Otherwise a switch such as -TotalCount consumes the next path.
+          if (!values.length) values.push('');
           for (const [index, value] of values.entries()) {
             if (index) words.push(',');
             quoted.add(words.length);
             words.push(value);
           }
+        } else {
+          for (const value of values) literals.push(value);
         }
       } else if (c === ')' && depth) {
         i++;
@@ -120,7 +125,12 @@ export function powerShellCommands(input) {
         endWord();
         words.push(',');
         i++;
-      } else if (c === '\n' && word === null && words.at(-1) === ',') {
+      } else if (
+        c === '\n' &&
+        word === null &&
+        words.at(-1) === ',' &&
+        !quoted.has(words.length - 1)
+      ) {
         i++;
       } else if (';&|\n{}'.includes(c)) {
         endStatement();
