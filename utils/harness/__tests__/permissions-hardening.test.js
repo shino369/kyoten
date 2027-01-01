@@ -205,6 +205,11 @@ describe('guardDecision paths and symlinks', () => {
     'Get-Content -Path:README.md',
     'Get-Item a,b; Get-Date # trailing comment',
     'Get-Content a,b; <# unfinished',
+    "$shellName = 'pwsh'",
+    '$names = @("pwsh","powershell")',
+    "$state.Result='pwsh'",
+    '$result = "PowerShell.exe"',
+    'Get-Content -LiteralPath @(\r\n "hello",\r\n "world"\r\n)',
     'Get-Content a,b; <# description #> Get-Date',
     'pnpm plugin add --dir ./plugin',
   ])('should preserve the original input and native policy for %s', (line) => {
@@ -275,6 +280,16 @@ describe('guardDecision paths and symlinks', () => {
 
   test.each([
     'Get-Content -LiteralPath a,\n link',
+    'Get-Content -LiteralPath @(\n "one",\n "link"\n)',
+    'Get-Content -LiteralPath one, # note\r\n link',
+    'Get-Content -LiteralPath `\r\nlink',
+    '$state.Result=Get-Content link',
+    '$files +=Get-Content link',
+    'Set-Location ~; Get-Content item',
+    'Set-Location -Path:sub; Get-Content nested',
+    'Set-Location -LiteralPath:sub; Get-Content nested',
+    "Get-Content '-Raw'",
+    'Get-Content "-Path"',
     'Get-Content -LiteralPath @("a","link")',
     "Get-Content ('a','link')",
     'Get-Content -LiteralPath a,"-link"',
@@ -285,6 +300,9 @@ describe('guardDecision paths and symlinks', () => {
     'apply_patch --help; Get-Content a,link',
   ])('should resolve static read targets in %s', (line) => {
     const links = new Set([
+      '/home/me/item',
+      '/proj/-Raw',
+      '/proj/-Path',
       '/proj/link',
       '/proj/-link',
       "/proj/O'Brien",

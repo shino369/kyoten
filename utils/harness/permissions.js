@@ -204,13 +204,16 @@ const HEREDOC_RE = /^<<(?!<)(-?)[ \t]*(['"]?)([A-Za-z0-9_.-]+)\2/;
  *
  * @param {string} line
  * @param {{ windowsPaths?: boolean, powershell?: boolean }} [options]
- * @returns {{ commands: string[][], nested: string[] }}
+ * @returns {{ commands: string[][], nested: string[], quoted: Map<string[], Set<number>> }}
  */
 function tokenize(line, { windowsPaths = false, powershell = false } = {}) {
   /** @type {string[][]} */
   const commands = [];
   /** @type {string[]} */
   const nested = [];
+  /** @type {Map<string[], Set<number>>} */
+  const quoted = new Map();
+  let invocation = false;
   /** @type {string[]} */
   let words = [];
   /** @type {string | null} */
@@ -223,6 +226,7 @@ function tokenize(line, { windowsPaths = false, powershell = false } = {}) {
     endWord();
     if (words.length > 0) commands.push(words);
     words = [];
+    invocation = false;
   };
   /** @type {{ delimiter: string, tabs: boolean }[]} */
   let heredocs = [];
@@ -245,11 +249,37 @@ function tokenize(line, { windowsPaths = false, powershell = false } = {}) {
   let literalArrays = 0;
   while (i < line.length) {
     const char = line[i];
+    if (powershell && !words.length && word === null && char === '$') {
+      const assignment = /^\$[\w:.]+[ \t]*(?:[-+*/%]|\?\?)?=[ \t]*/.exec(
+        line.slice(i)
+      );
+      if (assignment) {
+        i += assignment[0].length;
+        continue;
+      }
+    }
+    if (
+      powershell &&
+      word === null &&
+      (char === '"' || char === "'") &&
+      (words.length || !invocation)
+    ) {
+      const indices = quoted.get(words) ?? new Set();
+      indices.add(words.length);
+      quoted.set(words, indices);
+    }
     const heredoc =
       char === '<' && line[i - 1] !== '<'
         ? HEREDOC_RE.exec(line.slice(i, i + 256))
         : null;
-    if (powershell && char === ',') {
+    if (
+      powershell &&
+      char === '\n' &&
+      (literalArrays || (word === null && words.at(-1) === ','))
+    ) {
+      endWord();
+      i++;
+    } else if (powershell && char === ',') {
       endWord();
       words.push(',');
       i++;
@@ -333,6 +363,7 @@ function tokenize(line, { windowsPaths = false, powershell = false } = {}) {
       }
     } else if (SEPARATORS.has(char)) {
       endCommand();
+      invocation = char === '&' && line[i - 1] !== '&';
       i++;
     } else if (/\s/.test(char)) {
       endWord();
@@ -343,7 +374,7 @@ function tokenize(line, { windowsPaths = false, powershell = false } = {}) {
     }
   }
   endCommand();
-  return { commands, nested };
+  return { commands, nested, quoted };
 }
 
 /**
@@ -579,26 +610,31 @@ const CONTENT_COMMANDS = new Set([
 /** Inspect the submitted text, before Codex adds its host program. Never
  * evaluate arguments or reconstruct a script from the parsed words.
  * @param {string} script
- * @returns {string[][]}
+ * @returns {{words: string[], quoted: Set<number> | undefined}[]}
  */
 function windowsCommands(script) {
-  const { commands, nested } = tokenize(script, { powershell: true });
+  const { commands, nested, quoted } = tokenize(
+    script.replaceAll('\r\n', '\n'),
+    { powershell: true }
+  );
   const result = commands.flatMap((input) => {
-    let words = input;
-    if (words[0].startsWith('$')) {
-      if (/^(?:[-+*/%]|\?\?)?=$/.test(words[1])) words = words.slice(2);
-      else {
-        const name = words[0].replace(/^\$[\w:]+(?:[-+*/%]|\?\?)?=/, '');
-        words = name ? [name, ...words.slice(1)] : words.slice(1);
-      }
-    }
-    if (words[0] === '.' || words[0]?.toLowerCase() === 'return')
-      words = words.slice(1);
-    return realCommands(words, 'win32');
+    const indices = quoted.get(input);
+    // A quoted string in expression position is data. The call operator
+    // marks a quoted command as an invocation in tokenize().
+    if (indices?.has(0)) return [];
+    const words =
+      input[0] === '.' || input[0].toLowerCase() === 'return'
+        ? input.slice(1)
+        : input;
+    return realCommands(words, 'win32').map((args) => ({
+      words: args,
+      quoted:
+        indices &&
+        new Set([...indices].map((i) => i - (input.length - args.length))),
+    }));
   });
   return result.concat(nested.flatMap(windowsCommands));
 }
-
 /**
  * Codex owns approval prompts. PreToolUse cannot ask, and an opaque
  * script may never reach the matching prompt rule. Require the operation
@@ -629,34 +665,38 @@ function nativePrompt(script, prefix) {
 
 /** Track list values separately from switches and search expressions.
  * @param {string[]} words
+ * @param {Set<number> | undefined} quoted
  */
-function contentPaths(words) {
+function contentPaths(words, quoted) {
   const paths = [];
   let pattern = words[0] === 'select-string' || words[0] === 'sls';
   let next = '';
   let previous = '';
-  for (const arg of words.slice(1)) {
-    if (arg === ',') {
+  for (let i = 1; i < words.length; i++) {
+    const arg = words[i];
+    const literal = quoted?.has(i);
+    if (!literal && arg === ',') {
       next = previous;
       continue;
     }
-    if (!next && /^-(pattern|delimiter)$/i.test(arg)) {
-      next = 'data';
-      pattern = false;
-      continue;
-    }
-    if (!next && /^-(literalpath|path)$/i.test(arg)) {
-      next = 'path';
-      continue;
-    }
-    if (
-      !next &&
-      /^-(raw|list|quiet|simplematch|casesensitive|notmatch|allmatches)$/i.test(
-        arg
+    if (!next && !literal) {
+      if (/^-(pattern|delimiter)$/i.test(arg)) {
+        next = 'data';
+        pattern = false;
+        continue;
+      }
+      if (/^-(literalpath|path)$/i.test(arg)) {
+        next = 'path';
+        continue;
+      }
+      if (
+        /^-(raw|list|quiet|simplematch|casesensitive|notmatch|allmatches)$/i.test(
+          arg
+        )
       )
-    )
-      continue;
-    if (!next && /^-(literalpath|path):/i.test(arg)) next = 'path';
+        continue;
+      if (/^-(literalpath|path):/i.test(arg)) next = 'path';
+    }
     if (!next && pattern) {
       next = 'data';
       pattern = false;
@@ -693,7 +733,7 @@ function checkWindowsCommand(script, permissions, base, home, checkReads) {
   const files = [];
   let location = base;
   const prompts = [...permissions.ask.commands, ['rtk', 'run']];
-  for (const words of commands) {
+  for (const { words, quoted } of commands) {
     // PowerShell command names are case insensitive. Git flags are not.
     const startsWith = (/** @type {string[]} */ prefix) =>
       prefix.every(
@@ -712,17 +752,18 @@ function checkWindowsCommand(script, permissions, base, home, checkReads) {
     if (LOCATION_COMMANDS.has(words[0])) {
       const args = words
         .slice(1)
-        .filter((arg) => !/^-(literalpath|path)$/i.test(arg));
+        .filter((arg) => !/^-(literalpath|path)$/i.test(arg))
+        .map((arg) => arg.replace(/^-(?:literalpath|path):/i, ''));
       // The location may be conditional or fail. Check both possible roots
       // for one static change and reject ambiguous relative reads.
       location =
         location === base && args.length === 1 && !/[$*?[\]]/.test(args[0])
-          ? absolute(base, args[0], home, 'win32')
+          ? absolute(base, args[0] === '~' ? home : args[0], home, 'win32')
           : '';
       continue;
     }
     if (!CONTENT_COMMANDS.has(words[0])) continue;
-    for (const value of contentPaths(words)) {
+    for (const value of contentPaths(words, quoted)) {
       if (!location && !WINDOWS_ROOT.test(toSlash(value, 'win32')))
         return {
           decision: 'deny',
