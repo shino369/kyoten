@@ -14,7 +14,7 @@
  * @returns {PowerShellCommand[] | null} null for ambiguous calls or excessive nesting
  */
 export function powerShellCommands(input) {
-  const line = input.replaceAll('\r\n', '\n');
+  const line = input.replace(/\r\n?/g, '\n');
   /** @type {PowerShellCommand[]} */
   const commands = [];
   let i = 0;
@@ -66,7 +66,16 @@ export function powerShellCommands(input) {
         i++;
         continue;
       }
-      if (line.startsWith('<#', i)) {
+      if (line.startsWith('${', i)) {
+        // Braces within a variable name do not introduce a script block.
+        const start = i;
+        i += 2;
+        while (i < line.length && line[i] !== '}') {
+          if (line[i] === '`') i++;
+          i++;
+        }
+        word = (word ?? '') + line.slice(start, ++i);
+      } else if (line.startsWith('<#', i)) {
         endWord();
         const end = line.indexOf('#>', i + 2);
         i = end < 0 ? line.length : end + 2;
@@ -105,8 +114,9 @@ export function powerShellCommands(input) {
         if (call && !words.length && word === null) {
           if (values.length !== 1) ambiguous = true;
           else words.push(values[0]);
-        } else if (words.length) {
+        } else if (words.length || values.length) {
           endWord();
+          // A leading group may be the first element of a longer list.
           // Keep the argument slot even when the group's result is unknown.
           // Otherwise a switch such as -TotalCount consumes the next path.
           if (!values.length) values.push('');
@@ -115,8 +125,6 @@ export function powerShellCommands(input) {
             quoted.add(words.length);
             words.push(value);
           }
-        } else {
-          for (const value of values) literals.push(value);
         }
       } else if (c === ')' && depth) {
         i++;

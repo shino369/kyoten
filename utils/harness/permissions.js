@@ -604,12 +604,12 @@ function contentPaths(words, quoted) {
           arg
         );
       if (option) {
-        if (option[2]) previous = 'data';
+        if (option[2] && option[0].length < arg.length) previous = 'data';
         else next = 'data';
         if (option[1].toLowerCase() === 'pattern') pattern = false;
         continue;
       }
-      if (/^-(literalpath|path)$/i.test(arg)) {
+      if (/^-(literalpath|path):?$/i.test(arg)) {
         next = 'path';
         continue;
       }
