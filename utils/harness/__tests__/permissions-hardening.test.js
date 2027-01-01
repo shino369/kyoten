@@ -248,6 +248,12 @@ describe('guardDecision paths and symlinks', () => {
     'Get-Content -LiteralPath @(\r\n "hello",\r\n "world"\r\n)',
     'Get-Content a,b; <# description #> Get-Date',
     'pnpm plugin add --dir ./plugin',
+    "@{ npm = '10'; pwsh = '7' }",
+    "Select-Object @{ Name = 'npm'; Expression = { $_.Name } }",
+    "@'\nDon't run this:\nnpm install\n'@ | Set-Content docs/guide.md",
+    '@"\n`$(pwsh -Version)\n"@',
+    'Get-Content (Join-Path docs harness.md)',
+    'Get-Content (Get-Item README.md)',
   ])('should preserve the original input and native policy for %s', (line) => {
     expect(windowsShell(line)).toBeNull();
   });
@@ -323,6 +329,21 @@ describe('guardDecision paths and symlinks', () => {
     'Get-Content -LiteralPath:docs/.env.test',
     'Get-Item a,b; . powershell -Version',
     'Get-Item a,b; `\npwsh -Version',
+    '@{ a = pwsh -Version }',
+    "@{ 'a' = pwsh -Version }",
+    '@{ a = npm test }',
+    '@{ a = git merge topic }',
+    '@{ a = Get-Content .env }',
+    '[pscustomobject]@{ a = pwsh -Version }',
+    '@{ a = { pwsh -Version }; b = 1 }',
+    "@{ a = { Write-Output 'ok' }; b = pwsh -Version }",
+    '@{ a = @{ b = pwsh -Version } }',
+    '@{ a = 1\n b = pwsh -Version }',
+    "@'\npwsh\n'@ | Out-Null; & @'\npwsh\n'@ -Version",
+    "Get-Content @'\n.env\n'@",
+    '@"\none "quote\n\'$(pwsh -Version)\'\n"@',
+    '@"\none "quote\n\'$(Get-Content .env)\'\n"@',
+    'Get-Content FileSystem::',
   ])('should block restricted or hidden approval commands: %s', (line) => {
     expect(windowsShell(line)?.decision).toBe('deny');
   });
@@ -414,6 +435,7 @@ describe('guardDecision paths and symlinks', () => {
     'Get-Content a.md, .env.d/example.txt',
     'Get-Content a.md, .env/example.txt',
     'Get-Content -LiteralPath a, "docs/.env.local" | Select-Object -First 1',
+    'Get-Content (Get-Date), .env',
     'Get-Content a, b.key.',
     "Get-Content a, 'b.key '",
     "Get-Content a, 'secrets /b.md'",

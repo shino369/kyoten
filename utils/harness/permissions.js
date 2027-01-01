@@ -651,7 +651,11 @@ function fileSystemPath(path) {
     ''
   );
   // A drive-relative path depends on the current location of another drive.
-  return file.includes('::') || /^[A-Za-z]:(?![\\/])/.test(file) ? null : file;
+  return file.includes('::') ||
+    /^[A-Za-z]:(?![\\/])/.test(file) ||
+    (path && !file)
+    ? null
+    : file;
 }
 
 /**
@@ -705,12 +709,13 @@ function checkWindowsCommand(script, permissions, base, home, checkReads) {
     if (!CONTENT_COMMANDS.has(words[0])) continue;
     for (const path of contentPaths(words, quoted)) {
       const value = fileSystemPath(path);
-      if (!value)
+      if (value === null)
         return {
           decision: 'deny',
           reason:
             'Use a filesystem path relative to the working directory or a full path with a drive root.',
         };
+      if (!value) continue;
       if (!location && !WINDOWS_ROOT.test(toSlash(value, 'win32')))
         return {
           decision: 'deny',

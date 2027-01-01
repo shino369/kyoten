@@ -20,8 +20,12 @@ export function powerShellCommands(input) {
   let i = 0;
   let ambiguous = false;
 
-  /** @param {number} depth @returns {string[]} */
-  function scan(depth) {
+  /**
+   * @param {number} depth
+   * @param {{ close?: string, hash?: boolean }} [scope]
+   * @returns {string[]}
+   */
+  function scan(depth, { close = '', hash = false } = {}) {
     if (depth > 64) {
       ambiguous = true;
       return [];
@@ -35,6 +39,7 @@ export function powerShellCommands(input) {
     /** @type {string | null} */
     let word = null;
     let call = false;
+    let inKey = hash;
     const endWord = () => {
       if (word !== null) words.push(word);
       word = null;
@@ -49,20 +54,28 @@ export function powerShellCommands(input) {
       words = [];
       quoted = new Set();
       call = false;
+      inKey = hash;
+    };
+    const scanSubexpr = () => {
+      i += 2;
+      const values = scan(depth + 1, { close: ')' });
+      if (values.length === 1) word = (word ?? '') + values[0];
+      else if (call && !words.length) ambiguous = true;
     };
 
     while (i < line.length && !ambiguous) {
       const c = line[i];
-      // Outside quotes, reset at the operator, regardless of the variable's
-      // spelling, type, index or property syntax. Leave argument flags intact.
+      // Outside quotes, reset at the operator for variable assignments and
+      // hashtable entry keys. Leave argument flags intact.
       if (
         c === '=' &&
-        !quoted.has(0) &&
-        /^(?:\$|\[)/.test(words[0] ?? word ?? '')
+        (inKey || (!quoted.has(0) && /^(?:\$|\[)/.test(words[0] ?? word ?? '')))
       ) {
         words = [];
         quoted = new Set();
         word = null;
+        call = false;
+        inKey = false;
         i++;
         continue;
       }
@@ -86,6 +99,27 @@ export function powerShellCommands(input) {
         const escaped = line[++i];
         if (escaped && escaped !== '\n') word = (word ?? '') + escaped;
         i++;
+      } else if (
+        (c === "'" || c === '"') &&
+        word === '@' &&
+        /^[ \t]*\n/.test(line.slice(i + 1))
+      ) {
+        if (words.length || !call) quoted.add(words.length);
+        word = '';
+        i = line.indexOf('\n', i + 1) + 1;
+        while (i < line.length && !ambiguous) {
+          if (line[i - 1] === '\n' && line.startsWith(c + '@', i)) {
+            if (word.endsWith('\n')) word = word.slice(0, -1);
+            i += 2;
+            break;
+          }
+          if (c === '"' && line.startsWith('$(', i)) {
+            scanSubexpr();
+            continue;
+          }
+          if (c === '"' && line[i] === '`') i++;
+          word += line[i++] ?? '';
+        }
       } else if (c === "'" || c === '"') {
         if (word === null && (words.length || !call)) quoted.add(words.length);
         word ??= '';
@@ -95,22 +129,28 @@ export function powerShellCommands(input) {
             i++;
             if (line[i] !== c) break;
           } else if (c === '"' && line.startsWith('$(', i)) {
-            i += 2;
-            const values = scan(depth + 1);
-            if (values.length === 1) word += values[0];
-            else if (call && !words.length) ambiguous = true;
+            scanSubexpr();
             continue;
           } else if (c === '"' && line[i] === '`') {
             i++;
           }
           word += line[i++] ?? '';
         }
+      } else if (c === '{' && word?.endsWith('@')) {
+        word = word.slice(0, -1) || null;
+        endWord();
+        i++;
+        scan(depth + 1, { close: '}', hash: true });
+      } else if (c === '{') {
+        endStatement();
+        i++;
+        scan(depth + 1, { close: '}' });
       } else if (
         c === '(' ||
         ((c === '$' || c === '@') && line[i + 1] === '(')
       ) {
         i += c === '(' ? 1 : 2;
-        const values = scan(depth + 1);
+        const values = scan(depth + 1, { close: ')' });
         if (call && !words.length && word === null) {
           if (values.length !== 1) ambiguous = true;
           else words.push(values[0]);
@@ -126,7 +166,7 @@ export function powerShellCommands(input) {
             words.push(value);
           }
         }
-      } else if (c === ')' && depth) {
+      } else if (c === close) {
         i++;
         break;
       } else if (c === ',') {
@@ -140,7 +180,7 @@ export function powerShellCommands(input) {
         !quoted.has(words.length - 1)
       ) {
         i++;
-      } else if (';&|\n{}'.includes(c)) {
+      } else if (';&|\n}'.includes(c)) {
         endStatement();
         call = c === '&' && line[i - 1] !== '&';
         i++;
