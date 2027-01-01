@@ -181,64 +181,68 @@ prefix_rule(
     justification = "Not allowed in this workspace (.claude/settings.json permissions.deny; AGENTS.md §1).",
 )
 
+host_executable(name="powershell.exe", paths=[])
+
 prefix_rule(
-    pattern = ["powershell"],
+    pattern = [["powershell", "powershell.exe"]],
     decision = "forbidden",
-    justification = "Direct PowerShell launches are restricted. Codex also checks the host shell when it cannot split a script. Try simple commands or one Get-Content per path.",
+    justification = "Direct PowerShell launches are restricted. Submit the command itself.",
 )
 
 prefix_rule(
-    pattern = ["rtk", "powershell"],
+    pattern = ["rtk", ["powershell", "powershell.exe"]],
     decision = "forbidden",
-    justification = "Direct PowerShell launches are restricted. Codex also checks the host shell when it cannot split a script. Try simple commands or one Get-Content per path.",
+    justification = "Direct PowerShell launches are restricted. Submit the command itself.",
 )
 
 prefix_rule(
-    pattern = ["rtk", ["proxy", "bypass", "err", "test", "summary"], "powershell"],
+    pattern = ["rtk", ["proxy", "bypass", "err", "test", "summary"], ["powershell", "powershell.exe"]],
     decision = "forbidden",
-    justification = "Direct PowerShell launches are restricted. Codex also checks the host shell when it cannot split a script. Try simple commands or one Get-Content per path.",
+    justification = "Direct PowerShell launches are restricted. Submit the command itself.",
 )
 
 prefix_rule(
-    pattern = ["rtk", ["-v", "-vv", "-vvv", "--verbose", "--ultra-compact", "--skip-env"], "powershell"],
+    pattern = ["rtk", ["-v", "-vv", "-vvv", "--verbose", "--ultra-compact", "--skip-env"], ["powershell", "powershell.exe"]],
     decision = "forbidden",
-    justification = "Direct PowerShell launches are restricted. Codex also checks the host shell when it cannot split a script. Try simple commands or one Get-Content per path.",
+    justification = "Direct PowerShell launches are restricted. Submit the command itself.",
 )
 
 prefix_rule(
-    pattern = ["rtk", ["-v", "-vv", "-vvv", "--verbose", "--ultra-compact", "--skip-env"], ["proxy", "bypass", "err", "test", "summary"], "powershell"],
+    pattern = ["rtk", ["-v", "-vv", "-vvv", "--verbose", "--ultra-compact", "--skip-env"], ["proxy", "bypass", "err", "test", "summary"], ["powershell", "powershell.exe"]],
     decision = "forbidden",
-    justification = "Direct PowerShell launches are restricted. Codex also checks the host shell when it cannot split a script. Try simple commands or one Get-Content per path.",
+    justification = "Direct PowerShell launches are restricted. Submit the command itself.",
+)
+
+host_executable(name="pwsh.exe", paths=[])
+
+prefix_rule(
+    pattern = [["pwsh", "pwsh.exe"]],
+    decision = "forbidden",
+    justification = "Direct PowerShell launches are restricted. Submit the command itself.",
 )
 
 prefix_rule(
-    pattern = ["pwsh"],
+    pattern = ["rtk", ["pwsh", "pwsh.exe"]],
     decision = "forbidden",
-    justification = "Direct PowerShell launches are restricted. Codex also checks the host shell when it cannot split a script. Try simple commands or one Get-Content per path.",
+    justification = "Direct PowerShell launches are restricted. Submit the command itself.",
 )
 
 prefix_rule(
-    pattern = ["rtk", "pwsh"],
+    pattern = ["rtk", ["proxy", "bypass", "err", "test", "summary"], ["pwsh", "pwsh.exe"]],
     decision = "forbidden",
-    justification = "Direct PowerShell launches are restricted. Codex also checks the host shell when it cannot split a script. Try simple commands or one Get-Content per path.",
+    justification = "Direct PowerShell launches are restricted. Submit the command itself.",
 )
 
 prefix_rule(
-    pattern = ["rtk", ["proxy", "bypass", "err", "test", "summary"], "pwsh"],
+    pattern = ["rtk", ["-v", "-vv", "-vvv", "--verbose", "--ultra-compact", "--skip-env"], ["pwsh", "pwsh.exe"]],
     decision = "forbidden",
-    justification = "Direct PowerShell launches are restricted. Codex also checks the host shell when it cannot split a script. Try simple commands or one Get-Content per path.",
+    justification = "Direct PowerShell launches are restricted. Submit the command itself.",
 )
 
 prefix_rule(
-    pattern = ["rtk", ["-v", "-vv", "-vvv", "--verbose", "--ultra-compact", "--skip-env"], "pwsh"],
+    pattern = ["rtk", ["-v", "-vv", "-vvv", "--verbose", "--ultra-compact", "--skip-env"], ["proxy", "bypass", "err", "test", "summary"], ["pwsh", "pwsh.exe"]],
     decision = "forbidden",
-    justification = "Direct PowerShell launches are restricted. Codex also checks the host shell when it cannot split a script. Try simple commands or one Get-Content per path.",
-)
-
-prefix_rule(
-    pattern = ["rtk", ["-v", "-vv", "-vvv", "--verbose", "--ultra-compact", "--skip-env"], ["proxy", "bypass", "err", "test", "summary"], "pwsh"],
-    decision = "forbidden",
-    justification = "Direct PowerShell launches are restricted. Codex also checks the host shell when it cannot split a script. Try simple commands or one Get-Content per path.",
+    justification = "Direct PowerShell launches are restricted. Submit the command itself.",
 )
 
 prefix_rule(

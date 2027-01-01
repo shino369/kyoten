@@ -5,7 +5,8 @@
  * - Codex: `Bash(...)` deny entries become execpolicy `forbidden` rules and
  *   ask entries `prompt` rules (`.codex/rules/workspace.rules`, written by
  *   `pnpm harness sync`). Codex splits `bash -lc` scripts into commands
- *   before it applies them. Its patches are checked by the guard hook.
+ *   before it applies them. The guard checks patches and original Windows
+ *   shell commands before Codex adds its PowerShell host.
  * - DSH has no command rules: the guard hook (`.claude/hooks/guard.js`)
  *   denies or asks for its shell commands, reads, and edits.
  *
@@ -27,8 +28,7 @@ const ALTERNATIVES = {
 };
 const DENIED =
   'Not allowed in this workspace (.claude/settings.json permissions.deny; AGENTS.md §1).';
-const POWERSHELL_DENIED =
-  'Direct PowerShell launches are restricted. Codex also checks the host shell when it cannot split a script. Try simple commands or one Get-Content per path.';
+const POWERSHELL_HOSTS = new Set(['pwsh', 'powershell']);
 const ASK =
   'Ask the user first (.claude/settings.json permissions.ask; AGENTS.md §1).';
 const RTK_RUN =
@@ -118,7 +118,7 @@ export function renderCodexRules(permissions) {
    * Each rule as written and behind rtk (`rtk rm`, `rtk proxy rm`), which
    * agents set up for rtk-ai/rtk put before every command.
    *
-   * @param {string[]} words
+   * @param {(string | string[])[]} words
    * @param {'forbidden' | 'prompt'} decision
    * @param {string} why
    */
@@ -137,15 +137,23 @@ export function renderCodexRules(permissions) {
     ['rtk', RTK_FLAGS, 'run'],
   ].map((w) => rule(w, 'prompt', RTK_RUN));
   const rules = [
-    ...permissions.deny.commands.flatMap((words) =>
-      wrapped(
-        words,
-        'forbidden',
-        words.length === 1 && ['pwsh', 'powershell'].includes(words[0])
-          ? POWERSHELL_DENIED
-          : justification(words)
-      )
-    ),
+    ...permissions.deny.commands.flatMap((words) => {
+      const [name] = words;
+      if (words.length !== 1 || !POWERSHELL_HOSTS.has(name))
+        return wrapped(words, 'forbidden', justification(words));
+      // Opaque PowerShell scripts are evaluated as an absolute host path.
+      // Keep direct names forbidden without matching that path by basename.
+      // The Windows PreToolUse guard sees explicit paths before wrapping.
+      const exe = name + '.exe';
+      return [
+        `host_executable(name="${exe}", paths=[])`,
+        ...wrapped(
+          [[name, exe]],
+          'forbidden',
+          'Direct PowerShell launches are restricted. Submit the command itself.'
+        ),
+      ];
+    }),
     ...permissions.ask.commands.flatMap((words) =>
       wrapped(words, 'prompt', ASK)
     ),
@@ -195,10 +203,10 @@ const HEREDOC_RE = /^<<(?!<)(-?)[ \t]*(['"]?)([A-Za-z0-9_.-]+)\2/;
  * delimiter line, or to the end when that line never comes (as in bash).
  *
  * @param {string} line
- * @param {{ windowsPaths?: boolean }} [options]
+ * @param {{ windowsPaths?: boolean, powershell?: boolean }} [options]
  * @returns {{ commands: string[][], nested: string[] }}
  */
-function tokenize(line, { windowsPaths = false } = {}) {
+function tokenize(line, { windowsPaths = false, powershell = false } = {}) {
   /** @type {string[][]} */
   const commands = [];
   /** @type {string[]} */
@@ -240,7 +248,17 @@ function tokenize(line, { windowsPaths = false } = {}) {
       char === '<' && line[i - 1] !== '<'
         ? HEREDOC_RE.exec(line.slice(i, i + 256))
         : null;
-    if (heredoc) {
+    if (powershell && char === ',') {
+      endWord();
+      i++;
+    } else if (powershell && char === '#' && word === null) {
+      const end = line.indexOf('\n', i);
+      i = end === -1 ? line.length : end;
+    } else if (powershell && char === '`') {
+      const escaped = line[++i];
+      if (escaped && escaped !== '\n') word = (word ?? '') + escaped;
+      i++;
+    } else if (heredoc) {
       endWord();
       heredocs.push({ delimiter: heredoc[3], tabs: heredoc[1] === '-' });
       i += heredoc[0].length;
@@ -257,15 +275,21 @@ function tokenize(line, { windowsPaths = false } = {}) {
       let text = '';
       i++;
       while (i < line.length && line[i] !== '"') {
-        if (line[i] === '\\' && /["\\$`\n]/.test(line[i + 1] ?? '')) i++;
+        if (
+          powershell
+            ? line[i] === '`'
+            : line[i] === '\\' && /["\\$`\n]/.test(line[i + 1] ?? '')
+        )
+          i++;
         text += line[i++];
       }
       i++;
       word = (word ?? '') + text;
       for (const match of text.matchAll(SUBSTITUTION_RE)) {
-        nested.push(match[1] ?? match[2]);
+        if (!powershell || match[1] !== undefined)
+          nested.push(match[1] ?? match[2]);
       }
-    } else if (char === '\\') {
+    } else if (char === '\\' && !powershell) {
       const next = line[i + 1];
       if (
         word !== null &&
@@ -331,7 +355,11 @@ function realCommands(input, platform) {
         // `rtk run` passes its words to `sh -c`, quoted as one or not.
         let line = words.slice(1);
         while (line[0]?.startsWith('-')) line = line.slice(1);
-        return [...found, ...simpleCommands(line.join(' '), platform)];
+        return [
+          ...found,
+          ['rtk', 'run'],
+          ...simpleCommands(line.join(' '), platform),
+        ];
       }
       if (RTK_PASSTHROUGH.includes(words[0])) words = words.slice(1);
       continue;
@@ -512,55 +540,127 @@ const CODEX_PROTECTED_READS = [
   '**/credentials.json',
 ];
 
-/**
- * Codex may check a comma-separated PowerShell array against the forbidden
- * host shell. Split only standalone, static Get-Content reads. Keep the
- * grammar small: no providers, expansions, wildcards or compound commands.
- * @param {string} command
+const CONTENT_COMMANDS = new Set([
+  'get-content',
+  'gc',
+  'cat',
+  'type',
+  'select-string',
+  'sls',
+]);
+
+/** Inspect the submitted text, before Codex adds its host program. Never
+ * evaluate arguments or reconstruct a script from the parsed words.
+ * @param {string} script
+ * @returns {string[][]}
  */
-function splitContentRead(command) {
-  const match =
-    /^Get-Content[ \t]+(?:(-LiteralPath|-Path)[ \t]+)?(.+?)(?:[ \t]+(-TotalCount[ \t]+\d+|-Raw))?$/i.exec(
-      command.trim()
-    );
-  if (!match || !match[2].includes(',')) return null;
-  const paths = match[2].split(',').map((part) => part.trim());
-  for (const [index, part] of paths.entries()) {
-    const quoted = /^(['"])(.+)\1$/.exec(part);
-    const file = quoted?.[2] ?? part;
-    if (
-      (!quoted && file.includes(' ')) ||
-      !/^[\p{L}\p{N}_.][\p{L}\p{N}_. /\\-]*$/u.test(file) ||
-      // Win32 can discard a trailing space or dot when opening a path.
-      file
-        .split(/[\\/]/)
-        .some((part) => part !== '.' && part !== '..' && /[. ]$/.test(part))
+function windowsCommands(script) {
+  const { commands, nested } = tokenize(script, { powershell: true });
+  const result = commands.flatMap((input) => {
+    let words = input;
+    if (words[0].startsWith('$')) {
+      if (words[1] === '=') words = words.slice(2);
+      else {
+        const name = words[0].replace(/^\$[\w:]+=/, '');
+        words = name ? [name, ...words.slice(1)] : words.slice(1);
+      }
+    }
+    if (words[0] === '.' || words[0]?.toLowerCase() === 'return')
+      words = words.slice(1);
+    return realCommands(words, 'win32');
+  });
+  return result.concat(nested.flatMap(windowsCommands));
+}
+
+/**
+ * Codex owns approval prompts. PreToolUse cannot ask, and an opaque
+ * script may never reach the matching prompt rule. Require the operation
+ * on its own in a form the native prefix matcher can inspect.
+ * @param {string} script
+ * @param {string[]} prefix
+ */
+function nativePrompt(script, prefix) {
+  const words = script.trim().split(/\s+/);
+  return (
+    prefix.every((word, i) => words[i] === word) &&
+    !/[\r\n]/.test(script) &&
+    words.every(
+      (word) =>
+        /^(['"]?)[\w./:\\-]+\1$/.test(word) &&
+        (!word.startsWith('--') || /^--[a-z-]+$/i.test(word))
     )
-      return null;
-    paths[index] = file;
+  );
+}
+
+/**
+ * @param {string} script
+ * @param {Permissions} permissions
+ * @param {(files: string[]) => GuardDecision | null} checkReads
+ * @returns {GuardDecision | null}
+ */
+function checkWindowsCommand(script, permissions, checkReads) {
+  const commands = windowsCommands(script);
+  const files = [];
+  const prompts = [...permissions.ask.commands, ['rtk', 'run']];
+  for (const words of commands) {
+    // PowerShell command names are case insensitive. Git flags are not.
+    const startsWith = (/** @type {string[]} */ prefix) =>
+      prefix.every(
+        (word, i) => (i === 0 ? word.toLowerCase() : word) === words[i]
+      );
+    const denied = permissions.deny.commands.find(startsWith);
+    if (denied) return { decision: 'deny', reason: justification(denied) };
+    const ask = prompts.find(startsWith);
+    if (ask && !nativePrompt(script, ask)) {
+      return {
+        decision: 'deny',
+        reason:
+          'Run the approval-sensitive command separately so Codex can prompt.',
+      };
+    }
+    if (!CONTENT_COMMANDS.has(words[0])) continue;
+    let positionalPattern = words[0] === 'select-string' || words[0] === 'sls';
+    for (let i = 1; i < words.length; i++) {
+      const arg = words[i];
+      // A search expression or delimiter is data and can look like a path.
+      if (/^-(pattern|delimiter)$/i.test(arg)) {
+        positionalPattern = false;
+        i++;
+        continue;
+      }
+      if (/^-(literalpath|path)(:|$)/i.test(arg)) positionalPattern = false;
+      if (/^-[a-z]+$/i.test(arg)) continue;
+      if (positionalPattern) {
+        positionalPattern = false;
+        continue;
+      }
+      const value = arg.replace(/^-(?:literalpath|path):/i, '');
+      if (
+        value
+          .split(/[\\/]/)
+          .some((part) => part !== '.' && part !== '..' && /[. ]$/.test(part))
+      )
+        return {
+          decision: 'deny',
+          reason: 'Ambiguous Windows read path ending in a space or dot.',
+        };
+      files.push(value);
+    }
   }
-  const option = match[1] ? ' ' + match[1] : '';
-  const suffix = match[3] ? ' ' + match[3] : '';
-  return {
-    paths,
-    command: paths
-      .map((file) => `Get-Content${option} '${file}'${suffix}`)
-      // Stop on the first error so a later read cannot hide the failure.
-      .join(' && '),
-  };
+  return files.length ? checkReads(files) : null;
 }
 
 /**
  * What the guard hook says about a tool call: deny an edit or a read of a
- * protected path; in DSH and Antigravity also deny or ask for a shell command
- * (Codex has its own command rules). Null to let it through.
+ * protected path, or check the harness's shell input. Null leaves native
+ * permissions and sandbox decisions in charge.
  *
  * @param {Record<string, any>} input PreToolUse payload
  * @param {Permissions} permissions
  * @param {{ harness: import('./input.js').Harness, projectDir: string, home: string, platform?: string, realpath?: (file: string) => string }} options
  *   `realpath` must fail soft (return its argument for a missing file); a
  *   file is checked as given and as resolved, so a symlink cannot hide it.
- * @returns {GuardDecision | {decision: 'rewrite', command: string} | null}
+ * @returns {GuardDecision | null}
  */
 export function guardDecision(
   input,
@@ -599,7 +699,7 @@ export function guardDecision(
         if (event.kind === 'shell') {
           return /** @type {const} */ ({
             decision: 'deny',
-            reason: `Cannot split a read of ${file}. Protected path (${pattern}).`,
+            reason: `Protected read path (${pattern}).`,
           });
         }
         return /** @type {GuardDecision} */ ({
@@ -621,24 +721,14 @@ export function guardDecision(
   }
   if (event.kind === 'read')
     return protectedFile(permissions.deny.read, 'Read');
-  if (
-    harness === 'codex' &&
-    platform === 'win32' &&
-    event.name === 'Bash' &&
-    typeof input.tool_input?.command === 'string'
-  ) {
-    const read = splitContentRead(event.command);
-    if (!read) return null;
-    return (
+  if (harness === 'codex' && platform === 'win32' && event.kind === 'shell') {
+    return checkWindowsCommand(event.command, permissions, (files) =>
       protectedFile(
         [...permissions.deny.read, ...CODEX_PROTECTED_READS],
         'Read',
         'deny',
-        read.paths
-      ) ?? {
-        decision: 'rewrite',
-        command: read.command,
-      }
+        files
+      )
     );
   }
   if (event.kind !== 'shell' || (harness !== 'dsh' && harness !== 'agy'))

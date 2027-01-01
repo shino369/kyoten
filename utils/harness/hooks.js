@@ -159,8 +159,8 @@ export const HOOKS = [
     script: '.claude/hooks/guard.js',
     timeout: 5,
     // Claude Code enforces .claude/settings.json permissions itself. Codex
-    // gets its shell rules from .codex/rules/workspace.rules; the guard
-    // checks the paths its patches edit.
+    // uses .codex/rules/workspace.rules plus the guard for patch paths
+    // and the original Windows command before PowerShell wrapping.
     codex: [{ event: 'PreToolUse', matcher: 'Bash|apply_patch' }],
     dsh: [
       {

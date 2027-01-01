@@ -147,32 +147,80 @@ describe('guardDecision paths and symlinks', () => {
     };
     const fromSubdir = (/** @type {string} */ line) =>
       decide({ cwd: '/proj/utils', ...bash(line) }, options);
-    expect(fromSubdir('Get-Content ../AGENTS.md,../docs/harness.md')).toEqual({
-      decision: 'rewrite',
-      command: "Get-Content '../AGENTS.md' && Get-Content '../docs/harness.md'",
-    });
+    expect(
+      fromSubdir('Get-Content ../AGENTS.md,../docs/harness.md')
+    ).toBeNull();
     expect(fromSubdir('Get-Content ./a,../link')?.decision).toBe('deny');
   });
 
-  test('should preserve static path arguments and read options on Windows Codex', () => {
-    expect(
-      decide(bash('Get-Content AGENTS.md, README.md'), windowsCodex)
-    ).toEqual({
-      decision: 'rewrite',
-      command: "Get-Content 'AGENTS.md' && Get-Content 'README.md'",
+  const shellRules = readPermissions({
+    permissions: {
+      deny: [
+        'Bash(pwsh *)',
+        'Bash(powershell *)',
+        'Bash(npm *)',
+        'Bash(Invoke-WebRequest *)',
+        'Bash(git push --force:*)',
+      ],
+      ask: ['Bash(git merge:*)', 'Bash(pnpm plugin add:*)'],
+    },
+  });
+  const windowsShell = (/** @type {string} */ command) =>
+    guardDecision(bash(command), shellRules, {
+      ...where,
+      harness: 'codex',
+      platform: 'win32',
     });
-    expect(
-      decide(
-        bash(`Get-Content -Path 'a b.md',"資料\\c.md",d.md -Raw`),
-        windowsCodex
-      )
-    ).toEqual({
-      decision: 'rewrite',
-      command:
-        "Get-Content -Path 'a b.md' -Raw && Get-Content -Path '資料\\c.md' -Raw && Get-Content -Path 'd.md' -Raw",
-    });
+
+  test.each([
+    'Get-Content AGENTS.md, README.md',
+    "Get-Content -Path 'a b.md',資料\\c.md,d.md -Raw",
+    'Get-Content -Raw a.md,b.md | Select-Object -First 1',
+    'Get-Content -Path one,two -Encoding utf8',
+    '(Get-Content config.json -Raw | ConvertFrom-Json).name',
+    'Get-ChildItem | Where-Object { $_.Name -eq "pwsh" }',
+    'Get-ChildItem | Select-Object Name,Length',
+    'git diff -- README.md',
+    'git log -1 --oneline -- README.md',
+    'pnpm task help --e2e required',
+    "Write-Output 'pwsh; npm i'",
+    'Get-Content a,b # pwsh -Version',
+    '# npm\nGet-Content readme.md',
+    'Write-Output "a`"quote"',
+    'Get-Content a` b.md,readme.md',
+    "Select-String -Pattern 'secret.key' -Path README.md",
+    "Select-String 'token.' README.md",
+    'Get-Content -Delimiter abc. README.md',
+    "git merge 'topic'",
+    'git merge topic',
+    'pnpm plugin add --dir ./plugin',
+  ])('should preserve the original input and native policy for %s', (line) => {
+    expect(windowsShell(line)).toBeNull();
   });
 
+  test.each([
+    'pwsh -Version',
+    'POWERSHELL.EXE -Version',
+    'C:\\tools\\pwsh.exe -Version',
+    "& 'C:\\Program Files\\PowerShell\\7\\pwsh.exe' -Version",
+    'Get-Content a,b; pwsh -Version',
+    'Get-Item a,b | ForEach-Object { powershell -Version }',
+    'rtk proxy pwsh -Version',
+    'rtk -v proxy npm test',
+    'Get-Content a,b; Invoke-WebRequest example.invalid',
+    'Get-Content a,b; git -C ./demo push --force',
+    'Get-Item a,b; git merge topic',
+    'pnpm plugin add --dir a,b',
+    'rtk run "Get-Item a,b"',
+    'Write-Output "$(pwsh -Version)"',
+    'Get-Item a,b # comment\nreturn pwsh -Version',
+    '$result = powershell -Version',
+    '$result=pwsh -Version',
+    'Get-Item a,b; . powershell -Version',
+    'Get-Item a,b; `\npwsh -Version',
+  ])('should block restricted or hidden approval commands: %s', (line) => {
+    expect(windowsShell(line)?.decision).toBe('deny');
+  });
   test.each([
     'docs/.env.local',
     '.envrc',
@@ -182,13 +230,13 @@ describe('guardDecision paths and symlinks', () => {
     'sub/example.pem',
     '.aws/config',
     '.ssh/config',
-  ])('should deny protected names before rewriting a list with %s', (file) => {
+  ])('should deny protected names in a list with %s', (file) => {
     expect(decide(bash('Get-Content a, ' + file), windowsCodex)?.decision).toBe(
       'deny'
     );
   });
 
-  test('should check all read targets including symlinks before splitting', () => {
+  test('should check all read targets including symlinks', () => {
     const options = {
       ...windowsCodex,
       realpath: (/** @type {string} */ file) =>
@@ -202,30 +250,21 @@ describe('guardDecision paths and symlinks', () => {
   });
 
   test.each([
-    'Get-Content a',
-    'Get-Content a,b; pwsh',
-    'Get-Content a,b | Select-Object -First 1',
-    'Get-Content a, b > out',
-    'Get-Content a, *.md',
-    'Get-Content a, $file',
-    'Get-Content a, "$(Get-Date)"',
-    'Get-Content a,b\nGet-Date',
-    'Get-Content a, Env:PATH',
-    'Get-Content a, b -Wait',
-    'Get-Content "a,b"',
-    'Get-Content a,,b',
-    'Get-Content a, b.md.',
-    "Get-Content a, 'b.md '",
-    "Get-Content a, 'dir /b.md'",
-    'Get-Content a, dir./b.md',
+    'Get-Content -Raw a,docs/.env.local',
+    'Get-Content -LiteralPath a, "docs/.env.local" | Select-Object -First 1',
+    'Get-Content a, b.key.',
+    "Get-Content a, 'b.key '",
+    "Get-Content a, 'secrets /b.md'",
+    'Get-Content a, secrets./b.md',
     'Get-Content a, .../b.md',
-    'pwsh -Command "Get-Content a,b"',
-    'powershell -Command "Get-Content a,b"',
-  ])('should leave other commands to Codex policy: %s', (line) => {
-    expect(decide(bash(line), windowsCodex)).toBeNull();
+    'Get-Content -Path protected.key -Encoding utf8',
+    'Select-String -Pattern test -Path a,secrets/hidden',
+    'cat a,sub/.env.local',
+  ])('should block protected or ambiguous Windows reads: %s', (line) => {
+    expect(decide(bash(line), windowsCodex)?.decision).toBe('deny');
   });
 
-  test('should leave other harnesses, platforms, and argv payloads unchanged', () => {
+  test('should leave other harnesses and platforms unchanged and accept a benign argv', () => {
     const input = bash('Get-Content a,b');
     expect(decide(input, { harness: 'codex' })).toBeNull();
     expect(decide(input, { platform: 'win32' })).toBeNull();

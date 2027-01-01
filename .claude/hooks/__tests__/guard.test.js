@@ -39,30 +39,29 @@ const guard = (input, harness) =>
   );
 
 describe('guard processHookInput', () => {
-  test('should present separate literal reads to Windows Codex policy in path order', () => {
-    const input = {
-      tool_name: 'Bash',
-      tool_input: {
-        command:
-          'Get-Content -LiteralPath tasks/one/plan.md, tasks/two/plan.md -TotalCount 35',
-      },
+  test('should preserve Windows input, check all commands and deny on a broken policy', () => {
+    const options = {
+      harness: /** @type {const} */ ('codex'),
+      platform: 'win32',
+      rootDir: root,
     };
-    expect(
-      processHookInput(input, {
-        harness: 'codex',
-        platform: 'win32',
-        rootDir: root,
-      })
-    ).toEqual({
-      hookSpecificOutput: {
-        hookEventName: 'PreToolUse',
-        permissionDecision: 'allow',
-        updatedInput: {
-          command:
-            "Get-Content -LiteralPath 'tasks/one/plan.md' -TotalCount 35 && Get-Content -LiteralPath 'tasks/two/plan.md' -TotalCount 35",
-        },
-      },
+    const input = (/** @type {string} */ command) => ({
+      tool_name: 'Bash',
+      tool_input: { command },
+      cwd: root,
     });
+    const read =
+      'Get-Content -LiteralPath tasks/one/plan.md, tasks/two/plan.md -TotalCount 35';
+    expect(processHookInput(input(read), options)).toBeNull();
+    expect(
+      processHookInput(input(read + '; rm example'), options)
+        ?.hookSpecificOutput.permissionDecision
+    ).toBe('deny');
+    fs.writeFileSync(path.join(root, '.claude/settings.json'), '{');
+    expect(
+      processHookInput(input(read), options)?.hookSpecificOutput
+        .permissionDecision
+    ).toBe('deny');
   });
 
   test('should deny a Codex patch that edits a protected file', () => {

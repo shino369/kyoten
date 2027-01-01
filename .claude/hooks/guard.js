@@ -4,14 +4,15 @@
  * Claude Code enforces natively (`.claude/settings.json` `permissions`; see
  * utils/harness/permissions.js):
  *
- * - Codex: checks patch paths and splits simple Windows multi-file reads
- *   before Codex applies `.codex/rules/workspace.rules`.
+ * - Codex: checks patch paths and original Windows shell requests before
+ *   Codex applies `.codex/rules/workspace.rules`.
  * - DSH & Antigravity: also deny reads of protected paths, and deny or ask
  *   for shell commands, since neither has a project-level command rules file.
  *
  * Not wired in Claude Code, whose own permissions do this. Started with
- * `--harness codex|dsh|agy`. Fails open: any error allows the tool call (for
- * Antigravity, an explicit `{"decision":"allow"}` because `{}` denies).
+ * `--harness codex|dsh|agy`. Windows Codex denies on policy load errors.
+ * Other harnesses fail open. Antigravity needs an explicit allow because
+ * an empty object denies the tool call.
  */
 import fs from 'fs';
 import os from 'os';
@@ -27,7 +28,6 @@ import { ROOT_DIR } from '#utils/workspace-config.js';
 
 /**
  * @typedef {{ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny' | 'ask', permissionDecisionReason: string } }} StandardHookOutput
- * @typedef {{ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow', updatedInput: { command: string } } }} CodexRewrite
  * @typedef {{ decision: 'allow' | 'deny' | 'ask', reason?: string }} AgyHookOutput
  * @typedef {StandardHookOutput | AgyHookOutput} HookOutput
  */
@@ -45,7 +45,7 @@ function softRealpath(file) {
  * @template {import('#utils/harness/input.js').Harness} H
  * @param {Record<string, any>} input
  * @param {{ harness: H, rootDir?: string, env?: NodeJS.ProcessEnv, home?: string, platform?: string }} options
- * @returns {H extends 'agy' ? AgyHookOutput : StandardHookOutput | null | (H extends 'codex' ? CodexRewrite : never)}
+ * @returns {H extends 'agy' ? AgyHookOutput : StandardHookOutput | null}
  */
 export function processHookInput(
   input,
@@ -54,7 +54,7 @@ export function processHookInput(
     rootDir = ROOT_DIR,
     env = process.env,
     home = os.homedir(),
-    platform,
+    platform = process.platform,
   }
 ) {
   const allow =
@@ -67,6 +67,20 @@ export function processHookInput(
       fs.readFileSync(path.join(rootDir, '.claude/settings.json'), 'utf-8')
     );
   } catch {
+    if (
+      harness === 'codex' &&
+      platform === 'win32' &&
+      input.tool_name === 'Bash'
+    ) {
+      return /** @type {any} */ ({
+        hookSpecificOutput: {
+          hookEventName: 'PreToolUse',
+          permissionDecision: 'deny',
+          permissionDecisionReason:
+            'Cannot read workspace permissions. Check .claude/settings.json.',
+        },
+      });
+    }
     return /** @type {any} */ (allow);
   }
   const decision = guardDecision(
@@ -81,15 +95,6 @@ export function processHookInput(
     }
   );
   if (!decision) return /** @type {any} */ (allow);
-  if (decision.decision === 'rewrite') {
-    return /** @type {any} */ ({
-      hookSpecificOutput: {
-        hookEventName: 'PreToolUse',
-        permissionDecision: 'allow',
-        updatedInput: { command: decision.command },
-      },
-    });
-  }
   if (harness === 'agy') {
     return /** @type {any} */ ({
       decision: decision.decision,
