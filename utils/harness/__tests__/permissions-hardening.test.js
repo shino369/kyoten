@@ -190,9 +190,22 @@ describe('guardDecision paths and symlinks', () => {
     'Get-Content a` b.md,readme.md',
     "Select-String -Pattern 'secret.key' -Path README.md",
     "Select-String 'token.' README.md",
+    "Select-String -Path README.md 'kyoten.'",
+    "Select-String -Path README.md,AGENTS.md 'kyoten.'",
     'Get-Content -Delimiter abc. README.md',
     "git merge 'topic'",
     'git merge topic',
+    'rtk proxy git merge topic',
+    'rtk -v proxy git merge topic',
+    'rtk -v git merge topic',
+    'Get-Content -LiteralPath @("one","two")',
+    'Get-Content a,\n b',
+    'Set-Location sub; Get-Content ok.txt',
+    'Set-Location $dir; Get-Content C:\\work\\ok.txt',
+    'Get-Content -Path:README.md',
+    'Get-Item a,b; Get-Date # trailing comment',
+    'Get-Content a,b; <# unfinished',
+    'Get-Content a,b; <# description #> Get-Date',
     'pnpm plugin add --dir ./plugin',
   ])('should preserve the original input and native policy for %s', (line) => {
     expect(windowsShell(line)).toBeNull();
@@ -216,6 +229,17 @@ describe('guardDecision paths and symlinks', () => {
     'Get-Item a,b # comment\nreturn pwsh -Version',
     '$result = powershell -Version',
     '$result=pwsh -Version',
+    '$result += pwsh -Version',
+    '$result+=pwsh -Version',
+    '$result += git merge topic',
+    'Get-Content a,b; <# description #> pwsh -Version',
+    'Get-Content a,b; <# description #> git merge topic',
+    'apply_patch --help; pwsh -Version',
+    'rtk -v proxy git merge topic; Get-Item a,b',
+    'apply_patch --help; Get-Content -LiteralPath a, .env.test',
+    'Set-Location $dir; Get-Content file.txt',
+    'cd one; cd two; Get-Content link.txt',
+    'Get-Content -LiteralPath:docs/.env.test',
     'Get-Item a,b; . powershell -Version',
     'Get-Item a,b; `\npwsh -Version',
   ])('should block restricted or hidden approval commands: %s', (line) => {
@@ -247,6 +271,30 @@ describe('guardDecision paths and symlinks', () => {
         decision: 'deny',
       });
     }
+  });
+
+  test.each([
+    'Get-Content -LiteralPath a,\n link',
+    'Get-Content -LiteralPath @("a","link")',
+    "Get-Content ('a','link')",
+    'Get-Content -LiteralPath a,"-link"',
+    "Get-Content -LiteralPath a,'O''Brien'",
+    'Set-Location sub; Get-Content nested',
+    'cd -LiteralPath sub; Get-Content nested',
+    'Select-String -Path a,link "word."',
+    'apply_patch --help; Get-Content a,link',
+  ])('should resolve static read targets in %s', (line) => {
+    const links = new Set([
+      '/proj/link',
+      '/proj/-link',
+      "/proj/O'Brien",
+      '/proj/sub/nested',
+    ]);
+    const realpath = (/** @type {string} */ file) =>
+      links.has(file) ? '/proj/.env' : file;
+    expect(decide(bash(line), { ...windowsCodex, realpath })?.decision).toBe(
+      'deny'
+    );
   });
 
   test.each([

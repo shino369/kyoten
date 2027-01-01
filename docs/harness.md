@@ -114,7 +114,9 @@ Notes:
   and script blocks. It leaves simple approval requests to native prompts. An embedded
   or ambiguous approval request is refused with instructions to submit it separately.
   If the hook is disabled or does not run, its checks on absolute paths and compound
-  commands are unavailable. A running guard denies Windows shell requests if it cannot
+  commands are unavailable. One static location change checks reads against both the
+  initial and requested directories. Use absolute paths or separate reads after a
+  dynamic or repeated location change. A running guard denies Windows shell requests if it cannot
   read the workspace settings. Keep sandbox and approval controls enabled.
 - **Antigravity hook timing & payloads.** Antigravity sends camelCase fields (`conversationId`,
   `transcriptPath`, `hookEventName`, `lastUserInput`, `toolCall: { name, args }`) and runs hooks

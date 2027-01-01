@@ -242,6 +242,7 @@ function tokenize(line, { windowsPaths = false, powershell = false } = {}) {
     heredocs = [];
   };
   let i = 0;
+  let literalArrays = 0;
   while (i < line.length) {
     const char = line[i];
     const heredoc =
@@ -250,7 +251,29 @@ function tokenize(line, { windowsPaths = false, powershell = false } = {}) {
         : null;
     if (powershell && char === ',') {
       endWord();
+      words.push(',');
       i++;
+      // A comma continues the current argument across a line break.
+      while (i < line.length && /\s/.test(line[i])) i++;
+    } else if (
+      powershell &&
+      char === '(' &&
+      (word === '@' || word === null) &&
+      words.length &&
+      /^\s*['"]/.test(line.slice(i + 1))
+    ) {
+      // Quoted array elements belong to the command receiving the list.
+      word = null;
+      literalArrays++;
+      i++;
+    } else if (powershell && char === ')' && literalArrays) {
+      endWord();
+      literalArrays--;
+      i++;
+    } else if (powershell && line.startsWith('<#', i)) {
+      endWord();
+      const end = line.indexOf('#>', i + 2);
+      i = end === -1 ? line.length : end + 2;
     } else if (powershell && char === '#' && word === null) {
       const end = line.indexOf('\n', i);
       i = end === -1 ? line.length : end;
@@ -267,10 +290,14 @@ function tokenize(line, { windowsPaths = false, powershell = false } = {}) {
       i++;
       skipHeredocs();
     } else if (char === "'") {
-      const end = line.indexOf("'", i + 1);
-      const stop = end === -1 ? line.length : end;
-      word = (word ?? '') + line.slice(i + 1, stop);
-      i = stop + 1;
+      for (;;) {
+        const end = line.indexOf("'", i + 1);
+        const stop = end === -1 ? line.length : end;
+        word = (word ?? '') + line.slice(i + 1, stop);
+        i = stop + 1;
+        if (!powershell || line[i] !== "'") break;
+        word += "'";
+      }
     } else if (char === '"') {
       let text = '';
       i++;
@@ -559,9 +586,9 @@ function windowsCommands(script) {
   const result = commands.flatMap((input) => {
     let words = input;
     if (words[0].startsWith('$')) {
-      if (words[1] === '=') words = words.slice(2);
+      if (/^(?:[-+*/%]|\?\?)?=$/.test(words[1])) words = words.slice(2);
       else {
-        const name = words[0].replace(/^\$[\w:]+=/, '');
+        const name = words[0].replace(/^\$[\w:]+(?:[-+*/%]|\?\?)?=/, '');
         words = name ? [name, ...words.slice(1)] : words.slice(1);
       }
     }
@@ -581,8 +608,16 @@ function windowsCommands(script) {
  */
 function nativePrompt(script, prefix) {
   const words = script.trim().split(/\s+/);
+  // Match the same optional wrappers as renderCodexRules.
+  let offset = 0;
+  if (words[0] === 'rtk') {
+    offset++;
+    if (RTK_FLAGS.includes(words[offset])) offset++;
+    if (prefix[0] === 'rtk') prefix = prefix.slice(1);
+    else if (RTK_PASSTHROUGH.includes(words[offset])) offset++;
+  }
   return (
-    prefix.every((word, i) => words[i] === word) &&
+    prefix.every((word, i) => words[i + offset] === word) &&
     !/[\r\n]/.test(script) &&
     words.every(
       (word) =>
@@ -592,15 +627,71 @@ function nativePrompt(script, prefix) {
   );
 }
 
+/** Track list values separately from switches and search expressions.
+ * @param {string[]} words
+ */
+function contentPaths(words) {
+  const paths = [];
+  let pattern = words[0] === 'select-string' || words[0] === 'sls';
+  let next = '';
+  let previous = '';
+  for (const arg of words.slice(1)) {
+    if (arg === ',') {
+      next = previous;
+      continue;
+    }
+    if (!next && /^-(pattern|delimiter)$/i.test(arg)) {
+      next = 'data';
+      pattern = false;
+      continue;
+    }
+    if (!next && /^-(literalpath|path)$/i.test(arg)) {
+      next = 'path';
+      continue;
+    }
+    if (
+      !next &&
+      /^-(raw|list|quiet|simplematch|casesensitive|notmatch|allmatches)$/i.test(
+        arg
+      )
+    )
+      continue;
+    if (!next && /^-(literalpath|path):/i.test(arg)) next = 'path';
+    if (!next && pattern) {
+      next = 'data';
+      pattern = false;
+    }
+    previous = next || 'path';
+    if (previous === 'path')
+      paths.push(arg.replace(/^-(?:literalpath|path):/i, ''));
+    next = '';
+  }
+  return paths;
+}
+
+const LOCATION_COMMANDS = new Set([
+  'cd',
+  'sl',
+  'chdir',
+  'set-location',
+  'pushd',
+  'push-location',
+  'popd',
+  'pop-location',
+]);
+
 /**
  * @param {string} script
  * @param {Permissions} permissions
+ * @param {string} base
+ * @param {string} home
  * @param {(files: string[]) => GuardDecision | null} checkReads
  * @returns {GuardDecision | null}
  */
-function checkWindowsCommand(script, permissions, checkReads) {
+function checkWindowsCommand(script, permissions, base, home, checkReads) {
   const commands = windowsCommands(script);
   const files = [];
+  let location = base;
   const prompts = [...permissions.ask.commands, ['rtk', 'run']];
   for (const words of commands) {
     // PowerShell command names are case insensitive. Git flags are not.
@@ -618,23 +709,26 @@ function checkWindowsCommand(script, permissions, checkReads) {
           'Run the approval-sensitive command separately so Codex can prompt.',
       };
     }
+    if (LOCATION_COMMANDS.has(words[0])) {
+      const args = words
+        .slice(1)
+        .filter((arg) => !/^-(literalpath|path)$/i.test(arg));
+      // The location may be conditional or fail. Check both possible roots
+      // for one static change and reject ambiguous relative reads.
+      location =
+        location === base && args.length === 1 && !/[$*?[\]]/.test(args[0])
+          ? absolute(base, args[0], home, 'win32')
+          : '';
+      continue;
+    }
     if (!CONTENT_COMMANDS.has(words[0])) continue;
-    let positionalPattern = words[0] === 'select-string' || words[0] === 'sls';
-    for (let i = 1; i < words.length; i++) {
-      const arg = words[i];
-      // A search expression or delimiter is data and can look like a path.
-      if (/^-(pattern|delimiter)$/i.test(arg)) {
-        positionalPattern = false;
-        i++;
-        continue;
-      }
-      if (/^-(literalpath|path)(:|$)/i.test(arg)) positionalPattern = false;
-      if (/^-[a-z]+$/i.test(arg)) continue;
-      if (positionalPattern) {
-        positionalPattern = false;
-        continue;
-      }
-      const value = arg.replace(/^-(?:literalpath|path):/i, '');
+    for (const value of contentPaths(words)) {
+      if (!location && !WINDOWS_ROOT.test(toSlash(value, 'win32')))
+        return {
+          decision: 'deny',
+          reason:
+            'Use an absolute path or submit the read separately after changing location.',
+        };
       if (
         value
           .split(/[\\/]/)
@@ -644,7 +738,9 @@ function checkWindowsCommand(script, permissions, checkReads) {
           decision: 'deny',
           reason: 'Ambiguous Windows read path ending in a space or dot.',
         };
-      files.push(value);
+      files.push(absolute(base, value, home, 'win32'));
+      if (location && location !== base)
+        files.push(absolute(location, value, home, 'win32'));
     }
   }
   return files.length ? checkReads(files) : null;
@@ -713,24 +809,32 @@ export function guardDecision(
     }
     return null;
   };
-  if (event.kind === 'edit') {
-    return (
-      protectedFile(permissions.deny.edit, 'Edit') ??
-      protectedFile(permissions.ask.edit, 'Edit', 'ask')
-    );
-  }
+  const edit =
+    event.kind === 'edit'
+      ? (protectedFile(permissions.deny.edit, 'Edit') ??
+        protectedFile(permissions.ask.edit, 'Edit', 'ask'))
+      : null;
+  if (edit?.decision === 'deny') return edit;
   if (event.kind === 'read')
     return protectedFile(permissions.deny.read, 'Read');
-  if (harness === 'codex' && platform === 'win32' && event.kind === 'shell') {
-    return checkWindowsCommand(event.command, permissions, (files) =>
-      protectedFile(
-        [...permissions.deny.read, ...CODEX_PROTECTED_READS],
-        'Read',
-        'deny',
-        files
-      )
+  // A shell request containing a patch has two surfaces to check.
+  if (
+    harness === 'codex' &&
+    platform === 'win32' &&
+    (event.kind === 'shell' || event.name === 'Bash')
+  ) {
+    return (
+      checkWindowsCommand(event.command, permissions, base, home, (files) =>
+        protectedFile(
+          [...permissions.deny.read, ...CODEX_PROTECTED_READS],
+          'Read',
+          'deny',
+          files
+        )
+      ) ?? edit
     );
   }
+  if (edit) return edit;
   if (event.kind !== 'shell' || (harness !== 'dsh' && harness !== 'agy'))
     return null;
   const denied = commandMatch(event.command, permissions.deny.commands, {
