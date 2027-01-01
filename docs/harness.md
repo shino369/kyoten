@@ -101,6 +101,23 @@ Notes:
   file, so `guard.js` also covers their shell commands and protected reads/edits. For Antigravity,
   `guard.js` must always emit an explicit `{"decision":"allow"}` when allowing a call (an empty
   `{}` causes Antigravity to deny it). Like Claude's rules, this is a guardrail, not a sandbox.
+- **Windows PowerShell in Codex.** When Codex cannot split a script such as
+  `git diff -- README.md`, it can check its own absolute PowerShell executable path. The
+  [execpolicy host declarations](https://github.com/openai/codex/blob/main/codex-rs/execpolicy/README.md)
+  in the generated rules turn off basename fallback for `pwsh.exe` and `powershell.exe`.
+  This also affects other basename rules for these executables. Direct names, with and
+  without the suffix, and their RTK forms still have forbidden prefixes. There is no blanket
+  allow. The original script reaches PowerShell unchanged.
+- **Trust the Windows guard.** In a trusted project, review the `PreToolUse` hook in
+  `/hooks` and start a new session after rule changes. The guard inspects the submitted
+  command before wrapping, including explicit absolute paths and commands in pipelines
+  and script blocks. It leaves simple approval requests to native prompts. An embedded
+  or ambiguous approval request is refused with instructions to submit it separately.
+  If the hook is disabled or does not run, its checks on absolute paths and compound
+  commands are unavailable. One static location change checks reads against both the
+  initial and requested directories. Use absolute paths or separate reads after a
+  dynamic or repeated location change. A running guard denies Windows shell requests if it cannot
+  read the workspace settings. Keep sandbox and approval controls enabled.
 - **Antigravity hook timing & payloads.** Antigravity sends camelCase fields (`conversationId`,
   `transcriptPath`, `hookEventName`, `lastUserInput`, `toolCall: { name, args }`) and runs hooks
   with cwd `.agents/`, so generated commands use `node ../<script> --harness agy`.
@@ -267,8 +284,12 @@ these limits:
   `CODEX_THREAD_ID` and `DSH_SESSION_ID` win over Claude Code's id: a `claude` started by hand
   from a Codex or DSH shell acts as that session in `pnpm task`. `pnpm loop`, `swarm`, and
   `agent ask` strip these ids from the agents they start.
-- **Shell reads are not path-checked.** `cat .env` passes the read rules in Codex and DSH, as it
-  does in Claude Code; AGENTS.md §1 forbids it.
+- **Shell read checks are limited.** The Windows Codex guard checks static path arguments to
+  `Get-Content`, `Select-String` and common aliases against the read rules, before and after
+  symlink resolution. This includes literal members of mixed arrays and simple paths
+  returned by nested `Get-Item` and `Join-Path` expressions. The guard does not evaluate
+  code, expand variables or resolve arbitrary aliases. Other programs and harnesses may
+  have no shell read checks. AGENTS.md §1 applies in every case.
 - **Command wrappers are matched only when known.** An agent set up for
   [rtk](https://github.com/rtk-ai/rtk) runs every command as `rtk <cmd>` or `rtk proxy <cmd>`
   (`apply_patch` too). The command guard (DSH) skips `rtk`, its flags, and a pass-through

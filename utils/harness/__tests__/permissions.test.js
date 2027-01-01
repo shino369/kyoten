@@ -634,11 +634,16 @@ describe('guardDecision', () => {
     ).toMatchObject({ decision: 'deny' });
   });
 
-  test("should leave Codex shell commands to Codex's own rules", () => {
+  test('should leave non-Windows Codex shell commands to native rules', () => {
     expect(
-      decide(
+      guardDecision(
         { tool_name: 'Bash', tool_input: { command: 'rm -rf x' } },
-        'codex'
+        PERMS,
+        {
+          ...where,
+          harness: 'codex',
+          platform: 'linux',
+        }
       )
     ).toBeNull();
   });
@@ -652,6 +657,34 @@ describe('guardDecision', () => {
 });
 
 describe('the committed rules', () => {
+  test('should constrain Windows host resolution only for configured shell bans', () => {
+    const text = renderCodexRules(
+      readPermissions({
+        permissions: { deny: ['Bash(pwsh *)', 'Bash(cmd *)'] },
+      })
+    );
+    expect(text).toContain('host_executable(name="pwsh.exe", paths=[])');
+    expect(text).not.toContain('name="powershell.exe"');
+    expect(text).not.toContain('name="cmd.exe"');
+    expect(renderCodexRules(PERMS)).not.toContain('host_executable(');
+  });
+
+  test('should keep native prohibitions for explicit hosts and rtk with no allow rule', () => {
+    const rules = fs.readFileSync(
+      path.join(ROOT_DIR, '.codex/rules/workspace.rules'),
+      'utf-8'
+    );
+    for (const shell of ['pwsh', 'powershell']) {
+      expect(rules).toContain(`host_executable(name="${shell}.exe", paths=[])`);
+      for (const prefix of ['', '"rtk", ']) {
+        expect(rules).toContain(
+          `pattern = [${prefix}["${shell}", "${shell}.exe"]],\n    decision = "forbidden"`
+        );
+      }
+    }
+    expect(rules).not.toContain('decision = "allow"');
+  });
+
   test('should leave ordinary pushes to the user request and deny destructive push prefixes', () => {
     const settings = JSON.parse(
       fs.readFileSync(path.join(ROOT_DIR, '.claude/settings.json'), 'utf-8')
