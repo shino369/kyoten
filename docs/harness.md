@@ -286,9 +286,10 @@ these limits:
   `agent ask` strip these ids from the agents they start.
 - **Shell read checks are limited.** The Windows Codex guard checks static path arguments to
   `Get-Content`, `Select-String` and common aliases against the read rules, before and after
-  symlink resolution. It does not evaluate code, expand variables or resolve arbitrary
-  aliases. Other programs and harnesses may have no shell read checks. AGENTS.md §1
-  applies in every case.
+  symlink resolution. This includes literal members of mixed arrays and simple paths
+  returned by nested `Get-Item` and `Join-Path` expressions. The guard does not evaluate
+  code, expand variables or resolve arbitrary aliases. Other programs and harnesses may
+  have no shell read checks. AGENTS.md §1 applies in every case.
 - **Command wrappers are matched only when known.** An agent set up for
   [rtk](https://github.com/rtk-ai/rtk) runs every command as `rtk <cmd>` or `rtk proxy <cmd>`
   (`apply_patch` too). The command guard (DSH) skips `rtk`, its flags, and a pass-through

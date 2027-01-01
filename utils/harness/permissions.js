@@ -540,7 +540,13 @@ const CONTENT_COMMANDS = new Set([
  * @param {string} script
  */
 function windowsCommands(script) {
-  const commands = powerShellCommands(script);
+  const commands = powerShellCommands(script, (words, quoted) => {
+    const name = words[0].toLowerCase();
+    if (name === 'get-item' || name === 'gi')
+      return contentPaths(words, quoted);
+    if (name === 'join-path') return contentPaths(words, quoted, true);
+    return [];
+  });
   if (!commands) return null;
   return commands.flatMap(({ words: input, quoted }) => {
     if (input[0].toLowerCase() === 'return' && quoted.has(1)) return [];
@@ -585,9 +591,12 @@ function nativePrompt(script, prefix) {
 /** Track list values separately from switches and search expressions.
  * @param {string[]} words
  * @param {Set<number> | undefined} quoted
+ * @param {boolean} [join] Resolve literal Join-Path arguments for the enclosing read.
  */
-function contentPaths(words, quoted) {
+function contentPaths(words, quoted, join = false) {
   const paths = [];
+  /** @type {string[]} */
+  const children = [];
   let pattern = words[0] === 'select-string' || words[0] === 'sls';
   let next = '';
   let previous = '';
@@ -600,7 +609,7 @@ function contentPaths(words, quoted) {
     }
     if (!next && !literal) {
       const option =
-        /^-(pattern|delimiter|exclude|include|encoding|context|totalcount|head|first|tail|last|readcount|culture|filter)(:|$)/i.exec(
+        /^-(pattern|delimiter|exclude|include|encoding|context|totalcount|head|first|tail|last|readcount|culture|filter|erroraction|ea)(:|$)/i.exec(
           arg
         );
       if (option) {
@@ -613,22 +622,33 @@ function contentPaths(words, quoted) {
         next = 'path';
         continue;
       }
+      if (join && /^-(?:additional)?childpath:?$/i.test(arg)) {
+        next = 'child';
+        continue;
+      }
       if (
-        /^-(raw|list|quiet|simplematch|casesensitive|notmatch|allmatches)$/i.test(
+        /^-(raw|list|quiet|simplematch|casesensitive|notmatch|allmatches|force|resolve)$/i.test(
           arg
         )
       )
         continue;
       if (/^-(literalpath|path):/i.test(arg)) next = 'path';
+      if (join && /^-(?:additional)?childpath:/i.test(arg)) next = 'child';
     }
     if (!next && pattern) {
       next = 'data';
       pattern = false;
     }
-    previous = next || 'path';
+    previous = next || (join && paths.length ? 'child' : 'path');
     if (previous === 'path')
       paths.push(arg.replace(/^-(?:literalpath|path):/i, ''));
+    if (previous === 'child')
+      children.push(arg.replace(/^-(?:additional)?childpath:/i, ''));
     next = '';
+  }
+  if (join) {
+    if (!children.length || children.includes('')) return [];
+    return paths.map((parent) => parent && [parent, ...children].join('/'));
   }
   return paths;
 }

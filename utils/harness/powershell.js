@@ -11,9 +11,11 @@
  * operator. Literal lists feed the enclosing command. Other statements in
  * an array or substitution are checked independently.
  * @param {string} input
+ * @param {(words: string[], quoted: Set<number>) => string[]} [groupPaths]
+ *   Static path results of a nested command, without executing it.
  * @returns {PowerShellCommand[] | null} null for ambiguous calls or excessive nesting
  */
-export function powerShellCommands(input) {
+export function powerShellCommands(input, groupPaths) {
   const line = input.replace(/\r\n?/g, '\n');
   /** @type {PowerShellCommand[]} */
   const commands = [];
@@ -40,21 +42,41 @@ export function powerShellCommands(input) {
     let word = null;
     let call = false;
     let inKey = hash;
+    let groupedValue = false;
     const endWord = () => {
       if (word !== null) words.push(word);
       word = null;
     };
-    const endStatement = () => {
+    const endStatement = (separator = '') => {
       endWord();
-      if (quoted.has(0)) {
+      // Only a complete hash entry starts another key. A pipe, a call
+      // operator or a newline immediately after '=' stays inside the value.
+      if (
+        hash &&
+        (separator === ';' ||
+          (separator === '\n' && (words.length || groupedValue)))
+      )
+        inKey = true;
+      const list =
+        close === ')' &&
+        !call &&
+        (words[0] === ',' || (words[1] === ',' && !quoted.has(1)));
+      if (quoted.has(0) || list) {
+        // A variable before the first comma must not hide later literals.
+        if (!quoted.has(0)) literals.push('');
         for (const index of quoted) literals.push(words[index]);
-      } else if (words.length) {
+      }
+      // A comma alone does not prove the leading word is inert data.
+      if (words.length && !quoted.has(0)) {
         commands.push({ words, quoted });
+        if (close === ')' && groupPaths) {
+          for (const path of groupPaths(words, quoted)) literals.push(path);
+        }
       }
       words = [];
       quoted = new Set();
       call = false;
-      inKey = hash;
+      groupedValue = false;
     };
     const scanSubexpr = () => {
       i += 2;
@@ -101,9 +123,12 @@ export function powerShellCommands(input) {
         i++;
       } else if (
         (c === "'" || c === '"') &&
-        word === '@' &&
+        word?.endsWith('@') &&
         /^[ \t]*\n/.test(line.slice(i + 1))
       ) {
+        // Keep a colon-attached parameter separate from its literal body.
+        word = word.slice(0, -1) || null;
+        endWord();
         if (words.length || !call) quoted.add(words.length);
         word = '';
         i = line.indexOf('\n', i + 1) + 1;
@@ -141,16 +166,19 @@ export function powerShellCommands(input) {
         endWord();
         i++;
         scan(depth + 1, { close: '}', hash: true });
+        groupedValue = true;
       } else if (c === '{') {
         endStatement();
         i++;
         scan(depth + 1, { close: '}' });
+        groupedValue = true;
       } else if (
         c === '(' ||
         ((c === '$' || c === '@') && line[i + 1] === '(')
       ) {
         i += c === '(' ? 1 : 2;
         const values = scan(depth + 1, { close: ')' });
+        groupedValue = true;
         if (call && !words.length && word === null) {
           if (values.length !== 1) ambiguous = true;
           else words.push(values[0]);
@@ -181,7 +209,7 @@ export function powerShellCommands(input) {
       ) {
         i++;
       } else if (';&|\n}'.includes(c)) {
-        endStatement();
+        endStatement(c);
         call = c === '&' && line[i - 1] !== '&';
         i++;
       } else if (/\s/.test(c)) {
